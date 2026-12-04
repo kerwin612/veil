@@ -1,15 +1,17 @@
-//! Iced GPU lock screen dashboard renderer (primary + secondary monitor layouts).
+//! Universal native GPU `LayoutDocument` renderer for all 3 Veil surfaces (`Lock`, `Hud`, `Desktop`).
+//! Both official built-in layouts and third-party Layout plugins render through this exact same pipeline.
 
 use chrono::{DateTime, Local, Utc};
 use iced::widget::{Column, Row, column, container, progress_bar, row, scrollable, space, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding};
-use veil_core::{Rgba, SecondaryMonitorMode, VeilConfig, VeilTheme};
+use veil_core::{Rgba, VeilConfig, VeilTheme};
 use veil_protocol::{
-    AgentReport, AgentStatus, DashboardSnapshot, LockMode, LogEntry, LogLevel, WidgetItem,
-    WidgetTone,
+    AgentReport, AgentStatus, ColorSpec, DashboardSnapshot, LayoutAlign, LayoutDocument,
+    LayoutLength, LayoutNode, LockMode, LogEntry, LogLevel, SurfaceKind, WidgetItem, WidgetTone,
 };
 
 pub struct ViewContext<'a> {
+    pub surface: SurfaceKind,
     pub snapshot: &'a DashboardSnapshot,
     pub config: &'a VeilConfig,
     pub theme: &'a VeilTheme,
@@ -25,158 +27,382 @@ fn c(rgba: Rgba) -> Color {
     Color::from_rgba(rgba.r, rgba.g, rgba.b, rgba.a)
 }
 
-/// Render either the primary Agent Telemetry Dashboard or a secondary monitor view.
-pub fn render_lock_screen<'a, M: 'a>(ctx: ViewContext<'a>) -> Element<'a, M> {
-    if !ctx.is_primary {
-        match ctx.config.display.secondary_mode {
-            SecondaryMonitorMode::Blackout => return render_blackout(&ctx),
-            SecondaryMonitorMode::Clock => return render_secondary_clock(&ctx),
-            SecondaryMonitorMode::Logs => return render_secondary_logs(&ctx),
-            SecondaryMonitorMode::Mirror => {}
-        }
+fn resolve_color(spec: &ColorSpec, theme: &VeilTheme) -> Color {
+    match spec {
+        ColorSpec::BgPrimary => c(theme.bg_primary_rgba()),
+        ColorSpec::BgSurface => c(theme.bg_surface_rgba()),
+        ColorSpec::BgElevated => c(theme.bg_elevated_rgba()),
+        ColorSpec::Border => c(theme.border_rgba()),
+        ColorSpec::TextPrimary => c(theme.text_primary_rgba()),
+        ColorSpec::TextSecondary => c(theme.text_secondary_rgba()),
+        ColorSpec::TextMuted => c(theme.text_muted_rgba()),
+        ColorSpec::Accent => c(theme.accent_rgba()),
+        ColorSpec::Info => c(theme.info_rgba()),
+        ColorSpec::Success => c(theme.success_rgba()),
+        ColorSpec::Warn => c(theme.warn_rgba()),
+        ColorSpec::Danger => c(theme.danger_rgba()),
+        ColorSpec::Transparent => Color::TRANSPARENT,
+        ColorSpec::Hex(hex) => Rgba::from_hex(hex).map(c).unwrap_or(Color::WHITE),
     }
-    render_primary_dashboard(&ctx)
 }
 
-fn render_blackout<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
-    let opacity = ctx.config.display.opacity.clamp(0.5, 1.0);
-    container(space())
+fn resolve_length(len: LayoutLength) -> Length {
+    match len {
+        LayoutLength::Shrink => Length::Shrink,
+        LayoutLength::Fill => Length::Fill,
+        LayoutLength::FillPortion(p) => Length::FillPortion(p.max(1)),
+        LayoutLength::Fixed(px) => Length::Fixed(px.max(0.0)),
+    }
+}
+
+fn resolve_align(align: LayoutAlign) -> Alignment {
+    match align {
+        LayoutAlign::Start => Alignment::Start,
+        LayoutAlign::Center => Alignment::Center,
+        LayoutAlign::End => Alignment::End,
+    }
+}
+
+/// Render a declarative `LayoutDocument` onto any surface (`Lock`, `Hud`, `Desktop`).
+pub fn render_surface<'a, M: 'a>(
+    ctx: &ViewContext<'a>,
+    document: &'a LayoutDocument,
+) -> Element<'a, M> {
+    let default_alpha = match ctx.surface {
+        SurfaceKind::Lock => ctx.config.display.opacity.clamp(0.5, 1.0),
+        SurfaceKind::Hud | SurfaceKind::Desktop => 0.0,
+    };
+    let alpha = document.opacity.unwrap_or(default_alpha).clamp(0.0, 1.0);
+    let bg_color = match &document.background {
+        Some(ColorSpec::Transparent) => Color::TRANSPARENT,
+        Some(spec) => {
+            let mut col = resolve_color(spec, ctx.theme);
+            col.a = alpha;
+            col
+        }
+        None => c(ctx.theme.bg_primary_rgba().with_alpha(alpha)),
+    };
+
+    let mut content = render_node(ctx, &document.root);
+
+    // Kernel Security Guarantee: a third-party Lock Layout Plugin can NEVER lock the user out
+    // by omitting `SlotUnlockHud` on the primary monitor.
+    if ctx.surface == SurfaceKind::Lock && ctx.is_primary && !document.contains_unlock_hud() {
+        content = column![
+            container(content)
+                .width(Length::Fill)
+                .height(Length::Fill),
+            space().height(12),
+            render_unlock_hud(ctx),
+        ]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into();
+    }
+
+    let pad = Padding::from([document.padding[0], document.padding[1]]);
+
+    container(content)
+        .padding(pad)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Color::from_rgba(0.01, 0.01, 0.015, opacity).into()),
+            background: if bg_color.a > 0.001 {
+                Some(bg_color.into())
+            } else {
+                None
+            },
             ..Default::default()
         })
         .into()
 }
 
-fn render_secondary_clock<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
-    let bg = c(ctx
-        .theme
-        .bg_primary_rgba()
-        .with_alpha(ctx.config.display.opacity));
-    let txt = c(ctx.theme.text_primary_rgba());
-    let muted = c(ctx.theme.text_muted_rgba());
-    let accent = c(ctx.theme.accent_rgba());
+fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Element<'a, M> {
+    match node {
+        LayoutNode::Column {
+            spacing,
+            padding,
+            width,
+            height,
+            align,
+            children,
+        } => {
+            let mut col = Column::new()
+                .spacing(*spacing)
+                .padding(Padding::from([padding[0], padding[1]]))
+                .width(resolve_length(*width))
+                .height(resolve_length(*height))
+                .align_x(resolve_align(*align));
+            for child in children {
+                col = col.push(render_node(ctx, child));
+            }
+            col.into()
+        }
+        LayoutNode::Row {
+            spacing,
+            padding,
+            width,
+            height,
+            align,
+            children,
+        } => {
+            let mut r = Row::new()
+                .spacing(*spacing)
+                .padding(Padding::from([padding[0], padding[1]]))
+                .width(resolve_length(*width))
+                .height(resolve_length(*height))
+                .align_y(resolve_align(*align));
+            for child in children {
+                r = r.push(render_node(ctx, child));
+            }
+            r.into()
+        }
+        LayoutNode::Card {
+            title,
+            padding,
+            width,
+            height,
+            background,
+            border,
+            radius,
+            child,
+        } => {
+            let bg = background
+                .as_ref()
+                .map(|s| resolve_color(s, ctx.theme))
+                .unwrap_or_else(|| c(ctx.theme.bg_surface_rgba()));
+            let border_col = border
+                .as_ref()
+                .map(|s| resolve_color(s, ctx.theme))
+                .unwrap_or_else(|| c(ctx.theme.border_rgba()));
+            let rad = radius.unwrap_or(ctx.theme.card_radius);
+
+            let inner: Element<'a, M> = if let Some(t) = title {
+                let heading = interpolate_template(t, ctx);
+                column![
+                    text(heading)
+                        .size(12)
+                        .color(c(ctx.theme.text_secondary_rgba())),
+                    space().height(8),
+                    render_node(ctx, child),
+                ]
+                .width(Length::Fill)
+                .into()
+            } else {
+                render_node(ctx, child)
+            };
+
+            container(inner)
+                .padding(*padding)
+                .width(resolve_length(*width))
+                .height(resolve_length(*height))
+                .style(move |_| container::Style {
+                    background: Some(bg.into()),
+                    border: Border {
+                        color: border_col,
+                        width: 1.0,
+                        radius: rad.into(),
+                    },
+                    ..Default::default()
+                })
+                .into()
+        }
+        LayoutNode::Scroll {
+            width,
+            height,
+            child,
+        } => scrollable(render_node(ctx, child))
+            .width(resolve_length(*width))
+            .height(resolve_length(*height))
+            .into(),
+        LayoutNode::Spacer { width, height } => space()
+            .width(resolve_length(*width))
+            .height(resolve_length(*height))
+            .into(),
+        LayoutNode::Divider { color, thickness } => {
+            let col = color
+                .as_ref()
+                .map(|s| resolve_color(s, ctx.theme))
+                .unwrap_or_else(|| c(ctx.theme.border_rgba()));
+            container(space())
+                .width(Length::Fill)
+                .height(Length::Fixed(thickness.max(1.0)))
+                .style(move |_| container::Style {
+                    background: Some(col.into()),
+                    ..Default::default()
+                })
+                .into()
+        }
+        LayoutNode::Text {
+            content,
+            size,
+            color,
+        } => {
+            let rendered = interpolate_template(content, ctx);
+            let col = color
+                .as_ref()
+                .map(|s| resolve_color(s, ctx.theme))
+                .unwrap_or_else(|| c(ctx.theme.text_primary_rgba()));
+            text(rendered).size(*size).color(col).into()
+        }
+        LayoutNode::Badge { label, color } => {
+            let rendered = interpolate_template(label, ctx);
+            let col = color
+                .as_ref()
+                .map(|s| resolve_color(s, ctx.theme))
+                .unwrap_or_else(|| c(ctx.theme.accent_rgba()));
+            pill(rendered, col)
+        }
+        LayoutNode::ProgressBar {
+            value,
+            girth,
+            color,
+        } => {
+            let col = color
+                .as_ref()
+                .map(|s| resolve_color(s, ctx.theme))
+                .unwrap_or_else(|| c(ctx.theme.accent_rgba()));
+            let bg = c(ctx.theme.bg_elevated_rgba());
+            progress_bar(0.0..=100.0, value.clamp(0.0, 100.0))
+                .girth(*girth)
+                .style(move |_| progress_bar::Style {
+                    background: bg.into(),
+                    bar: col.into(),
+                    border: Border {
+                        radius: (girth / 2.0).into(),
+                        ..Default::default()
+                    },
+                })
+                .into()
+        }
+        LayoutNode::SlotStatusBar => render_top_status_bar(ctx),
+        LayoutNode::SlotClock {
+            size,
+            show_date,
+            show_seconds,
+            align,
+        } => {
+            let txt = c(ctx.theme.text_primary_rgba());
+            let secondary = c(ctx.theme.text_secondary_rgba());
+            let use_secs = *show_seconds && ctx.config.display.show_seconds;
+            let time_str = ctx
+                .now
+                .format(if use_secs { "%H:%M:%S" } else { "%H:%M" })
+                .to_string();
+            let mut col = column![text(time_str).size(*size).color(txt)]
+                .align_x(resolve_align(*align))
+                .spacing(2);
+            if *show_date {
+                let date_str = ctx.now.format("%A, %B %d, %Y").to_string();
+                col = col.push(text(date_str).size(15).color(secondary));
+            }
+            col.into()
+        }
+        LayoutNode::SlotAgentList {
+            compact,
+            max_items,
+            filter_source,
+            only_active,
+            show_empty_hint,
+        } => render_agent_list_slot(
+            ctx,
+            *compact,
+            *max_items,
+            filter_source.as_deref(),
+            *only_active,
+            *show_empty_hint,
+        ),
+        LayoutNode::SlotWidgetGrid { max_items, compact } => {
+            render_widget_grid_slot(ctx, *max_items, *compact)
+        }
+        LayoutNode::SlotLogStream {
+            limit,
+            filter_source,
+        } => render_log_panel(ctx, *limit, filter_source.as_deref()),
+        LayoutNode::SlotUnlockHud => render_unlock_hud(ctx),
+        LayoutNode::SlotChannelView {
+            namespace,
+            title,
+            max_items,
+        } => render_channel_view_slot(ctx, namespace, title.as_deref(), *max_items),
+    }
+}
+
+/// Interpolate live `{{...}}` template tokens against the current Bus snapshot.
+pub fn interpolate_template(template: &str, ctx: &ViewContext<'_>) -> String {
+    if !template.contains("{{") {
+        return template.to_string();
+    }
 
     let time_fmt = if ctx.config.display.show_seconds {
         "%H:%M:%S"
     } else {
         "%H:%M"
     };
-    let time_str = ctx.now.format(time_fmt).to_string();
-    let date_str = ctx.now.format("%A · %Y-%m-%d").to_string();
-    let agent_summary = format!(
-        "{} active agent(s) · {} alert(s)",
-        ctx.snapshot.status.active_agents, ctx.snapshot.status.attention_count
-    );
+    let locked_elapsed = ctx
+        .snapshot
+        .status
+        .locked_since
+        .map(format_elapsed)
+        .unwrap_or_else(|| "0s".into());
 
-    let body = column![
-        text(time_str).size(84).color(txt),
-        text(date_str).size(20).color(muted),
-        space().height(16),
-        text(agent_summary).size(15).color(accent),
-        space().height(8),
-        text(format!("VEIL · {}", ctx.monitor_name))
-            .size(12)
-            .color(muted),
-    ]
-    .align_x(Alignment::Center)
-    .spacing(6);
+    let mut out = template
+        .replace("{{now.time}}", &ctx.now.format(time_fmt).to_string())
+        .replace("{{now.date}}", &ctx.now.format("%Y-%m-%d").to_string())
+        .replace("{{headline}}", &ctx.config.general.headline)
+        .replace("{{monitor}}", ctx.monitor_name)
+        .replace("{{theme}}", &ctx.theme.name)
+        .replace(
+            "{{status.active_agents}}",
+            &ctx.snapshot.status.active_agents.to_string(),
+        )
+        .replace(
+            "{{status.total_agents}}",
+            &ctx.snapshot.agents.len().to_string(),
+        )
+        .replace(
+            "{{status.attention_count}}",
+            &ctx.snapshot.status.attention_count.to_string(),
+        )
+        .replace(
+            "{{status.widget_count}}",
+            &ctx.snapshot.widgets.len().to_string(),
+        )
+        .replace(
+            "{{status.active_plugins}}",
+            &ctx.snapshot.status.active_plugins.to_string(),
+        )
+        .replace("{{status.locked_elapsed}}", &locked_elapsed);
 
-    container(body)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(bg.into()),
-            ..Default::default()
-        })
-        .into()
+    // Resolve `{{channel.<namespace>.<key>}}` tokens dynamically from custom Bus channels.
+    while let Some(start) = out.find("{{channel.") {
+        let rest = &out[start + 10..];
+        let Some(end) = rest.find("}}") else {
+            break;
+        };
+        let path = &rest[..end];
+        let replacement = if let Some((ns, key)) = path.split_once('.') {
+            ctx.snapshot
+                .channels
+                .get(ns)
+                .and_then(|m| m.get(key))
+                .map(|entry| format_json_value(&entry.value))
+                .unwrap_or_else(|| "—".into())
+        } else {
+            "—".into()
+        };
+        out.replace_range(start..start + 10 + end + 2, &replacement);
+    }
+
+    out
 }
 
-fn render_secondary_logs<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
-    let bg = c(ctx
-        .theme
-        .bg_primary_rgba()
-        .with_alpha(ctx.config.display.opacity));
-    let txt = c(ctx.theme.text_primary_rgba());
-    let muted = c(ctx.theme.text_muted_rgba());
-
-    let header = row![
-        text("VEIL · LIVE AGENT LOG STREAM").size(16).color(txt),
-        space().width(Length::Fill),
-        text(ctx.now.format("%H:%M:%S").to_string())
-            .size(16)
-            .color(muted),
-    ]
-    .align_y(Alignment::Center);
-
-    let log_panel = render_log_panel(ctx, 40);
-
-    let content = column![header, space().height(16), log_panel]
-        .padding(32)
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-    container(content)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(bg.into()),
-            ..Default::default()
-        })
-        .into()
-}
-
-fn render_primary_dashboard<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
-    let bg = c(ctx
-        .theme
-        .bg_primary_rgba()
-        .with_alpha(ctx.config.display.opacity));
-
-    let top_bar = render_top_status_bar(ctx);
-    let hero = render_hero_header(ctx);
-
-    let left_agents = render_agents_column(ctx);
-    let right_sidebar = render_right_column(ctx);
-
-    let main_grid = row![
-        container(left_agents)
-            .width(Length::FillPortion(65))
-            .height(Length::Fill),
-        space().width(20),
-        container(right_sidebar)
-            .width(Length::FillPortion(35))
-            .height(Length::Fill),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    let unlock_bar = render_unlock_hud(ctx);
-
-    let root = column![
-        top_bar,
-        space().height(18),
-        hero,
-        space().height(20),
-        main_grid,
-        space().height(18),
-        unlock_bar,
-    ]
-    .padding(Padding::from([26, 36]))
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    container(root)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(bg.into()),
-            ..Default::default()
-        })
-        .into()
+fn format_json_value(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Null => "—".into(),
+        other => other.to_string(),
+    }
 }
 
 fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
@@ -191,20 +417,20 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
     };
 
     let watchdog_pill = if ctx.snapshot.status.watchdog_armed {
-        pill("WATCHDOG ARMED", success, ctx.theme)
+        pill("WATCHDOG ARMED", success)
     } else {
-        pill("WATCHDOG OFF", muted, ctx.theme)
+        pill("WATCHDOG OFF", muted)
     };
 
     let awake_pill = if ctx.snapshot.status.keep_awake {
-        pill("KEEP-AWAKE ON", success, ctx.theme)
+        pill("KEEP-AWAKE ON", success)
     } else {
-        pill("KEEP-AWAKE OFF", muted, ctx.theme)
+        pill("KEEP-AWAKE OFF", muted)
     };
 
     let mut left_pills = row![
-        pill("VEIL", accent, ctx.theme),
-        pill(mode_label, mode_color, ctx.theme),
+        pill("VEIL", accent),
+        pill(mode_label, mode_color),
         watchdog_pill,
         awake_pill,
     ]
@@ -214,8 +440,7 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
     if ctx.snapshot.status.attention_count > 0 {
         left_pills = left_pills.push(pill(
             format!("{} NEEDS ATTENTION", ctx.snapshot.status.attention_count),
-            c(ctx.theme.warn_rgba()),
-            ctx.theme,
+            warn,
         ));
     }
 
@@ -227,8 +452,11 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
         .unwrap_or_else(|| "0s".into());
 
     let right_meta = text(format!(
-        "Locked {} · {} monitor(s) · theme: {}",
-        lock_elapsed, ctx.snapshot.status.monitors, ctx.theme.name
+        "Locked {} · {} monitor(s) · {} plugin(s) · theme: {}",
+        lock_elapsed,
+        ctx.snapshot.status.monitors,
+        ctx.snapshot.status.active_plugins,
+        ctx.theme.name
     ))
     .size(13)
     .color(muted);
@@ -239,70 +467,52 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
         .into()
 }
 
-fn render_hero_header<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
-    let txt = c(ctx.theme.text_primary_rgba());
-    let secondary = c(ctx.theme.text_secondary_rgba());
-    let muted = c(ctx.theme.text_muted_rgba());
-
-    let time_fmt = if ctx.config.display.show_seconds {
-        "%H:%M:%S"
-    } else {
-        "%H:%M"
-    };
-    let time_str = ctx.now.format(time_fmt).to_string();
-    let date_str = ctx.now.format("%A, %B %d, %Y").to_string();
-
-    row![
-        column![
-            text(time_str).size(56).color(txt),
-            text(date_str).size(15).color(secondary),
-        ]
-        .spacing(2),
-        space().width(Length::Fill),
-        column![
-            text(ctx.config.general.headline.as_str())
-                .size(15)
-                .color(secondary),
-            text(format!(
-                "{} running · {} total task(s) · {} widget(s)",
-                ctx.snapshot.status.active_agents,
-                ctx.snapshot.agents.len(),
-                ctx.snapshot.widgets.len()
-            ))
-            .size(13)
-            .color(muted),
-        ]
-        .align_x(Alignment::End)
-        .spacing(4),
-    ]
-    .width(Length::Fill)
-    .align_y(Alignment::End)
-    .into()
-}
-
-fn render_agents_column<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
+fn render_agent_list_slot<'a, M: 'a>(
+    ctx: &ViewContext<'a>,
+    compact: bool,
+    max_items: Option<usize>,
+    filter_source: Option<&str>,
+    only_active: bool,
+    show_empty_hint: bool,
+) -> Element<'a, M> {
     let secondary = c(ctx.theme.text_secondary_rgba());
     let muted = c(ctx.theme.text_muted_rgba());
     let surface = c(ctx.theme.bg_surface_rgba());
     let border = c(ctx.theme.border_rgba());
     let radius = ctx.theme.card_radius;
 
-    let title_row = row![
-        text("AGENT TELEMETRY").size(13).color(secondary),
-        space().width(Length::Fill),
-        text(format!("rev #{}", ctx.snapshot.revision))
-            .size(12)
-            .color(muted),
-    ];
+    let filtered: Vec<&AgentReport> = ctx
+        .snapshot
+        .agents
+        .iter()
+        .filter(|a| {
+            if only_active
+                && !matches!(
+                    a.status,
+                    AgentStatus::Running | AgentStatus::WaitingAttention | AgentStatus::Pending
+                )
+            {
+                return false;
+            }
+            if let Some(src) = filter_source {
+                return a.source.as_deref() == Some(src);
+            }
+            true
+        })
+        .take(max_items.unwrap_or(usize::MAX))
+        .collect();
 
-    let body: Element<'a, M> = if ctx.snapshot.agents.is_empty() {
-        container(
+    if filtered.is_empty() {
+        if !show_empty_hint {
+            return text("No active agents").size(12).color(muted).into();
+        }
+        return container(
             column![
                 text("No active agents reporting yet")
                     .size(18)
                     .color(secondary),
                 space().height(8),
-                text("Push live status from any CLI, Coding Agent, or Computer-Use script:")
+                text("Push live status from any CLI, Plugin (e.g. agent-radar), or HTTP endpoint:")
                     .size(13)
                     .color(muted),
                 space().height(6),
@@ -326,30 +536,36 @@ fn render_agents_column<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
             },
             ..Default::default()
         })
-        .into()
+        .into();
+    }
+
+    let mut list = Column::new()
+        .spacing(if compact { 8 } else { 12 })
+        .width(Length::Fill);
+    for agent in filtered {
+        list = list.push(render_agent_card(agent, ctx.theme, compact));
+    }
+
+    if compact {
+        list.into()
     } else {
-        let mut list = Column::new().spacing(12).width(Length::Fill);
-        for agent in &ctx.snapshot.agents {
-            list = list.push(render_agent_card(agent, ctx.theme));
-        }
         scrollable(list)
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
-    };
-
-    column![title_row, space().height(10), body]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    }
 }
 
-fn render_agent_card<'a, M: 'a>(agent: &'a AgentReport, theme: &'a VeilTheme) -> Element<'a, M> {
+fn render_agent_card<'a, M: 'a>(
+    agent: &'a AgentReport,
+    theme: &'a VeilTheme,
+    compact: bool,
+) -> Element<'a, M> {
     let surface = c(theme.bg_surface_rgba());
     let txt = c(theme.text_primary_rgba());
     let secondary = c(theme.text_secondary_rgba());
     let muted = c(theme.text_muted_rgba());
-    let radius = theme.card_radius;
+    let radius = if compact { 10.0 } else { theme.card_radius };
 
     let status_color = match agent.status {
         AgentStatus::Running => c(theme.info_rgba()),
@@ -371,36 +587,52 @@ fn render_agent_card<'a, M: 'a>(agent: &'a AgentReport, theme: &'a VeilTheme) ->
         1.0
     };
 
-    let mut header = Row::new().spacing(10).align_y(Alignment::Center);
-    header = header.push(pill(agent.status.label(), status_color, theme));
-    header = header.push(text(agent.title.as_str()).size(16).color(txt));
-    if let Some(src) = &agent.source {
+    let mut header = Row::new()
+        .spacing(if compact { 6 } else { 10 })
+        .align_y(Alignment::Center);
+    header = header.push(pill(agent.status.label(), status_color));
+    header = header.push(
+        text(agent.title.as_str())
+            .size(if compact { 13 } else { 16 })
+            .color(txt),
+    );
+    if !compact && let Some(src) = &agent.source {
         header = header.push(text(format!("[{src}]")).size(12).color(muted));
     }
-    if agent.pinned {
+    if !compact && agent.pinned {
         header = header.push(text("PINNED").size(11).color(c(theme.accent_rgba())));
     }
     header = header.push(space().width(Length::Fill));
     header = header.push(
-        text(format!(
-            "elapsed {} · updated {} ago",
-            format_elapsed(agent.started_at),
-            format_elapsed(agent.updated_at)
-        ))
-        .size(12)
+        text(if compact {
+            format_elapsed(agent.started_at)
+        } else {
+            format!(
+                "elapsed {} · updated {} ago",
+                format_elapsed(agent.started_at),
+                format_elapsed(agent.updated_at)
+            )
+        })
+        .size(if compact { 11 } else { 12 })
         .color(muted),
     );
 
-    let mut card = Column::new().spacing(8).push(header);
+    let mut card = Column::new()
+        .spacing(if compact { 4 } else { 8 })
+        .push(header);
 
     if let Some(step) = &agent.step {
-        card = card.push(text(step.as_str()).size(14).color(secondary));
+        card = card.push(
+            text(step.as_str())
+                .size(if compact { 11 } else { 14 })
+                .color(secondary),
+        );
     }
 
     if let Some(pct) = agent.progress {
         let bar_bg = c(theme.bg_elevated_rgba());
         let bar = progress_bar(0.0..=100.0, pct)
-            .girth(8)
+            .girth(if compact { 5 } else { 8 })
             .style(move |_| progress_bar::Style {
                 background: bar_bg.into(),
                 bar: status_color.into(),
@@ -412,14 +644,16 @@ fn render_agent_card<'a, M: 'a>(agent: &'a AgentReport, theme: &'a VeilTheme) ->
         card = card.push(
             row![
                 bar,
-                space().width(10),
-                text(format!("{pct:.0}%")).size(13).color(status_color),
+                space().width(8),
+                text(format!("{pct:.0}%"))
+                    .size(if compact { 11 } else { 13 })
+                    .color(status_color),
             ]
             .align_y(Alignment::Center),
         );
     }
 
-    if !agent.tags.is_empty() {
+    if !compact && !agent.tags.is_empty() {
         let tags_line = agent
             .tags
             .iter()
@@ -430,7 +664,7 @@ fn render_agent_card<'a, M: 'a>(agent: &'a AgentReport, theme: &'a VeilTheme) ->
     }
 
     container(card)
-        .padding(16)
+        .padding(if compact { 10 } else { 16 })
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: Some(surface.into()),
@@ -444,61 +678,62 @@ fn render_agent_card<'a, M: 'a>(agent: &'a AgentReport, theme: &'a VeilTheme) ->
         .into()
 }
 
-fn render_right_column<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
-    let secondary = c(ctx.theme.text_secondary_rgba());
+fn render_widget_grid_slot<'a, M: 'a>(
+    ctx: &ViewContext<'a>,
+    max_items: Option<usize>,
+    compact: bool,
+) -> Element<'a, M> {
     let muted = c(ctx.theme.text_muted_rgba());
-
-    let mut col = Column::new()
-        .spacing(12)
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-    col = col.push(text("WIDGETS & METRICS").size(13).color(secondary));
+    let surface = c(ctx.theme.bg_surface_rgba());
+    let border = c(ctx.theme.border_rgba());
+    let radius = ctx.theme.card_radius;
 
     if ctx.snapshot.widgets.is_empty() {
-        let surface = c(ctx.theme.bg_surface_rgba());
-        let border = c(ctx.theme.border_rgba());
-        let radius = ctx.theme.card_radius;
-        col = col.push(
-            container(
-                text("No custom widgets pushed (`veil widget set ...`)")
-                    .size(12)
-                    .color(muted),
-            )
-            .padding(14)
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(surface.into()),
-                border: Border {
-                    color: border,
-                    width: 1.0,
-                    radius: radius.into(),
-                },
-                ..Default::default()
-            }),
-        );
-    } else {
-        let mut w_col = Column::new().spacing(10).width(Length::Fill);
-        for w in ctx.snapshot.widgets.iter().take(6) {
-            w_col = w_col.push(render_widget_card(w, ctx.theme));
+        if compact {
+            return space().height(0).into();
         }
-        col = col.push(w_col);
+        return container(
+            text("No custom widgets pushed (`veil widget set ...`)")
+                .size(12)
+                .color(muted),
+        )
+        .padding(14)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(surface.into()),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: radius.into(),
+            },
+            ..Default::default()
+        })
+        .into();
     }
 
-    if ctx.config.display.show_logs_on_primary {
-        col = col.push(space().height(6));
-        col = col.push(text("ACTIVITY LOG").size(13).color(secondary));
-        col = col.push(render_log_panel(ctx, 14));
+    let mut w_col = Column::new()
+        .spacing(if compact { 6 } else { 10 })
+        .width(Length::Fill);
+    for w in ctx
+        .snapshot
+        .widgets
+        .iter()
+        .take(max_items.unwrap_or(usize::MAX))
+    {
+        w_col = w_col.push(render_widget_card(w, ctx.theme, compact));
     }
-
-    col.into()
+    w_col.into()
 }
 
-fn render_widget_card<'a, M: 'a>(w: &'a WidgetItem, theme: &'a VeilTheme) -> Element<'a, M> {
+fn render_widget_card<'a, M: 'a>(
+    w: &'a WidgetItem,
+    theme: &'a VeilTheme,
+    compact: bool,
+) -> Element<'a, M> {
     let surface = c(theme.bg_surface_rgba());
     let txt = c(theme.text_primary_rgba());
     let muted = c(theme.text_muted_rgba());
-    let radius = theme.card_radius;
+    let radius = if compact { 8.0 } else { theme.card_radius };
 
     let tone_color = match w.tone {
         WidgetTone::Neutral => c(theme.text_secondary_rgba()),
@@ -510,35 +745,41 @@ fn render_widget_card<'a, M: 'a>(w: &'a WidgetItem, theme: &'a VeilTheme) -> Ele
 
     let mut content = column![
         row![
-            text(w.label.as_str()).size(12).color(muted),
+            text(w.label.as_str())
+                .size(if compact { 11 } else { 12 })
+                .color(muted),
             space().width(Length::Fill),
-            text(w.value.as_str()).size(18).color(txt),
+            text(w.value.as_str())
+                .size(if compact { 14 } else { 18 })
+                .color(txt),
         ]
         .align_y(Alignment::Center),
     ]
-    .spacing(6);
+    .spacing(if compact { 4 } else { 6 });
 
-    if let Some(sub) = &w.subtext {
+    if !compact && let Some(sub) = &w.subtext {
         content = content.push(text(sub.as_str()).size(12).color(tone_color));
     }
 
     if let Some(pct) = w.progress {
         let bar_bg = c(theme.bg_elevated_rgba());
-        content = content.push(progress_bar(0.0..=100.0, pct).girth(6).style(move |_| {
-            progress_bar::Style {
-                background: bar_bg.into(),
-                bar: tone_color.into(),
-                border: Border {
-                    radius: 3.0.into(),
-                    ..Default::default()
-                },
-            }
-        }));
+        content = content.push(
+            progress_bar(0.0..=100.0, pct)
+                .girth(if compact { 4 } else { 6 })
+                .style(move |_| progress_bar::Style {
+                    background: bar_bg.into(),
+                    bar: tone_color.into(),
+                    border: Border {
+                        radius: 3.0.into(),
+                        ..Default::default()
+                    },
+                }),
+        );
     }
 
     let border = c(theme.border_rgba());
     container(content)
-        .padding(14)
+        .padding(if compact { 10 } else { 14 })
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: Some(surface.into()),
@@ -552,20 +793,31 @@ fn render_widget_card<'a, M: 'a>(w: &'a WidgetItem, theme: &'a VeilTheme) -> Ele
         .into()
 }
 
-fn render_log_panel<'a, M: 'a>(ctx: &ViewContext<'a>, limit: usize) -> Element<'a, M> {
+fn render_log_panel<'a, M: 'a>(
+    ctx: &ViewContext<'a>,
+    limit: usize,
+    filter_source: Option<&str>,
+) -> Element<'a, M> {
     let surface = c(ctx.theme.bg_surface_rgba());
     let border = c(ctx.theme.border_rgba());
     let muted = c(ctx.theme.text_muted_rgba());
     let radius = ctx.theme.card_radius;
 
+    let filtered: Vec<&LogEntry> = ctx
+        .snapshot
+        .logs
+        .iter()
+        .filter(|e| filter_source.is_none_or(|src| e.source == src))
+        .collect();
+
     let mut lines = Column::new().spacing(6).width(Length::Fill);
-    let total = ctx.snapshot.logs.len();
+    let total = filtered.len();
     let skip = total.saturating_sub(limit);
 
     if total == 0 {
         lines = lines.push(text("Waiting for events...").size(12).color(muted));
     } else {
-        for entry in ctx.snapshot.logs.iter().skip(skip) {
+        for entry in filtered.into_iter().skip(skip) {
             lines = lines.push(render_log_line(entry, ctx.theme));
         }
     }
@@ -609,6 +861,65 @@ fn render_log_line<'a, M: 'a>(entry: &'a LogEntry, theme: &'a VeilTheme) -> Elem
     ]
     .spacing(8)
     .into()
+}
+
+fn render_channel_view_slot<'a, M: 'a>(
+    ctx: &ViewContext<'a>,
+    namespace: &str,
+    title: Option<&str>,
+    max_items: usize,
+) -> Element<'a, M> {
+    let surface = c(ctx.theme.bg_surface_rgba());
+    let border = c(ctx.theme.border_rgba());
+    let txt = c(ctx.theme.text_primary_rgba());
+    let secondary = c(ctx.theme.text_secondary_rgba());
+    let muted = c(ctx.theme.text_muted_rgba());
+    let radius = ctx.theme.card_radius;
+
+    let heading = title
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("CHANNEL · custom/{namespace}"));
+
+    let mut col = Column::new()
+        .spacing(6)
+        .width(Length::Fill)
+        .push(text(heading).size(12).color(secondary));
+
+    match ctx.snapshot.channels.get(namespace) {
+        Some(map) if !map.is_empty() => {
+            for (k, entry) in map.iter().take(max_items) {
+                col = col.push(
+                    row![
+                        text(k.as_str()).size(12).color(muted),
+                        space().width(Length::Fill),
+                        text(format_json_value(&entry.value)).size(12).color(txt),
+                    ]
+                    .align_y(Alignment::Center),
+                );
+            }
+        }
+        _ => {
+            col = col.push(
+                text(format!("No messages on custom/{namespace} yet"))
+                    .size(12)
+                    .color(muted),
+            );
+        }
+    }
+
+    container(col)
+        .padding(14)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(surface.into()),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: radius.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn render_unlock_hud<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
@@ -665,9 +976,8 @@ fn render_unlock_hud<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
         .into()
 }
 
-fn pill<'a, M: 'a>(label: impl Into<String>, color: Color, theme: &'a VeilTheme) -> Element<'a, M> {
+fn pill<'a, M: 'a>(label: impl Into<String>, color: Color) -> Element<'a, M> {
     let bg = Color::from_rgba(color.r, color.g, color.b, 0.14);
-    let _ = theme;
     container(text(label.into()).size(11).color(color))
         .padding(Padding::from([4, 10]))
         .style(move |_| container::Style {

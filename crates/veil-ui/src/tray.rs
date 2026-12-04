@@ -12,7 +12,7 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 use veil_core::{HubEvent, StateHub};
-use veil_protocol::LockMode;
+use veil_protocol::{LockMode, SurfaceKind};
 
 /// Spawn a dedicated background thread hosting the OS tray icon and global lock hotkey.
 pub fn spawn_tray_and_hotkey(hub: StateHub, hotkey_spec: String, default_mode: LockMode) {
@@ -27,12 +27,17 @@ fn run_tray_thread(hub: StateHub, hotkey_spec: &str, default_mode: LockMode) {
     let menu = Menu::new();
     let item_lock_ghost = MenuItem::new("Lock Screen (Ghost Mode)", true, None);
     let item_lock_strict = MenuItem::new("Lock Screen (Strict Mode)", true, None);
+    let item_toggle_hud = MenuItem::new("Toggle Ghost HUD (Floating)", true, None);
+    let item_toggle_desktop = MenuItem::new("Toggle Desktop Board (Bottom)", true, None);
     let item_toggle_awake = MenuItem::new("Toggle Keep Awake", true, None);
     let item_reload = MenuItem::new("Reload Config & Theme", true, None);
     let item_quit = MenuItem::new("Quit Veil", true, None);
 
     let _ = menu.append(&item_lock_ghost);
     let _ = menu.append(&item_lock_strict);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&item_toggle_hud);
+    let _ = menu.append(&item_toggle_desktop);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_toggle_awake);
     let _ = menu.append(&item_reload);
@@ -86,6 +91,12 @@ fn run_tray_thread(hub: StateHub, hotkey_spec: &str, default_mode: LockMode) {
                 hub.emit(HubEvent::LockRequested {
                     mode: LockMode::Strict,
                 });
+            } else if ev.id == item_toggle_hud.id() {
+                let current = hub.status().hud_enabled;
+                hub.set_surface_enabled(SurfaceKind::Hud, !current);
+            } else if ev.id == item_toggle_desktop.id() {
+                let current = hub.status().desktop_enabled;
+                hub.set_surface_enabled(SurfaceKind::Desktop, !current);
             } else if ev.id == item_toggle_awake.id() {
                 let current = hub.status().keep_awake;
                 hub.set_keep_awake(!current);

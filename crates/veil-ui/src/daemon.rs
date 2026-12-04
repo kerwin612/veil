@@ -1,8 +1,8 @@
-//! Iced 0.14 headless daemon managing multi-monitor Ghost Overlay windows,
-//! physical input interception, Watchdog arming/disarming, and live Agent telemetry.
+//! Iced 0.14 headless daemon managing all 3 Veil surfaces (`Lock`, `Hud`, `Desktop`),
+//! declarative `LayoutDocument` rendering, physical input interception, and Watchdog arming.
 
 use crate::tray::spawn_tray_and_hotkey;
-use crate::view::{ViewContext, render_lock_screen};
+use crate::view::{ViewContext, render_surface};
 use crate::watcher::spawn_config_watcher;
 use chrono::Local;
 use iced::futures::SinkExt;
@@ -15,9 +15,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
-use veil_core::{AuthGate, HubEvent, StateHub, UnlockVerdict, VeilConfig, VeilTheme};
-use veil_platform::{InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend};
-use veil_protocol::{DashboardSnapshot, LockMode, LogEntry, LogLevel};
+use veil_core::{
+    AuthGate, HubEvent, HudAnchor, StateHub, UnlockVerdict, VeilConfig, VeilTheme,
+};
+use veil_platform::{
+    InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, SurfaceWindowPolicy,
+};
+use veil_protocol::{
+    ActiveLayoutsDto, DashboardSnapshot, LayoutDocument, LockMode, LogEntry, LogLevel, SurfaceKind,
+};
 use veil_watchdog::ArmedWatchdog;
 
 /// Runtime options passed to the Veil UI daemon.
@@ -32,7 +38,9 @@ pub struct DaemonRuntime {
 }
 
 struct WindowMeta {
+    surface: SurfaceKind,
     monitor: MonitorRect,
+    policy: SurfaceWindowPolicy,
 }
 
 #[derive(Debug, Clone)]
@@ -54,10 +62,13 @@ struct VeilDaemon {
     hub: StateHub,
     backend: Arc<dyn PlatformBackend>,
     snapshot: DashboardSnapshot,
+    cached_layouts: HashMap<(SurfaceKind, bool), LayoutDocument>,
     now: chrono::DateTime<Local>,
 
     locked: bool,
     lock_mode: LockMode,
+    hud_enabled: bool,
+    desktop_enabled: bool,
     windows: HashMap<window::Id, WindowMeta>,
     auth_gate: AuthGate,
     password_buf: String,
@@ -86,7 +97,6 @@ pub fn run_daemon(runtime: DaemonRuntime) -> iced::Result {
     );
     spawn_config_watcher(config_dir, runtime.hub.clone());
 
-    // Apply initial keep-awake preference immediately.
     let _ = runtime.backend.set_keep_awake(
         runtime.config.general.keep_awake_always,
         runtime.config.general.keep_awake_display,
@@ -116,11 +126,26 @@ impl VeilDaemon {
     fn boot(rt: DaemonRuntime) -> (Self, Task<Message>) {
         let theme = VeilTheme::resolve(&rt.config.display.theme, Some(&rt.theme_path));
         let (key_tx, key_rx) = mpsc::unbounded_channel();
+
+        // Sync initial surface settings & active layout bindings into StateHub.
+        rt.hub.apply_surface_config(
+            rt.config.surfaces.hud_enabled,
+            rt.config.surfaces.desktop_enabled,
+            ActiveLayoutsDto {
+                lock_primary: rt.config.surfaces.lock_primary_layout.clone(),
+                lock_secondary: rt.config.surfaces.lock_secondary_layout.clone(),
+                hud: rt.config.surfaces.hud_layout.clone(),
+                desktop: rt.config.surfaces.desktop_layout.clone(),
+            },
+        );
+
         let snapshot = rt.hub.snapshot();
         let auth_gate = AuthGate::new(
             rt.config.security.failed_attempt_cooldown_ms,
             rt.config.security.max_failed_attempts_before_hard_lock,
         );
+        let hud_enabled = rt.config.surfaces.hud_enabled;
+        let desktop_enabled = rt.config.surfaces.desktop_enabled;
 
         let mut app = Self {
             config_path: rt.config_path,
@@ -130,9 +155,12 @@ impl VeilDaemon {
             hub: rt.hub,
             backend: rt.backend,
             snapshot,
+            cached_layouts: HashMap::new(),
             now: Local::now(),
             locked: false,
             lock_mode: LockMode::Ghost,
+            hud_enabled,
+            desktop_enabled,
             windows: HashMap::new(),
             auth_gate,
             password_buf: String::new(),
@@ -145,20 +173,45 @@ impl VeilDaemon {
             key_tx,
         };
 
+        app.refresh_cached_layouts();
+
         let task = if rt.lock_immediately {
             let mode = rt
                 .initial_lock_mode
                 .unwrap_or(app.config.general.default_lock_mode);
             app.enter_lock(mode)
         } else {
-            Task::none()
+            app.sync_unlocked_surfaces()
         };
 
         (app, task)
     }
 
-    fn title(&self, _window: window::Id) -> String {
-        "Veil".into()
+    fn refresh_cached_layouts(&mut self) {
+        self.cached_layouts.insert(
+            (SurfaceKind::Lock, true),
+            self.hub.resolve_layout(SurfaceKind::Lock, true),
+        );
+        self.cached_layouts.insert(
+            (SurfaceKind::Lock, false),
+            self.hub.resolve_layout(SurfaceKind::Lock, false),
+        );
+        self.cached_layouts.insert(
+            (SurfaceKind::Hud, true),
+            self.hub.resolve_layout(SurfaceKind::Hud, true),
+        );
+        self.cached_layouts.insert(
+            (SurfaceKind::Desktop, true),
+            self.hub.resolve_layout(SurfaceKind::Desktop, true),
+        );
+    }
+
+    fn title(&self, window: window::Id) -> String {
+        match self.windows.get(&window).map(|m| m.surface) {
+            Some(SurfaceKind::Hud) => "Veil HUD".into(),
+            Some(SurfaceKind::Desktop) => "Veil Desktop".into(),
+            _ => "Veil".into(),
+        }
     }
 
     fn theme(&self, _window: window::Id) -> Theme {
@@ -167,11 +220,9 @@ impl VeilDaemon {
 
     fn subscription(&self) -> Subscription<Message> {
         let tick = iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick);
-
         let hub_sub = Subscription::run_with(HubSubData(self.hub.clone()), build_hub_stream);
         let key_sub =
             Subscription::run_with(KeySubData(Arc::clone(&self.key_rx)), build_key_stream);
-
         let close_sub = window::close_events().map(Message::WindowClosed);
 
         Subscription::batch([tick, hub_sub, key_sub, close_sub])
@@ -183,22 +234,24 @@ impl VeilDaemon {
             Message::PhysicalKey(ev) => self.handle_physical_key(ev),
             Message::Tick => self.handle_tick(),
             Message::WindowOpened(id) => {
+                let Some(meta) = self.windows.get(&id) else {
+                    return Task::none();
+                };
                 let backend = Arc::clone(&self.backend);
-                let mode = self.lock_mode;
+                let policy = meta.policy;
                 window::run(id, move |win| {
-                    if let Ok(handle) = win.window_handle() {
-                        if let Err(err) = backend.configure_overlay_window(handle.as_raw(), mode) {
-                            warn!(%err, "failed to configure Ghost Overlay window");
-                        }
+                    if let Ok(handle) = win.window_handle()
+                        && let Err(err) = backend.configure_surface_window(handle.as_raw(), policy)
+                    {
+                        warn!(%err, ?policy, "failed to configure surface window");
                     }
                     Message::WindowConfigured(id)
                 })
             }
             Message::WindowConfigured(_id) => Task::none(),
             Message::WindowClosed(id) => {
-                self.windows.remove(&id);
-                // If an overlay window is forcibly closed while still locked, escalate to hard lock!
-                if self.locked {
+                let removed = self.windows.remove(&id);
+                if self.locked && removed.is_some_and(|m| m.surface == SurfaceKind::Lock) {
                     warn!("lock window closed unexpectedly while locked — triggering hard lock");
                     let _ = self.backend.trigger_system_hard_lock();
                 }
@@ -209,11 +262,23 @@ impl VeilDaemon {
     }
 
     fn view(&self, window_id: window::Id) -> Element<'_, Message> {
-        let meta = self.windows.get(&window_id);
-        let is_primary = meta.map(|m| m.monitor.is_primary).unwrap_or(true);
-        let monitor_name = meta.map(|m| m.monitor.name.as_str()).unwrap_or("DISPLAY1");
+        let (surface, is_primary, monitor_name) = self
+            .windows
+            .get(&window_id)
+            .map(|m| (m.surface, m.monitor.is_primary, m.monitor.name.as_str()))
+            .unwrap_or((SurfaceKind::Lock, true, "DISPLAY1"));
 
-        render_lock_screen(ViewContext {
+        let layout_key = match surface {
+            SurfaceKind::Lock => (SurfaceKind::Lock, is_primary),
+            other => (other, true),
+        };
+        let doc = self
+            .cached_layouts
+            .get(&layout_key)
+            .expect("cached layout exists");
+
+        let ctx = ViewContext {
+            surface,
             snapshot: &self.snapshot,
             config: &self.config,
             theme: &self.theme,
@@ -223,13 +288,15 @@ impl VeilDaemon {
             feedback_is_error: self.feedback_is_error,
             is_primary,
             monitor_name,
-        })
+        };
+        render_surface(&ctx, doc)
     }
 
     fn handle_hub_event(&mut self, ev: HubEvent) -> Task<Message> {
         match ev {
             HubEvent::SnapshotChanged { .. } => {
                 self.snapshot = self.hub.snapshot();
+                self.refresh_cached_layouts();
                 Task::none()
             }
             HubEvent::LockRequested { mode } => self.enter_lock(mode),
@@ -241,10 +308,19 @@ impl VeilDaemon {
                 self.snapshot = self.hub.snapshot();
                 Task::none()
             }
-            HubEvent::ConfigReloadRequested => {
-                self.reload_config();
+            HubEvent::SurfaceToggled { surface, enabled } => {
+                match surface {
+                    SurfaceKind::Hud => self.hud_enabled = enabled,
+                    SurfaceKind::Desktop => self.desktop_enabled = enabled,
+                    SurfaceKind::Lock => {}
+                }
+                if !self.locked {
+                    return self.sync_unlocked_surfaces();
+                }
                 Task::none()
             }
+            HubEvent::PluginActionRequested { .. } => Task::none(),
+            HubEvent::ConfigReloadRequested => self.reload_config(),
             HubEvent::ShutdownRequested => {
                 if self.locked {
                     warn!("ignoring shutdown request while locked");
@@ -297,7 +373,6 @@ impl VeilDaemon {
         self.snapshot = self.hub.snapshot();
 
         if self.locked {
-            // 1. Detect Ctrl+Alt+Del / Secure Desktop tamper fallback.
             if self.config.security.fallback_lock_on_secure_desktop {
                 if self.backend.is_secure_desktop_active() {
                     if !self.secure_desktop_seen {
@@ -311,19 +386,6 @@ impl VeilDaemon {
                     self.secure_desktop_seen = false;
                 }
             }
-
-            // 2. Periodically re-assert topmost Z-order without stealing focus.
-            let mut tasks = Vec::with_capacity(self.windows.len());
-            for &id in self.windows.keys() {
-                let backend = Arc::clone(&self.backend);
-                tasks.push(window::run(id, move |win| {
-                    if let Ok(handle) = win.window_handle() {
-                        let _ = backend.reassert_topmost(handle.as_raw());
-                    }
-                    Message::Noop
-                }));
-            }
-            return Task::batch(tasks);
         } else if self.config.general.idle_auto_lock_secs > 0 {
             let idle = self.backend.idle_duration_secs();
             if idle >= self.config.general.idle_auto_lock_secs
@@ -334,7 +396,139 @@ impl VeilDaemon {
             }
         }
 
-        Task::none()
+        // Re-assert Z-order cleanly for all open windows (`Topmost` for Lock/Hud, `Bottom` for Desktop).
+        let mut tasks = Vec::with_capacity(self.windows.len());
+        for (&id, meta) in &self.windows {
+            let backend = Arc::clone(&self.backend);
+            let surface = meta.surface;
+            tasks.push(window::run(id, move |win| {
+                if let Ok(handle) = win.window_handle() {
+                    let _ = backend.reassert_surface_z_order(handle.as_raw(), surface);
+                }
+                Message::Noop
+            }));
+        }
+        Task::batch(tasks)
+    }
+
+    fn sync_unlocked_surfaces(&mut self) -> Task<Message> {
+        if self.locked {
+            return Task::none();
+        }
+
+        let mut tasks = Vec::new();
+        let monitors = self.backend.list_monitors();
+        let primary = monitors
+            .into_iter()
+            .find(|m| m.is_primary)
+            .unwrap_or(MonitorRect {
+                index: 0,
+                name: "DISPLAY1".into(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                is_primary: true,
+                scale_factor: 1.0,
+            });
+
+        // 1. Reconcile Hud surface.
+        let hud_ids: Vec<window::Id> = self
+            .windows
+            .iter()
+            .filter(|(_, m)| m.surface == SurfaceKind::Hud)
+            .map(|(id, _)| *id)
+            .collect();
+        if self.hud_enabled && hud_ids.is_empty() {
+            let w = self.config.surfaces.hud_width.max(220) as f32;
+            let h = self.config.surfaces.hud_height.max(140) as f32;
+            let margin = self.config.surfaces.hud_margin as f32;
+            let (px, py) = match self.config.surfaces.hud_anchor {
+                HudAnchor::TopLeft => (primary.x as f32 + margin, primary.y as f32 + margin),
+                HudAnchor::TopRight => (
+                    primary.x as f32 + primary.width as f32 - w - margin,
+                    primary.y as f32 + margin,
+                ),
+                HudAnchor::BottomLeft => (
+                    primary.x as f32 + margin,
+                    primary.y as f32 + primary.height as f32 - h - margin,
+                ),
+                HudAnchor::BottomRight => (
+                    primary.x as f32 + primary.width as f32 - w - margin,
+                    primary.y as f32 + primary.height as f32 - h - margin,
+                ),
+            };
+            let settings = window::Settings {
+                size: Size::new(w, h),
+                position: window::Position::Specific(Point::new(px, py)),
+                decorations: false,
+                transparent: true,
+                resizable: false,
+                level: window::Level::AlwaysOnTop,
+                exit_on_close_request: false,
+                ..Default::default()
+            };
+            let (id, task) = window::open(settings);
+            self.windows.insert(
+                id,
+                WindowMeta {
+                    surface: SurfaceKind::Hud,
+                    monitor: primary.clone(),
+                    policy: SurfaceWindowPolicy::hud(
+                        self.config.surfaces.hud_capture_excluded,
+                        self.config.surfaces.hud_click_through,
+                    ),
+                },
+            );
+            tasks.push(task.map(Message::WindowOpened));
+        } else if !self.hud_enabled {
+            for id in hud_ids {
+                self.windows.remove(&id);
+                tasks.push(window::close(id));
+            }
+        }
+
+        // 2. Reconcile Desktop bottom-most surface.
+        let desktop_ids: Vec<window::Id> = self
+            .windows
+            .iter()
+            .filter(|(_, m)| m.surface == SurfaceKind::Desktop)
+            .map(|(id, _)| *id)
+            .collect();
+        if self.desktop_enabled && desktop_ids.is_empty() {
+            let settings = window::Settings {
+                size: Size::new(primary.width as f32, primary.height as f32),
+                position: window::Position::Specific(Point::new(
+                    primary.x as f32,
+                    primary.y as f32,
+                )),
+                decorations: false,
+                transparent: true,
+                resizable: false,
+                level: window::Level::AlwaysOnBottom,
+                exit_on_close_request: false,
+                ..Default::default()
+            };
+            let (id, task) = window::open(settings);
+            self.windows.insert(
+                id,
+                WindowMeta {
+                    surface: SurfaceKind::Desktop,
+                    monitor: primary,
+                    policy: SurfaceWindowPolicy::desktop(
+                        self.config.surfaces.desktop_capture_excluded,
+                    ),
+                },
+            );
+            tasks.push(task.map(Message::WindowOpened));
+        } else if !self.desktop_enabled {
+            for id in desktop_ids {
+                self.windows.remove(&id);
+                tasks.push(window::close(id));
+            }
+        }
+
+        Task::batch(tasks)
     }
 
     fn enter_lock(&mut self, mode: LockMode) -> Task<Message> {
@@ -353,12 +547,10 @@ impl VeilDaemon {
             return Task::none();
         }
 
-        // Ensure keep-awake is active during lock so background/CUA agents never get suspended.
         let _ = self
             .backend
             .set_keep_awake(true, self.config.general.keep_awake_display);
 
-        // Arm dual-process watchdog before showing overlay.
         let watchdog_armed = if self.config.security.fallback_lock_on_kill {
             match ArmedWatchdog::arm(Arc::clone(&self.backend), None) {
                 Ok(wd) => {
@@ -374,7 +566,6 @@ impl VeilDaemon {
             false
         };
 
-        // Install OS low-level input gate (human blocked / CUA INJECTED passthrough in Ghost mode).
         match self.backend.start_input_gate(mode, self.key_tx.clone()) {
             Ok(guard) => {
                 self.input_gate = Some(guard);
@@ -387,6 +578,13 @@ impl VeilDaemon {
                 return Task::none();
             }
         }
+
+        // Close any unlocked HUD / Desktop windows cleanly before displaying Lock surfaces.
+        let mut tasks: Vec<Task<Message>> = self
+            .windows
+            .drain()
+            .map(|(id, _)| window::close(id))
+            .collect();
 
         let monitors = self.backend.list_monitors();
         self.hub.set_monitors(monitors.len());
@@ -412,8 +610,8 @@ impl VeilDaemon {
             ),
         });
         self.snapshot = self.hub.snapshot();
+        self.refresh_cached_layouts();
 
-        let mut open_tasks = Vec::with_capacity(monitors.len());
         for monitor in monitors {
             let settings = window::Settings {
                 size: Size::new(monitor.width as f32, monitor.height as f32),
@@ -430,11 +628,18 @@ impl VeilDaemon {
             };
 
             let (id, task) = window::open(settings);
-            self.windows.insert(id, WindowMeta { monitor });
-            open_tasks.push(task.map(Message::WindowOpened));
+            self.windows.insert(
+                id,
+                WindowMeta {
+                    surface: SurfaceKind::Lock,
+                    monitor,
+                    policy: SurfaceWindowPolicy::lock(mode),
+                },
+            );
+            tasks.push(task.map(Message::WindowOpened));
         }
 
-        Task::batch(open_tasks)
+        Task::batch(tasks)
     }
 
     fn attempt_unlock(&mut self, candidate: &str) -> Task<Message> {
@@ -488,15 +693,12 @@ impl VeilDaemon {
         self.locked = false;
         self.password_buf.clear();
 
-        // 1. Disarm watchdog FIRST so closing windows or anything else never false-triggers.
         if let Some(wd) = self.watchdog.take() {
             wd.disarm();
         }
 
-        // 2. Release OS input gate immediately so user regains mouse & keyboard.
         self.input_gate = None;
 
-        // 3. Restore normal keep-awake policy from config.
         let _ = self.backend.set_keep_awake(
             self.config.general.keep_awake_always,
             self.config.general.keep_awake_display,
@@ -511,19 +713,35 @@ impl VeilDaemon {
         });
         self.snapshot = self.hub.snapshot();
 
-        // 4. Close all overlay windows while keeping the daemon alive in tray!
-        let ids: Vec<window::Id> = self.windows.keys().copied().collect();
-        self.windows.clear();
-        Task::batch(ids.into_iter().map(window::close))
+        let close_tasks: Vec<Task<Message>> = self
+            .windows
+            .drain()
+            .map(|(id, _)| window::close(id))
+            .collect();
+
+        let restore_task = self.sync_unlocked_surfaces();
+        Task::batch(close_tasks).chain(restore_task)
     }
 
-    fn reload_config(&mut self) {
+    fn reload_config(&mut self) -> Task<Message> {
         match VeilConfig::load_or_create(&self.config_path) {
             Ok(cfg) => {
                 self.theme = VeilTheme::resolve(&cfg.display.theme, Some(&self.theme_path));
                 self.auth_gate = AuthGate::new(
                     cfg.security.failed_attempt_cooldown_ms,
                     cfg.security.max_failed_attempts_before_hard_lock,
+                );
+                self.hud_enabled = cfg.surfaces.hud_enabled;
+                self.desktop_enabled = cfg.surfaces.desktop_enabled;
+                self.hub.apply_surface_config(
+                    cfg.surfaces.hud_enabled,
+                    cfg.surfaces.desktop_enabled,
+                    ActiveLayoutsDto {
+                        lock_primary: cfg.surfaces.lock_primary_layout.clone(),
+                        lock_secondary: cfg.surfaces.lock_secondary_layout.clone(),
+                        hud: cfg.surfaces.hud_layout.clone(),
+                        desktop: cfg.surfaces.desktop_layout.clone(),
+                    },
                 );
                 if !self.locked {
                     let _ = self.backend.set_keep_awake(
@@ -532,12 +750,17 @@ impl VeilDaemon {
                     );
                 }
                 self.config = cfg;
-                info!(theme = %self.theme.name, "reloaded Veil config and theme");
+                self.refresh_cached_layouts();
+                info!(theme = %self.theme.name, "reloaded Veil config, surfaces, and theme");
+                if !self.locked {
+                    return self.sync_unlocked_surfaces();
+                }
             }
             Err(err) => {
                 warn!(%err, "failed to reload config.toml");
             }
         }
+        Task::none()
     }
 }
 

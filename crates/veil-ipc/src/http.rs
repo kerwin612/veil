@@ -7,7 +7,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tracing::{debug, info, warn};
 use veil_core::StateHub;
 use veil_protocol::{
-    AgentReport, IpcRequest, IpcResponse, LockMode, LogEntry, RequestEnvelope, WidgetItem,
+    AgentReport, ChannelEntry, IpcRequest, IpcResponse, LayoutRegistration, LockMode, LogEntry,
+    RequestEnvelope, WidgetItem,
 };
 
 const MAX_HTTP_BODY_BYTES: usize = 512 * 1024;
@@ -141,6 +142,14 @@ async fn handle_http_connection(
             200,
             dispatch_request(IpcRequest::GetSnapshot, hub, default_lock_mode),
         ),
+        ("GET", "/api/v1/layouts") => (
+            200,
+            dispatch_request(IpcRequest::ListLayouts, hub, default_lock_mode),
+        ),
+        ("GET", "/api/v1/plugins") => (
+            200,
+            dispatch_request(IpcRequest::ListPlugins, hub, default_lock_mode),
+        ),
         ("POST", "/api/v1/rpc") => {
             if let Ok(env) = serde_json::from_slice::<RequestEnvelope>(body) {
                 (
@@ -177,6 +186,20 @@ async fn handle_http_connection(
             Ok(entry) => (
                 200,
                 dispatch_request(IpcRequest::PushLog { entry }, hub, default_lock_mode),
+            ),
+            Err(e) => (400, IpcResponse::error("invalid_json", e.to_string())),
+        },
+        ("POST", "/api/v1/channels") => match serde_json::from_slice::<ChannelEntry>(body) {
+            Ok(entry) => (
+                200,
+                dispatch_request(IpcRequest::PublishChannel { entry }, hub, default_lock_mode),
+            ),
+            Err(e) => (400, IpcResponse::error("invalid_json", e.to_string())),
+        },
+        ("POST", "/api/v1/layouts") => match serde_json::from_slice::<LayoutRegistration>(body) {
+            Ok(layout) => (
+                200,
+                dispatch_request(IpcRequest::RegisterLayout { layout }, hub, default_lock_mode),
             ),
             Err(e) => (400, IpcResponse::error("invalid_json", e.to_string())),
         },

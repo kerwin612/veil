@@ -20,10 +20,11 @@ pub fn dispatch_envelope(
         );
     }
 
-    if let Some(expected) = expected_token {
-        if !expected.is_empty() && envelope.auth_token.as_deref() != Some(expected) {
-            return IpcResponse::error("unauthorized", "missing or invalid auth token");
-        }
+    if let Some(expected) = expected_token
+        && !expected.is_empty()
+        && envelope.auth_token.as_deref() != Some(expected)
+    {
+        return IpcResponse::error("unauthorized", "missing or invalid auth token");
     }
 
     dispatch_request(envelope.payload, hub, default_lock_mode)
@@ -63,6 +64,14 @@ pub fn dispatch_request(
                 "keep-awake disabled"
             })
         }
+        IpcRequest::SetSurfaceEnabled { surface, enabled } => {
+            hub.set_surface_enabled(surface, enabled);
+            IpcResponse::ok(format!(
+                "surface `{}` {}",
+                surface.as_str(),
+                if enabled { "enabled" } else { "disabled" }
+            ))
+        }
         IpcRequest::UpsertAgent { agent } => {
             let id = agent.id.clone();
             hub.upsert_agent(agent);
@@ -98,6 +107,56 @@ pub fn dispatch_request(
         IpcRequest::ClearLogs => {
             hub.clear_logs();
             IpcResponse::ok("logs cleared")
+        }
+        IpcRequest::PublishChannel { entry } => {
+            let ns = entry.namespace.clone();
+            let key = entry.key.clone();
+            hub.publish_channel(entry);
+            IpcResponse::ok(format!("channel `{ns}/{key}` published"))
+        }
+        IpcRequest::RemoveChannel { namespace, key } => {
+            if hub.remove_channel(&namespace, &key) {
+                IpcResponse::ok(format!("channel `{namespace}/{key}` removed"))
+            } else {
+                IpcResponse::error("not_found", format!("channel `{namespace}/{key}` not found"))
+            }
+        }
+        IpcRequest::RegisterLayout { layout } => {
+            let id = layout.id.clone();
+            hub.register_layout(layout);
+            IpcResponse::ok(format!("layout `{id}` registered"))
+        }
+        IpcRequest::UnregisterLayout { id } => {
+            if hub.unregister_layout(&id) {
+                IpcResponse::ok(format!("layout `{id}` unregistered"))
+            } else {
+                IpcResponse::error("not_found", format!("layout `{id}` not found or built-in"))
+            }
+        }
+        IpcRequest::ListLayouts => {
+            let (layouts, active) = hub.list_layouts();
+            IpcResponse::Layouts { layouts, active }
+        }
+        IpcRequest::SetActiveLayout {
+            surface,
+            monitor_role,
+            layout_id,
+        } => match hub.set_active_layout(surface, monitor_role, layout_id.clone()) {
+            Ok(()) => IpcResponse::ok(format!(
+                "bound {:?}/{:?} to layout `{layout_id}`",
+                surface, monitor_role
+            )),
+            Err(msg) => IpcResponse::error("invalid_layout", msg),
+        },
+        IpcRequest::ListPlugins => IpcResponse::Plugins {
+            plugins: hub.list_plugins(),
+        },
+        IpcRequest::PluginAction { id, action } => {
+            hub.emit(HubEvent::PluginActionRequested {
+                id: id.clone(),
+                action,
+            });
+            IpcResponse::ok(format!("plugin `{id}` action `{action:?}` queued"))
         }
         IpcRequest::ReloadConfig => {
             hub.emit(HubEvent::ConfigReloadRequested);
