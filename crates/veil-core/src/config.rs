@@ -1,0 +1,210 @@
+//! TOML configuration management for Veil.
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use thiserror::Error;
+use veil_protocol::{DEFAULT_HTTP_ADDR, DEFAULT_IPC_NAME, LockMode};
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to resolve configuration directory")]
+    NoConfigDir,
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("TOML parse error: {0}")]
+    TomlParse(#[from] toml::de::Error),
+    #[error("TOML serialize error: {0}")]
+    TomlSerialize(#[from] toml::ser::Error),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecondaryMonitorMode {
+    #[default]
+    Clock,
+    Logs,
+    Blackout,
+    Mirror,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Default lock mode (`ghost` keeps Computer-Use agents working; `strict` blocks all input).
+    pub default_lock_mode: LockMode,
+    /// Keep the OS awake continuously while Veil daemon is running (replaces PowerToys Awake).
+    pub keep_awake_always: bool,
+    /// Also prevent display sleep while keep-awake is active (required to view the dashboard).
+    pub keep_awake_display: bool,
+    /// Global shortcut to toggle lock screen (e.g. `Ctrl+Alt+L`).
+    pub lock_hotkey: String,
+    /// Optional idle seconds before automatically activating soft lock (`0` disables auto-lock).
+    pub idle_auto_lock_secs: u64,
+    /// Default TTL in seconds for running agent reports before marking them `stale`.
+    pub default_agent_ttl_secs: u64,
+    /// Maximum number of log entries retained in the ring buffer.
+    pub max_logs: usize,
+    /// Custom headline greeting displayed on the lock screen.
+    pub headline: String,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            default_lock_mode: LockMode::Ghost,
+            keep_awake_always: true,
+            keep_awake_display: true,
+            lock_hotkey: "Ctrl+Alt+L".into(),
+            idle_auto_lock_secs: 0,
+            default_agent_ttl_secs: 300,
+            max_logs: 120,
+            headline: "WORKSPACE VEILED · AGENTS ACTIVE".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SecurityConfig {
+    /// Argon2id PHC string of the unlock password.
+    pub password_hash: Option<String>,
+    /// Arm the dual-process watchdog so killing Veil triggers OS `LockWorkStation()`.
+    pub fallback_lock_on_kill: bool,
+    /// Trigger OS hard lock if `Ctrl+Alt+Del` / Secure Desktop switch is detected while locked.
+    pub fallback_lock_on_secure_desktop: bool,
+    /// Escalate to OS hard lock after N consecutive wrong passwords (`0` disables escalation).
+    pub max_failed_attempts_before_hard_lock: u32,
+    /// Base cooldown in ms after a wrong password attempt.
+    pub failed_attempt_cooldown_ms: u64,
+}
+
+impl Default for SecurityConfig {
+    fn default() -> Self {
+        Self {
+            password_hash: None,
+            fallback_lock_on_kill: true,
+            fallback_lock_on_secure_desktop: true,
+            max_failed_attempts_before_hard_lock: 5,
+            failed_attempt_cooldown_ms: 400,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IpcConfig {
+    /// Named Pipe (Windows) or Unix Domain Socket name.
+    pub pipe_name: String,
+    /// Enable loopback HTTP JSON API (`127.0.0.1`) so curl/Python/MCP agents can report easily.
+    pub http_enabled: bool,
+    /// Loopback bind address for HTTP telemetry API.
+    pub http_bind: String,
+    /// Optional bearer token required by HTTP/IPC clients when set.
+    pub auth_token: Option<String>,
+}
+
+impl Default for IpcConfig {
+    fn default() -> Self {
+        Self {
+            pipe_name: DEFAULT_IPC_NAME.into(),
+            http_enabled: true,
+            http_bind: DEFAULT_HTTP_ADDR.into(),
+            auth_token: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayConfig {
+    /// Built-in preset (`obsidian`, `aurora`, `amber`) or path to a custom `theme.toml`.
+    pub theme: String,
+    /// What secondary monitors display while locked.
+    pub secondary_mode: SecondaryMonitorMode,
+    /// Show live seconds on the lock screen clock.
+    pub show_seconds: bool,
+    /// Show the live activity log drawer on the primary monitor.
+    pub show_logs_on_primary: bool,
+    /// Background opacity in `[0.5, 1.0]` (1.0 = completely opaque privacy shield).
+    pub opacity: f32,
+}
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        Self {
+            theme: "obsidian".into(),
+            secondary_mode: SecondaryMonitorMode::Clock,
+            show_seconds: true,
+            show_logs_on_primary: true,
+            opacity: 0.98,
+        }
+    }
+}
+
+/// Complete persisted configuration for Veil (`config.toml`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VeilConfig {
+    pub general: GeneralConfig,
+    pub security: SecurityConfig,
+    pub ipc: IpcConfig,
+    pub display: DisplayConfig,
+}
+
+impl VeilConfig {
+    /// Resolve the standard OS config directory (`%APPDATA%\veil-rs\veil\config` on Windows).
+    pub fn config_dir() -> Result<PathBuf, ConfigError> {
+        if let Ok(custom) = std::env::var("VEIL_CONFIG_DIR") {
+            return Ok(PathBuf::from(custom));
+        }
+        let dirs = ProjectDirs::from("io", "veil-rs", "veil").ok_or(ConfigError::NoConfigDir)?;
+        Ok(dirs.config_dir().to_path_buf())
+    }
+
+    pub fn default_config_path() -> Result<PathBuf, ConfigError> {
+        Ok(Self::config_dir()?.join("config.toml"))
+    }
+
+    pub fn default_theme_path() -> Result<PathBuf, ConfigError> {
+        Ok(Self::config_dir()?.join("theme.toml"))
+    }
+
+    /// Load configuration from disk, creating a default file if it does not exist yet.
+    pub fn load_or_create(path: &Path) -> Result<Self, ConfigError> {
+        if path.exists() {
+            let raw = fs::read_to_string(path)?;
+            let cfg: Self = toml::from_str(&raw)?;
+            Ok(cfg)
+        } else {
+            let cfg = Self::default();
+            cfg.save(path)?;
+            Ok(cfg)
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let content = toml::to_string_pretty(self)?;
+        fs::write(path, content)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_round_trip() {
+        let cfg = VeilConfig::default();
+        let serialized = toml::to_string_pretty(&cfg).expect("serialize");
+        let parsed: VeilConfig = toml::from_str(&serialized).expect("deserialize");
+        assert_eq!(parsed.general.lock_hotkey, "Ctrl+Alt+L");
+        assert!(parsed.security.fallback_lock_on_kill);
+        assert_eq!(parsed.ipc.pipe_name, DEFAULT_IPC_NAME);
+    }
+}
