@@ -27,3 +27,9 @@ name = "Busy Coder Pixel Desktop Board"
 surface = "desktop"
 monitor_role = "primary"
 file = "layouts/hud.toml"
+
+[[modules]]
+id = "busy-coder:stage"
+name = "Busy Coder Pixel Pet"
+description = "Interactive 52×24 pixel hacker workstation + Coffee/Pose controls."
+file = "layouts/module.toml"

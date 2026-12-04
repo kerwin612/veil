@@ -366,7 +366,14 @@ fn render_node<'a>(
         LayoutNode::SlotLogStream {
             limit,
             filter_source,
-        } => render_log_panel(ctx, pal, *limit, filter_source.as_deref()),
+            height,
+        } => render_log_panel(
+            ctx,
+            pal,
+            *limit,
+            filter_source.as_deref(),
+            resolve_length(*height),
+        ),
         LayoutNode::SlotUnlockHud => render_unlock_hud(ctx, pal),
         LayoutNode::SlotChannelView {
             namespace,
@@ -874,6 +881,7 @@ fn render_log_panel<'a, M: 'a>(
     pal: Palette,
     limit: usize,
     filter_source: Option<&str>,
+    height: Length,
 ) -> Element<'a, M> {
     let filtered: Vec<&LogEntry> = ctx
         .snapshot
@@ -934,7 +942,7 @@ fn render_log_panel<'a, M: 'a>(
     ))
     .padding(14)
     .width(Length::Fill)
-    .height(Length::Fill)
+    .height(height)
     .style(move |_| container::Style {
         background: Some(pal.surface.into()),
         border: Border {

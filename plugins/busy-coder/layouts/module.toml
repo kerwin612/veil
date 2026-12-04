@@ -1,0 +1,60 @@
+type = "column"
+spacing = 8.0
+width = { kind = "fill" }
+height = { kind = "shrink" }
+
+[[children]]
+type = "row"
+spacing = 8.0
+width = { kind = "fill" }
+align = "center"
+
+[[children.children]]
+type = "badge"
+label = "BUSY CODER"
+color = "accent"
+
+[[children.children]]
+type = "badge"
+label = "{{channel.busy-coder.mood}}"
+color = "success"
+
+[[children.children]]
+type = "spacer"
+width = { kind = "fill" }
+
+[[children.children]]
+type = "action_button"
+label = "Coffee"
+target_plugin = "busy-coder"
+action = "coffee"
+color = "warn"
+
+[[children.children]]
+type = "action_button"
+label = "Pose"
+target_plugin = "busy-coder"
+action = "next_mode"
+color = "info"
+
+[[children]]
+type = "pixel_canvas"
+namespace = "busy-coder"
+key = "frame"
+width = { kind = "fill" }
+height = { kind = "fixed", value = 148.0 }
+on_click_action = "pet"
+
+[[children]]
+type = "text"
+content = "{{channel.busy-coder.cmd}}"
+size = 11.5
+color = "success"
+monospace = true
+
+[[children]]
+type = "text"
+content = "{{channel.busy-coder.stats}}"
+size = 11.0
+color = "text_secondary"
+monospace = true

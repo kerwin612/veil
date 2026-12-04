@@ -24,7 +24,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use veil_core::{
-    AuthGate, HubEvent, HudAnchor, StateHub, UnlockVerdict, VeilConfig, VeilTheme, hash_password,
+    AuthGate, HubEvent, HudAnchor, StateHub, SurfaceModuleConfig, UnlockVerdict, VeilConfig,
+    VeilTheme, default_desktop_modules, default_hud_modules, default_lock_modules, hash_password,
 };
 use veil_platform::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, SurfaceWindowPolicy,
@@ -32,8 +33,8 @@ use veil_platform::{
 };
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, HotkeyStatusDto,
-    LayoutDocument, LayoutSummaryDto, LockMode, LogEntry, LogLevel, MonitorRole, PluginActionKind,
-    PluginStatusDto, SurfaceKind, WidgetItem, WidgetTone,
+    LayoutDocument, LayoutSummaryDto, LockMode, LogEntry, LogLevel, ModuleSummaryDto, MonitorRole,
+    PluginActionKind, PluginStatusDto, SurfaceKind, WidgetItem, WidgetTone,
 };
 use veil_watchdog::ArmedWatchdog;
 
@@ -89,6 +90,10 @@ struct VeilDaemon {
     snapshot: DashboardSnapshot,
     layouts_list: Vec<LayoutSummaryDto>,
     active_layouts: ActiveLayoutsDto,
+    modules_list: Vec<ModuleSummaryDto>,
+    lock_modules: Vec<SurfaceModuleConfig>,
+    hud_modules: Vec<SurfaceModuleConfig>,
+    desktop_modules: Vec<SurfaceModuleConfig>,
     plugins_list: Vec<PluginStatusDto>,
     hotkey_status: HotkeyStatusDto,
     cached_layouts: HashMap<(SurfaceKind, bool), LayoutDocument>,
@@ -174,9 +179,21 @@ impl VeilDaemon {
                 desktop: rt.config.surfaces.desktop_layout.clone(),
             },
         );
+        rt.hub
+            .set_surface_modules(SurfaceKind::Lock, rt.config.surfaces.lock_modules.clone());
+        rt.hub
+            .set_surface_modules(SurfaceKind::Hud, rt.config.surfaces.hud_modules.clone());
+        rt.hub.set_surface_modules(
+            SurfaceKind::Desktop,
+            rt.config.surfaces.desktop_modules.clone(),
+        );
 
         let snapshot = rt.hub.snapshot();
         let (layouts_list, active_layouts) = rt.hub.list_layouts();
+        let modules_list = rt.hub.list_modules();
+        let lock_modules = rt.hub.surface_modules(SurfaceKind::Lock);
+        let hud_modules = rt.hub.surface_modules(SurfaceKind::Hud);
+        let desktop_modules = rt.hub.surface_modules(SurfaceKind::Desktop);
         let plugins_list = rt.hub.list_plugins();
         let hotkey_status = rt.hub.hotkey_status();
         let auth_gate = AuthGate::new(
@@ -201,6 +218,10 @@ impl VeilDaemon {
             snapshot,
             layouts_list,
             active_layouts,
+            modules_list,
+            lock_modules,
+            hud_modules,
+            desktop_modules,
             plugins_list,
             hotkey_status,
             cached_layouts: HashMap::new(),
@@ -247,6 +268,10 @@ impl VeilDaemon {
         let (layouts, active) = self.hub.list_layouts();
         self.layouts_list = layouts;
         self.active_layouts = active;
+        self.modules_list = self.hub.list_modules();
+        self.lock_modules = self.hub.surface_modules(SurfaceKind::Lock);
+        self.hud_modules = self.hub.surface_modules(SurfaceKind::Hud);
+        self.desktop_modules = self.hub.surface_modules(SurfaceKind::Desktop);
         self.plugins_list = self.hub.list_plugins();
         self.hotkey_status = self.hub.hotkey_status();
 
@@ -406,6 +431,10 @@ impl VeilDaemon {
                 snapshot: &self.snapshot,
                 layouts: &self.layouts_list,
                 active_layouts: &self.active_layouts,
+                modules: &self.modules_list,
+                lock_modules: &self.lock_modules,
+                hud_modules: &self.hud_modules,
+                desktop_modules: &self.desktop_modules,
                 plugins: &self.plugins_list,
                 hotkey_status: &self.hotkey_status,
                 hud_editing: self.hud_editing,
@@ -721,6 +750,58 @@ impl VeilDaemon {
                 let surface_name = surface_display_name(surface);
                 self.manager_form.notice =
                     Some((format!("Bound {surface_name} to `{layout_id}`"), false));
+                Task::none()
+            }
+            ManagerAction::ToggleSurfaceModule {
+                surface,
+                id,
+                enabled,
+            } => {
+                let mut list = self.hub.surface_modules(surface);
+                if let Some(item) = list.iter_mut().find(|m| m.id == id) {
+                    item.enabled = enabled;
+                } else {
+                    list.push(SurfaceModuleConfig { id, enabled });
+                }
+                self.config.surfaces.set_modules_for(surface, list.clone());
+                let _ = self.config.save(&self.config_path);
+                self.hub.set_surface_modules(surface, list);
+                self.refresh_cached_state();
+                Task::none()
+            }
+            ManagerAction::MoveSurfaceModule { surface, id, delta } => {
+                let mut list = self.hub.surface_modules(surface);
+                if let Some(pos) = list.iter().position(|m| m.id == id) {
+                    let target = (pos as isize + delta as isize)
+                        .clamp(0, list.len().saturating_sub(1) as isize)
+                        as usize;
+                    if target != pos {
+                        list.swap(pos, target);
+                        self.config.surfaces.set_modules_for(surface, list.clone());
+                        let _ = self.config.save(&self.config_path);
+                        self.hub.set_surface_modules(surface, list);
+                        self.refresh_cached_state();
+                    }
+                }
+                Task::none()
+            }
+            ManagerAction::ResetSurfaceModules(surface) => {
+                let defaults = match surface {
+                    SurfaceKind::Lock => default_lock_modules(),
+                    SurfaceKind::Hud => default_hud_modules(),
+                    SurfaceKind::Desktop => default_desktop_modules(),
+                };
+                self.config
+                    .surfaces
+                    .set_modules_for(surface, defaults.clone());
+                let _ = self.config.save(&self.config_path);
+                self.hub.set_surface_modules(surface, defaults);
+                self.refresh_cached_state();
+                let surface_name = surface_display_name(surface);
+                self.manager_form.notice = Some((
+                    format!("Reset {surface_name} module order to default"),
+                    false,
+                ));
                 Task::none()
             }
             ManagerAction::PluginAction { id, action } => {
@@ -1586,6 +1667,14 @@ impl VeilDaemon {
                         desktop: cfg.surfaces.desktop_layout.clone(),
                     },
                 );
+                self.hub
+                    .set_surface_modules(SurfaceKind::Lock, cfg.surfaces.lock_modules.clone());
+                self.hub
+                    .set_surface_modules(SurfaceKind::Hud, cfg.surfaces.hud_modules.clone());
+                self.hub.set_surface_modules(
+                    SurfaceKind::Desktop,
+                    cfg.surfaces.desktop_modules.clone(),
+                );
                 if !self.locked {
                     let _ = self.backend.set_keep_awake(
                         cfg.general.keep_awake_always,
@@ -1700,7 +1789,7 @@ fn seed_demo_data(hub: &StateHub) {
         subtext: Some("Local LLM + CUA Vision".into()),
         progress: Some(59.2),
         tone: WidgetTone::Info,
-        priority: 20,
+        priority: 50,
         ttl_secs: None,
         updated_at: Utc::now(),
     });
@@ -1711,7 +1800,7 @@ fn seed_demo_data(hub: &StateHub) {
         subtext: Some("Est. $0.42".into()),
         progress: None,
         tone: WidgetTone::Success,
-        priority: 10,
+        priority: 55,
         ttl_secs: None,
         updated_at: Utc::now(),
     });

@@ -11,10 +11,14 @@ use crate::design::{
 use chrono::Local;
 use iced::widget::{Column, Row, button, column, container, progress_bar, row, space, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
-use veil_core::{VeilConfig, VeilTheme};
+use veil_core::{
+    BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_DEFAULT, SurfaceModuleConfig,
+    VeilConfig, VeilTheme,
+};
 use veil_protocol::{
     ActiveLayoutsDto, AgentStatus, DashboardSnapshot, HotkeyStatusDto, LayoutSummaryDto, LockMode,
-    LogLevel, MonitorRole, PluginActionKind, PluginState, PluginStatusDto, SurfaceKind,
+    LogLevel, ModuleSummaryDto, MonitorRole, PluginActionKind, PluginState, PluginStatusDto,
+    SurfaceKind,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -60,6 +64,17 @@ pub enum ManagerAction {
         role: MonitorRole,
         layout_id: String,
     },
+    ToggleSurfaceModule {
+        surface: SurfaceKind,
+        id: String,
+        enabled: bool,
+    },
+    MoveSurfaceModule {
+        surface: SurfaceKind,
+        id: String,
+        delta: i32,
+    },
+    ResetSurfaceModules(SurfaceKind),
     PluginAction {
         id: String,
         action: PluginActionKind,
@@ -123,6 +138,10 @@ pub struct ManagerViewData<'a> {
     pub snapshot: &'a DashboardSnapshot,
     pub layouts: &'a [LayoutSummaryDto],
     pub active_layouts: &'a ActiveLayoutsDto,
+    pub modules: &'a [ModuleSummaryDto],
+    pub lock_modules: &'a [SurfaceModuleConfig],
+    pub hud_modules: &'a [SurfaceModuleConfig],
+    pub desktop_modules: &'a [SurfaceModuleConfig],
     pub plugins: &'a [PluginStatusDto],
     pub hotkey_status: &'a HotkeyStatusDto,
     pub hud_editing: bool,
@@ -943,6 +962,15 @@ fn render_surface_lock_tab<'a>(
         18.0,
     );
 
+    let module_composer = render_module_composer(
+        SurfaceKind::Lock,
+        &data.active_layouts.lock_primary,
+        BUILTIN_LOCK_DEFAULT,
+        data.lock_modules,
+        data.modules,
+        pal,
+    );
+
     let primary_picker = render_layout_picker(
         "PRIMARY MONITOR LAYOUT",
         SurfaceKind::Lock,
@@ -961,7 +989,7 @@ fn render_surface_lock_tab<'a>(
         pal,
     );
 
-    column![settings, primary_picker, secondary_picker]
+    column![settings, module_composer, primary_picker, secondary_picker]
         .spacing(16)
         .width(Length::Fill)
         .into()
@@ -1091,6 +1119,15 @@ fn render_surface_hud_tab<'a>(
         18.0,
     );
 
+    let module_composer = render_module_composer(
+        SurfaceKind::Hud,
+        &data.active_layouts.hud,
+        BUILTIN_HUD_DEFAULT,
+        data.hud_modules,
+        data.modules,
+        pal,
+    );
+
     let picker = render_layout_picker(
         "FLOATING HUD LAYOUT",
         SurfaceKind::Hud,
@@ -1100,7 +1137,7 @@ fn render_surface_hud_tab<'a>(
         pal,
     );
 
-    column![controls, picker]
+    column![controls, module_composer, picker]
         .spacing(16)
         .width(Length::Fill)
         .into()
@@ -1222,6 +1259,15 @@ fn render_surface_desktop_tab<'a>(
         18.0,
     );
 
+    let module_composer = render_module_composer(
+        SurfaceKind::Desktop,
+        &data.active_layouts.desktop,
+        BUILTIN_DESKTOP_DEFAULT,
+        data.desktop_modules,
+        data.modules,
+        pal,
+    );
+
     let picker = render_layout_picker(
         "DESKTOP BOARD LAYOUT",
         SurfaceKind::Desktop,
@@ -1231,7 +1277,7 @@ fn render_surface_desktop_tab<'a>(
         pal,
     );
 
-    column![controls, picker]
+    column![controls, module_composer, picker]
         .spacing(16)
         .width(Length::Fill)
         .into()
@@ -1932,6 +1978,224 @@ fn color_swatch<'a>(col: Color) -> Element<'a, ManagerAction> {
             ..Default::default()
         })
         .into()
+}
+
+fn render_module_composer<'a>(
+    surface: SurfaceKind,
+    active_layout_id: &'a str,
+    composable_default_id: &'a str,
+    ordered: &'a [SurfaceModuleConfig],
+    registry: &'a [ModuleSummaryDto],
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let using_default = active_layout_id == composable_default_id;
+    let total = ordered.len();
+
+    let mut body = Column::new().spacing(10).width(Length::Fill);
+
+    body = body.push(
+        row![
+            column![
+                text("CONTENT MODULES · ORDER & VISIBILITY")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                text(if surface == SurfaceKind::Lock {
+                    "Reorder and toggle built-in or plugin modules. The #1 enabled module fills the wide left column."
+                } else {
+                    "Reorder and toggle built-in or plugin modules stacked inside this surface (changes apply live)."
+                })
+                .size(12)
+                .color(pal.text_muted),
+            ]
+            .spacing(3)
+            .width(Length::Fill),
+            styled_button(
+                "Reset Order",
+                ButtonTone::Ghost,
+                pal,
+                ManagerAction::ResetSurfaceModules(surface),
+            ),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    );
+
+    if !using_default {
+        body = body.push(
+            container(
+                row![
+                    status_dot(pal.warn, 6.5),
+                    text("Currently using a custom whole-surface layout. Switch to the Composable Default layout to apply this module order.")
+                        .size(12)
+                        .color(pal.warn)
+                        .width(Length::Fill),
+                    styled_button(
+                        "Use Default Layout",
+                        ButtonTone::Tinted(pal.warn),
+                        pal,
+                        ManagerAction::UseLayout {
+                            surface,
+                            role: MonitorRole::Primary,
+                            layout_id: composable_default_id.into(),
+                        },
+                    ),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .padding(Padding::from([10, 12]))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(with_alpha(pal.warn, 0.10).into()),
+                border: Border {
+                    color: with_alpha(pal.warn, 0.35),
+                    width: 1.0,
+                    radius: 9.0.into(),
+                },
+                ..Default::default()
+            }),
+        );
+    }
+
+    let first_enabled_idx = ordered.iter().position(|m| m.enabled);
+    let mut rows = Column::new().spacing(8).width(Length::Fill);
+
+    for (idx, entry) in ordered.iter().enumerate() {
+        let meta = registry.iter().find(|m| m.id == entry.id);
+        let name = meta.map(|m| m.name.as_str()).unwrap_or(entry.id.as_str());
+        let desc = meta.map(|m| m.description.as_str()).unwrap_or("");
+        let provider = meta.map(|m| m.provider.as_str()).unwrap_or("plugin");
+
+        let mut title_row = row![
+            chip(format!("#{}", idx + 1), pal),
+            text(name)
+                .size(13)
+                .font(FONT_SEMIBOLD)
+                .color(if entry.enabled {
+                    pal.text
+                } else {
+                    pal.text_muted
+                }),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center);
+
+        if provider != "builtin" {
+            title_row = title_row.push(badge(provider, pal.accent));
+        }
+        if surface == SurfaceKind::Lock && Some(idx) == first_enabled_idx {
+            title_row = title_row.push(badge("PRIMARY COL", pal.info));
+        }
+
+        let up_btn: Element<'a, ManagerAction> = if idx > 0 {
+            styled_button(
+                "↑",
+                ButtonTone::Secondary,
+                pal,
+                ManagerAction::MoveSurfaceModule {
+                    surface,
+                    id: entry.id.clone(),
+                    delta: -1,
+                },
+            )
+        } else {
+            container(
+                text("↑")
+                    .size(13)
+                    .font(FONT_SEMIBOLD)
+                    .color(with_alpha(pal.text_muted, 0.35))
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding(Padding::from([8, 14]))
+            .into()
+        };
+
+        let down_btn: Element<'a, ManagerAction> = if idx + 1 < total {
+            styled_button(
+                "↓",
+                ButtonTone::Secondary,
+                pal,
+                ManagerAction::MoveSurfaceModule {
+                    surface,
+                    id: entry.id.clone(),
+                    delta: 1,
+                },
+            )
+        } else {
+            container(
+                text("↓")
+                    .size(13)
+                    .font(FONT_SEMIBOLD)
+                    .color(with_alpha(pal.text_muted, 0.35))
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding(Padding::from([8, 14]))
+            .into()
+        };
+
+        let mod_id = entry.id.clone();
+        let item = container(
+            row![
+                column![
+                    title_row,
+                    text(desc).size(11.5).color(if entry.enabled {
+                        pal.text_secondary
+                    } else {
+                        pal.text_muted
+                    }),
+                ]
+                .spacing(3)
+                .width(Length::Fill),
+                row![
+                    up_btn,
+                    down_btn,
+                    space().width(4),
+                    styled_toggler(entry.enabled, pal, move |val| {
+                        ManagerAction::ToggleSurfaceModule {
+                            surface,
+                            id: mod_id.clone(),
+                            enabled: val,
+                        }
+                    }),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding(Padding::from([10, 12]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(
+                if entry.enabled {
+                    with_alpha(pal.elevated, 0.62)
+                } else {
+                    with_alpha(pal.elevated, 0.25)
+                }
+                .into(),
+            ),
+            border: Border {
+                color: if entry.enabled {
+                    pal.border_subtle
+                } else {
+                    with_alpha(pal.border_subtle, 0.5)
+                },
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        });
+
+        rows = rows.push(item);
+    }
+
+    body = body.push(rows);
+    card(body.into(), pal, 18.0)
 }
 
 fn render_layout_picker<'a>(

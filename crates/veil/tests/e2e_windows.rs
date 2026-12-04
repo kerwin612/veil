@@ -259,6 +259,12 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
             pet.provided_layouts
                 .contains(&"busy-coder:desktop".to_string())
         );
+        assert!(
+            hub.list_modules()
+                .iter()
+                .any(|m| m.id == "busy-coder:stage"),
+            "busy-coder should register its composable module `busy-coder:stage`"
+        );
 
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
