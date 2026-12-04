@@ -1,4 +1,4 @@
-background = { hex = "#090E1A" }
+background = { hex = "#0B101C" }
 opacity = 1.0
 padding = [0.0, 0.0]
 
@@ -7,9 +7,9 @@ type = "card"
 padding = 14.0
 width = { kind = "fill" }
 height = { kind = "fill" }
-background = { hex = "#090E1A" }
-border = { hex = "#60A5FA55" }
-radius = 16.0
+background = { hex = "#0B101C" }
+border = { hex = "#3B5278" }
+radius = 8.0
 
 [root.child]
 type = "column"

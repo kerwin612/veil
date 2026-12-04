@@ -22,9 +22,9 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateRoundRectRgn, DeleteDC, DeleteObject,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
     EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, HDC, HMONITOR, MONITORINFOEXW,
-    ReleaseDC, SRCCOPY, SelectObject, SetWindowRgn,
+    ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
@@ -41,9 +41,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetMessageW, GetWindowLongPtrW, GetWindowRect,
-    HHOOK, HWND_BOTTOM, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED,
-    LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetMessageW, GetWindowLongPtrW, HHOOK,
+    HWND_BOTTOM, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA,
+    MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
     WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
@@ -262,8 +262,8 @@ impl PlatformBackend for WindowsBackend {
             if (ex_style & WS_EX_LAYERED) != 0 && !uses_direct_comp {
                 let alpha: u8 = match policy.surface {
                     SurfaceKind::Lock => 255,
-                    SurfaceKind::Hud => 238,
-                    SurfaceKind::Desktop => 224,
+                    SurfaceKind::Hud => 242,
+                    SurfaceKind::Desktop => 228,
                 };
                 SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
             }
@@ -273,8 +273,16 @@ impl PlatformBackend for WindowsBackend {
                 SurfaceKind::Desktop => HWND_BOTTOM,
             };
 
-            // Clip exact 16px rounded corners for Hud & Desktop so no square corner backdrop
-            // can ever appear regardless of GPU backend or RDP compositor.
+            // Enable Win11 dark DWM mode on HUD/Desktop so DWM never paints light-theme white
+            // corner arcs, and let DWM natively handle smooth anti-aliased 8px rounded corners
+            // + matching continuous 1px perimeter border across all DPI scales.
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                &dark as *const _ as *const c_void,
+                size_of::<i32>() as u32,
+            );
             let corner_pref = match policy.surface {
                 SurfaceKind::Hud | SurfaceKind::Desktop => DWMWCP_ROUND,
                 SurfaceKind::Lock => DWMWCP_DONOTROUND,
@@ -286,22 +294,14 @@ impl PlatformBackend for WindowsBackend {
                 size_of::<u32>() as u32,
             );
             if matches!(policy.surface, SurfaceKind::Hud | SurfaceKind::Desktop) {
-                let color_none: u32 = 0xFFFF_FFFE;
+                // Matching obsidian-blue hairline border (#3B5278 -> COLORREF 0x0078523B).
+                let border_rgb: u32 = 0x0078_523B;
                 let _ = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_BORDER_COLOR as u32,
-                    &color_none as *const _ as *const c_void,
+                    &border_rgb as *const _ as *const c_void,
                     size_of::<u32>() as u32,
                 );
-                let mut rc: RECT = zeroed();
-                if GetWindowRect(hwnd, &mut rc) != 0 {
-                    let w = (rc.right - rc.left).max(1);
-                    let h = (rc.bottom - rc.top).max(1);
-                    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 32, 32);
-                    if !rgn.is_null() {
-                        SetWindowRgn(hwnd, rgn, TRUE);
-                    }
-                }
             }
 
             SetWindowPos(

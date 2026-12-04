@@ -293,8 +293,8 @@ fn hud_default_document() -> LayoutDocument {
             width: LayoutLength::Fill,
             height: LayoutLength::Fill,
             background: Some(ColorSpec::Hex("#0B101C".into())),
-            border: Some(ColorSpec::Hex("#60A5FA55".into())),
-            radius: Some(16.0),
+            border: Some(ColorSpec::Hex("#3B5278".into())),
+            radius: Some(8.0),
             child: Box::new(LayoutNode::Column {
                 spacing: 10.0,
                 padding: [0.0, 0.0],
@@ -361,8 +361,8 @@ fn desktop_default_document() -> LayoutDocument {
             width: LayoutLength::Fill,
             height: LayoutLength::Fill,
             background: Some(ColorSpec::Hex("#0B101C".into())),
-            border: Some(ColorSpec::Hex("#38BDF844".into())),
-            radius: Some(16.0),
+            border: Some(ColorSpec::Hex("#3B5278".into())),
+            radius: Some(8.0),
             child: Box::new(LayoutNode::Column {
                 spacing: 14.0,
                 padding: [0.0, 0.0],

@@ -273,11 +273,9 @@ impl VeilDaemon {
         Theme::Dark
     }
 
-    /// Clear swapchain to `Color::TRANSPARENT` so `Hud` & `Desktop` surfaces have ZERO
-    /// solid grey rectangular backing plate (Manager & Lock paint their own canvas containers).
     fn style(&self, _theme: &Theme) -> iced::theme::Style {
         iced::theme::Style {
-            background_color: Color::TRANSPARENT,
+            background_color: Color::from_rgb(0.043, 0.063, 0.110),
             text_color: Color::WHITE,
         }
     }
