@@ -1,4 +1,5 @@
-//! System tray icon, quick-action menu, and multi-hotkey background thread.
+//! System tray icon, quick-action menu, and hot-reloadable multi-hotkey thread
+//! with live registration / conflict reporting back to `StateHub`.
 
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -12,7 +13,7 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 use veil_core::{HubEvent, StateHub};
-use veil_protocol::{LockMode, SurfaceKind};
+use veil_protocol::{HotkeyStatusDto, LockMode, SurfaceKind};
 
 pub struct TrayHotkeys {
     pub lock_hotkey: String,
@@ -20,35 +21,32 @@ pub struct TrayHotkeys {
     pub desktop_hotkey: String,
 }
 
-/// Spawn a dedicated background thread hosting the OS tray icon and global hotkeys.
+#[derive(Default)]
+struct BoundHotkeys {
+    lock: Option<HotKey>,
+    hud: Option<HotKey>,
+    desktop: Option<HotKey>,
+}
+
+/// Spawn a dedicated background thread hosting the OS tray icon and hot-reloadable global hotkeys.
 pub fn spawn_tray_and_hotkey(hub: StateHub, hotkeys: TrayHotkeys, default_mode: LockMode) {
     let _ = thread::Builder::new()
         .name("veil-tray".into())
         .spawn(move || {
-            run_tray_thread(hub, &hotkeys, default_mode);
+            run_tray_thread(hub, hotkeys, default_mode);
         });
 }
 
-fn run_tray_thread(hub: StateHub, hotkeys: &TrayHotkeys, default_mode: LockMode) {
+fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: LockMode) {
     let menu = Menu::new();
     let item_open_manager = MenuItem::new("Open Veil Control Center", true, None);
     let item_preview_lock = MenuItem::new("Safe Preview Lock Screen", true, None);
-    let item_lock_ghost = MenuItem::new(
-        format!("Lock Screen (Ghost) · {}", hotkeys.lock_hotkey),
-        true,
-        None,
-    );
-    let item_lock_strict = MenuItem::new("Lock Screen (Strict)", true, None);
-    let item_toggle_hud = MenuItem::new(
-        format!("Toggle Floating HUD · {}", hotkeys.hud_hotkey),
-        true,
-        None,
-    );
-    let item_toggle_desktop = MenuItem::new(
-        format!("Toggle Desktop Board · {}", hotkeys.desktop_hotkey),
-        true,
-        None,
-    );
+    let item_lock_ghost = MenuItem::new("Lock Screen (Ghost Mode)", true, None);
+    let item_lock_strict = MenuItem::new("Lock Screen (Strict Mode)", true, None);
+    let item_toggle_hud = MenuItem::new("Toggle Floating HUD", true, None);
+    let item_edit_hud = MenuItem::new("Unlock / Pin HUD Position", true, None);
+    let item_toggle_desktop = MenuItem::new("Toggle Desktop Board", true, None);
+    let item_edit_desktop = MenuItem::new("Unlock / Pin Desktop Position", true, None);
     let item_toggle_awake = MenuItem::new("Toggle Keep Awake", true, None);
     let item_reload = MenuItem::new("Reload Config & Theme", true, None);
     let item_quit = MenuItem::new("Quit Veil", true, None);
@@ -60,7 +58,9 @@ fn run_tray_thread(hub: StateHub, hotkeys: &TrayHotkeys, default_mode: LockMode)
     let _ = menu.append(&item_lock_strict);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_toggle_hud);
+    let _ = menu.append(&item_edit_hud);
     let _ = menu.append(&item_toggle_desktop);
+    let _ = menu.append(&item_edit_desktop);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_toggle_awake);
     let _ = menu.append(&item_reload);
@@ -82,10 +82,10 @@ fn run_tray_thread(hub: StateHub, hotkeys: &TrayHotkeys, default_mode: LockMode)
     };
 
     let hotkey_manager = GlobalHotKeyManager::new().ok();
-    let lock_hk_id = register_one(&hotkey_manager, &hotkeys.lock_hotkey, "lock");
-    let hud_hk_id = register_one(&hotkey_manager, &hotkeys.hud_hotkey, "hud");
-    let desktop_hk_id = register_one(&hotkey_manager, &hotkeys.desktop_hotkey, "desktop");
+    let mut bound = BoundHotkeys::default();
+    rebind_hotkeys(&hotkey_manager, &mut bound, &initial_hotkeys, &hub);
 
+    let mut hub_rx = hub.subscribe();
     let menu_rx = MenuEvent::receiver();
     let tray_rx = TrayIconEvent::receiver();
     let hotkey_rx = GlobalHotKeyEvent::receiver();
@@ -93,6 +93,28 @@ fn run_tray_thread(hub: StateHub, hotkeys: &TrayHotkeys, default_mode: LockMode)
     loop {
         #[cfg(target_os = "windows")]
         pump_windows_messages();
+
+        // Check for hot-reloadable shortcut updates from Control Center.
+        loop {
+            match hub_rx.try_recv() {
+                Ok(HubEvent::HotkeysUpdated {
+                    lock_hotkey,
+                    hud_hotkey,
+                    desktop_hotkey,
+                }) => {
+                    let next = TrayHotkeys {
+                        lock_hotkey,
+                        hud_hotkey,
+                        desktop_hotkey,
+                    };
+                    rebind_hotkeys(&hotkey_manager, &mut bound, &next, &hub);
+                }
+                Ok(HubEvent::ShutdownRequested) => return,
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
 
         while let Ok(ev) = tray_rx.try_recv() {
             if let TrayIconEvent::Click {
@@ -126,9 +148,17 @@ fn run_tray_thread(hub: StateHub, hotkeys: &TrayHotkeys, default_mode: LockMode)
             } else if ev.id == item_toggle_hud.id() {
                 let current = hub.status().hud_enabled;
                 hub.set_surface_enabled(SurfaceKind::Hud, !current);
+            } else if ev.id == item_edit_hud.id() {
+                hub.emit(HubEvent::SurfaceEditToggled {
+                    surface: SurfaceKind::Hud,
+                });
             } else if ev.id == item_toggle_desktop.id() {
                 let current = hub.status().desktop_enabled;
                 hub.set_surface_enabled(SurfaceKind::Desktop, !current);
+            } else if ev.id == item_edit_desktop.id() {
+                hub.emit(HubEvent::SurfaceEditToggled {
+                    surface: SurfaceKind::Desktop,
+                });
             } else if ev.id == item_toggle_awake.id() {
                 let current = hub.status().keep_awake;
                 hub.set_keep_awake(!current);
@@ -144,12 +174,12 @@ fn run_tray_thread(hub: StateHub, hotkeys: &TrayHotkeys, default_mode: LockMode)
             if ev.state != HotKeyState::Pressed || hub.is_locked() {
                 continue;
             }
-            if Some(ev.id) == lock_hk_id {
+            if bound.lock.is_some_and(|h| h.id() == ev.id) {
                 hub.emit(HubEvent::LockRequested { mode: default_mode });
-            } else if Some(ev.id) == hud_hk_id {
+            } else if bound.hud.is_some_and(|h| h.id() == ev.id) {
                 let current = hub.status().hud_enabled;
                 hub.set_surface_enabled(SurfaceKind::Hud, !current);
-            } else if Some(ev.id) == desktop_hk_id {
+            } else if bound.desktop.is_some_and(|h| h.id() == ev.id) {
                 let current = hub.status().desktop_enabled;
                 hub.set_surface_enabled(SurfaceKind::Desktop, !current);
             }
@@ -159,20 +189,65 @@ fn run_tray_thread(hub: StateHub, hotkeys: &TrayHotkeys, default_mode: LockMode)
     }
 }
 
-fn register_one(mgr: &Option<GlobalHotKeyManager>, spec: &str, label: &str) -> Option<u32> {
-    if spec.trim().is_empty() {
-        return None;
+fn rebind_hotkeys(
+    mgr: &Option<GlobalHotKeyManager>,
+    bound: &mut BoundHotkeys,
+    spec: &TrayHotkeys,
+    hub: &StateHub,
+) {
+    if let Some(m) = mgr {
+        if let Some(old) = bound.lock.take() {
+            let _ = m.unregister(old);
+        }
+        if let Some(old) = bound.hud.take() {
+            let _ = m.unregister(old);
+        }
+        if let Some(old) = bound.desktop.take() {
+            let _ = m.unregister(old);
+        }
     }
-    let mgr = mgr.as_ref()?;
-    let hk = parse_hotkey(spec)?;
+
+    let (lock_hk, lock_err) = register_one(mgr, &spec.lock_hotkey, "lock");
+    let (hud_hk, hud_err) = register_one(mgr, &spec.hud_hotkey, "hud");
+    let (desktop_hk, desktop_err) = register_one(mgr, &spec.desktop_hotkey, "desktop");
+
+    bound.lock = lock_hk;
+    bound.hud = hud_hk;
+    bound.desktop = desktop_hk;
+
+    hub.set_hotkey_status(HotkeyStatusDto {
+        lock_registered: bound.lock.is_some(),
+        lock_error: lock_err,
+        hud_registered: bound.hud.is_some(),
+        hud_error: hud_err,
+        desktop_registered: bound.desktop.is_some(),
+        desktop_error: desktop_err,
+    });
+}
+
+fn register_one(
+    mgr: &Option<GlobalHotKeyManager>,
+    spec: &str,
+    label: &str,
+) -> (Option<HotKey>, Option<String>) {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return (None, Some("Disabled (empty)".into()));
+    }
+    let Some(mgr) = mgr.as_ref() else {
+        return (None, Some("OS hotkey manager unavailable".into()));
+    };
+    let Some(hk) = parse_hotkey(trimmed) else {
+        return (None, Some(format!("Invalid shortcut `{trimmed}`")));
+    };
     match mgr.register(hk) {
         Ok(()) => {
-            info!(label, hotkey = spec, "registered global hotkey");
-            Some(hk.id())
+            info!(label, hotkey = trimmed, "registered global hotkey");
+            (Some(hk), None)
         }
         Err(err) => {
-            warn!(label, hotkey = spec, %err, "failed to register global hotkey");
-            None
+            warn!(label, hotkey = trimmed, %err, "failed to register global hotkey");
+            (None, Some("Already in use by another app".into()))
         }
     }
 }
@@ -253,7 +328,6 @@ pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
     ))
 }
 
-/// Programmatically draw a crisp 32x32 Veil emblem RGBA icon.
 fn build_shield_icon() -> Icon {
     const SIZE: usize = 32;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];

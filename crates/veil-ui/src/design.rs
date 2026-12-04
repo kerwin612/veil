@@ -3,7 +3,9 @@
 //! interactive controls (buttons with hover/press, recessed inputs, slim toggles, thin scrollbars).
 
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path};
-use iced::widget::{Row, button, container, row, scrollable, space, text, text_input, toggler};
+use iced::widget::{
+    Row, button, container, row, scrollable, slider, space, text, text_input, toggler,
+};
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Padding, Point, Rectangle, Renderer, Shadow,
     Theme, Vector, font,
@@ -552,6 +554,44 @@ pub fn setting_row<'a, M: 'a>(
     .align_y(Alignment::Center)
     .width(Length::Fill)
     .into()
+}
+
+/// Sleek custom horizontal slider matching Veil's dark palette.
+pub fn styled_slider<'a, M: Clone + 'a>(
+    range: std::ops::RangeInclusive<f32>,
+    value: f32,
+    step: f32,
+    pal: Palette,
+    on_change: impl Fn(f32) -> M + 'a,
+) -> Element<'a, M> {
+    slider(range, value, on_change)
+        .step(step)
+        .width(Length::Fill)
+        .style(move |_theme, status| {
+            let handle_bg = match status {
+                slider::Status::Active => pal.text,
+                slider::Status::Hovered => lighten(pal.accent, 0.25),
+                slider::Status::Dragged => pal.accent,
+            };
+            slider::Style {
+                rail: slider::Rail {
+                    backgrounds: (pal.accent.into(), pal.input_bg.into()),
+                    width: 5.0,
+                    border: Border {
+                        color: pal.border_subtle,
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                },
+                handle: slider::Handle {
+                    shape: slider::HandleShape::Circle { radius: 8.0 },
+                    background: handle_bg.into(),
+                    border_width: 2.0,
+                    border_color: pal.accent,
+                },
+            }
+        })
+        .into()
 }
 
 /// Sleek thin translucent scrollable matching Veil's dark palette.

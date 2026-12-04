@@ -1,15 +1,17 @@
 //! Iced 0.14 multi-window daemon managing:
 //! - Interactive Control Center Main Window (minimizes to tray on close)
-//! - Safe Lock Preview Window (RDP-safe, zero hooks, zero Watchdog, click/Esc to exit)
-//! - All 3 OS surfaces (`Lock`, `Hud`, `Desktop`) with declarative `LayoutDocument` rendering
+//! - Safe Lock Preview Window (RDP-safe, zero hooks, zero Watchdog, click to exit)
+//! - All 3 OS surfaces (`Lock`, `Hud`, `Desktop`) with Free Drag/Resize Edit Mode,
+//!   persisted multi-monitor-clamped bounds, and live opacity updates
 
+use crate::design::{FONT_SEMIBOLD, Palette, status_dot, with_alpha};
 use crate::manager::{ManagerAction, ManagerFormState, ManagerViewData, render_manager};
 use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
 use crate::view::{ViewContext, render_surface};
 use crate::watcher::spawn_config_watcher;
 use chrono::{Local, Utc};
 use iced::futures::SinkExt;
-use iced::widget::{button, column, container, row, space, text};
+use iced::widget::{button, column, container, mouse_area, row, space, text};
 use iced::window;
 use iced::{
     Alignment, Border, Color, Element, Length, Padding, Point, Size, Subscription, Task, Theme,
@@ -26,11 +28,12 @@ use veil_core::{
 };
 use veil_platform::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, SurfaceWindowPolicy,
+    clamp_bounds_to_monitors,
 };
 use veil_protocol::{
-    ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, LayoutDocument,
-    LayoutSummaryDto, LockMode, LogEntry, LogLevel, MonitorRole, PluginActionKind, PluginStatusDto,
-    SurfaceKind, WidgetItem, WidgetTone,
+    ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, HotkeyStatusDto,
+    LayoutDocument, LayoutSummaryDto, LockMode, LogEntry, LogLevel, MonitorRole, PluginActionKind,
+    PluginStatusDto, SurfaceKind, WidgetItem, WidgetTone,
 };
 use veil_watchdog::ArmedWatchdog;
 
@@ -62,6 +65,9 @@ enum Message {
     HubEvent(HubEvent),
     PhysicalKey(PhysicalKeyEvent),
     Manager(ManagerAction),
+    DragSurfaceWindow(window::Id),
+    FinishSurfaceEdit(SurfaceKind),
+    SurfaceBoundsCaptured(SurfaceKind, Option<(i32, i32, u32, u32)>),
     ClosePreview,
     Tick,
     WindowOpened(window::Id),
@@ -83,6 +89,7 @@ struct VeilDaemon {
     layouts_list: Vec<LayoutSummaryDto>,
     active_layouts: ActiveLayoutsDto,
     plugins_list: Vec<PluginStatusDto>,
+    hotkey_status: HotkeyStatusDto,
     cached_layouts: HashMap<(SurfaceKind, bool), LayoutDocument>,
     now: chrono::DateTime<Local>,
 
@@ -91,6 +98,8 @@ struct VeilDaemon {
     lock_mode: LockMode,
     hud_enabled: bool,
     desktop_enabled: bool,
+    hud_editing: bool,
+    desktop_editing: bool,
     windows: HashMap<window::Id, WindowRole>,
     auth_gate: AuthGate,
     password_buf: String,
@@ -168,6 +177,7 @@ impl VeilDaemon {
         let snapshot = rt.hub.snapshot();
         let (layouts_list, active_layouts) = rt.hub.list_layouts();
         let plugins_list = rt.hub.list_plugins();
+        let hotkey_status = rt.hub.hotkey_status();
         let auth_gate = AuthGate::new(
             rt.config.security.failed_attempt_cooldown_ms,
             rt.config.security.max_failed_attempts_before_hard_lock,
@@ -177,8 +187,8 @@ impl VeilDaemon {
         let open_manager =
             !rt.start_minimized && !rt.lock_immediately && rt.config.general.open_manager_on_start;
         let manager_form = ManagerFormState::from_config(&rt.config);
-
         let config_path_display = rt.config_path.display().to_string();
+
         let mut app = Self {
             config_path: rt.config_path,
             config_path_display,
@@ -191,6 +201,7 @@ impl VeilDaemon {
             layouts_list,
             active_layouts,
             plugins_list,
+            hotkey_status,
             cached_layouts: HashMap::new(),
             now: Local::now(),
             manager_form,
@@ -198,6 +209,8 @@ impl VeilDaemon {
             lock_mode: LockMode::Ghost,
             hud_enabled,
             desktop_enabled,
+            hud_editing: false,
+            desktop_editing: false,
             windows: HashMap::new(),
             auth_gate,
             password_buf: String::new(),
@@ -234,6 +247,7 @@ impl VeilDaemon {
         self.layouts_list = layouts;
         self.active_layouts = active;
         self.plugins_list = self.hub.list_plugins();
+        self.hotkey_status = self.hub.hotkey_status();
 
         self.cached_layouts.insert(
             (SurfaceKind::Lock, true),
@@ -296,6 +310,31 @@ impl VeilDaemon {
             Message::HubEvent(ev) => self.handle_hub_event(ev),
             Message::PhysicalKey(ev) => self.handle_physical_key(ev),
             Message::Manager(act) => self.handle_manager_action(act),
+            Message::DragSurfaceWindow(id) => window::drag(id),
+            Message::FinishSurfaceEdit(surface) => self.set_surface_edit_mode(surface, false),
+            Message::SurfaceBoundsCaptured(surface, bounds) => {
+                if let Some((x, y, w, h)) = bounds {
+                    match surface {
+                        SurfaceKind::Hud => {
+                            self.config.surfaces.hud_x = Some(x);
+                            self.config.surfaces.hud_y = Some(y);
+                            self.config.surfaces.hud_width = w.clamp(220, 1400);
+                            self.config.surfaces.hud_height = h.clamp(140, 1200);
+                        }
+                        SurfaceKind::Desktop => {
+                            self.config.surfaces.desktop_x = Some(x);
+                            self.config.surfaces.desktop_y = Some(y);
+                            self.config.surfaces.desktop_width = w.clamp(240, 1600);
+                            self.config.surfaces.desktop_height = h.clamp(180, 1200);
+                        }
+                        SurfaceKind::Lock => {}
+                    }
+                    let _ = self.config.save(&self.config_path);
+                    self.manager_form.notice =
+                        Some((format!("Pinned {surface:?} at {w}×{h} ({x}, {y})"), false));
+                }
+                self.reapply_surface_policy(surface)
+            }
             Message::ClosePreview => self.close_preview_windows(),
             Message::Tick => self.handle_tick(),
             Message::WindowOpened(id) => {
@@ -323,7 +362,6 @@ impl VeilDaemon {
             }
             Message::WindowConfigured(_id) => Task::none(),
             Message::WindowCloseRequested(id) => match self.windows.get(&id) {
-                // Closing Control Center or Preview cleanly closes ONLY that window (minimizes to tray!).
                 Some(WindowRole::Manager | WindowRole::LockPreview) => {
                     self.windows.remove(&id);
                     window::close(id)
@@ -360,6 +398,9 @@ impl VeilDaemon {
                 layouts: &self.layouts_list,
                 active_layouts: &self.active_layouts,
                 plugins: &self.plugins_list,
+                hotkey_status: &self.hotkey_status,
+                hud_editing: self.hud_editing,
+                desktop_editing: self.desktop_editing,
                 config_path: &self.config_path_display,
             })
             .map(Message::Manager),
@@ -437,7 +478,64 @@ impl VeilDaemon {
                     is_primary: monitor.is_primary,
                     monitor_name: monitor.name.as_str(),
                 };
-                render_surface(&ctx, doc)
+                let body = render_surface(&ctx, doc);
+
+                let is_editing = match surface {
+                    SurfaceKind::Hud => self.hud_editing,
+                    SurfaceKind::Desktop => self.desktop_editing,
+                    SurfaceKind::Lock => false,
+                };
+
+                if is_editing {
+                    let pal = Palette::from_theme(&self.theme);
+                    let surf = *surface;
+                    let drag_handle = mouse_area(
+                        container(
+                            row![
+                                status_dot(pal.accent, 6.0),
+                                text("DRAG TO MOVE · RESIZE EDGES")
+                                    .size(10)
+                                    .font(FONT_SEMIBOLD)
+                                    .color(pal.accent),
+                                space().width(Length::Fill),
+                                button(
+                                    text("Pin & Lock")
+                                        .size(11)
+                                        .font(FONT_SEMIBOLD)
+                                        .color(Color::from_rgb(0.04, 0.06, 0.10))
+                                )
+                                .padding(Padding::from([3, 10]))
+                                .style(move |_, _| button::Style {
+                                    background: Some(pal.accent.into()),
+                                    text_color: Color::from_rgb(0.04, 0.06, 0.10),
+                                    border: Border {
+                                        radius: 6.0.into(),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                })
+                                .on_press(Message::FinishSurfaceEdit(surf)),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center)
+                            .width(Length::Fill),
+                        )
+                        .padding(Padding::from([6, 12]))
+                        .width(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(with_alpha(pal.accent, 0.16).into()),
+                            ..Default::default()
+                        }),
+                    )
+                    .on_press(Message::DragSurfaceWindow(window_id));
+
+                    column![drag_handle, body]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                } else {
+                    body
+                }
             }
             None => space().into(),
         }
@@ -450,37 +548,117 @@ impl VeilDaemon {
                 self.manager_form.notice = None;
                 Task::none()
             }
+            ManagerAction::SelectSurfaceSubTab(sub) => {
+                self.manager_form.surface_sub = sub;
+                self.manager_form.notice = None;
+                Task::none()
+            }
             ManagerAction::ToggleHud(enabled) => {
+                if !enabled {
+                    self.hud_editing = false;
+                }
                 self.config.surfaces.hud_enabled = enabled;
                 let _ = self.config.save(&self.config_path);
                 self.hub.set_surface_enabled(SurfaceKind::Hud, enabled);
                 Task::none()
             }
             ManagerAction::ToggleDesktop(enabled) => {
+                if !enabled {
+                    self.desktop_editing = false;
+                }
                 self.config.surfaces.desktop_enabled = enabled;
                 let _ = self.config.save(&self.config_path);
                 self.hub.set_surface_enabled(SurfaceKind::Desktop, enabled);
                 Task::none()
             }
+            ManagerAction::ToggleSurfaceEdit(surface) => {
+                let next = match surface {
+                    SurfaceKind::Hud => !self.hud_editing,
+                    SurfaceKind::Desktop => !self.desktop_editing,
+                    SurfaceKind::Lock => return Task::none(),
+                };
+                self.set_surface_edit_mode(surface, next)
+            }
+            ManagerAction::ResetSurfaceBounds(surface) => {
+                match surface {
+                    SurfaceKind::Hud => {
+                        self.hud_editing = false;
+                        self.config.surfaces.hud_x = None;
+                        self.config.surfaces.hud_y = None;
+                        self.config.surfaces.hud_width = 380;
+                        self.config.surfaces.hud_height = 390;
+                    }
+                    SurfaceKind::Desktop => {
+                        self.desktop_editing = false;
+                        self.config.surfaces.desktop_x = None;
+                        self.config.surfaces.desktop_y = None;
+                        self.config.surfaces.desktop_width = 420;
+                        self.config.surfaces.desktop_height = 520;
+                    }
+                    SurfaceKind::Lock => return Task::none(),
+                }
+                let _ = self.config.save(&self.config_path);
+                self.manager_form.notice = Some((
+                    format!("Reset {surface:?} position & size to default"),
+                    false,
+                ));
+                if !self.locked {
+                    let close = self.close_surface_windows(surface);
+                    let open = self.sync_unlocked_surfaces();
+                    return close.chain(open);
+                }
+                Task::none()
+            }
+            ManagerAction::SetHudOpacity(val) => {
+                self.config.surfaces.hud_opacity = val.clamp(0.45, 1.0);
+                let _ = self.config.save(&self.config_path);
+                self.reapply_surface_policy(SurfaceKind::Hud)
+            }
+            ManagerAction::SetDesktopOpacity(val) => {
+                self.config.surfaces.desktop_opacity = val.clamp(0.45, 1.0);
+                let _ = self.config.save(&self.config_path);
+                self.reapply_surface_policy(SurfaceKind::Desktop)
+            }
+            ManagerAction::SetLockOpacity(val) => {
+                self.config.display.opacity = val.clamp(0.60, 1.0);
+                let _ = self.config.save(&self.config_path);
+                Task::none()
+            }
             ManagerAction::ToggleHudCaptureExcluded(excluded) => {
                 self.config.surfaces.hud_capture_excluded = excluded;
                 let _ = self.config.save(&self.config_path);
-                self.reapply_hud_policy()
+                self.reapply_surface_policy(SurfaceKind::Hud)
             }
             ManagerAction::ToggleHudClickThrough(click_through) => {
                 self.config.surfaces.hud_click_through = click_through;
                 let _ = self.config.save(&self.config_path);
-                self.reapply_hud_policy()
+                self.reapply_surface_policy(SurfaceKind::Hud)
             }
-            ManagerAction::SetHudAnchor(anchor) => {
-                self.config.surfaces.hud_anchor = anchor;
+            ManagerAction::ToggleDesktopCaptureExcluded(excluded) => {
+                self.config.surfaces.desktop_capture_excluded = excluded;
                 let _ = self.config.save(&self.config_path);
-                // Reopen HUD at new corner if currently enabled.
-                if self.hud_enabled && !self.locked {
-                    let close = self.close_surface_windows(SurfaceKind::Hud);
-                    let open = self.sync_unlocked_surfaces();
-                    return close.chain(open);
-                }
+                self.reapply_surface_policy(SurfaceKind::Desktop)
+            }
+            ManagerAction::HeadlineChanged(s) => {
+                self.manager_form.headline_input = s;
+                Task::none()
+            }
+            ManagerAction::IdleMinsChanged(s) => {
+                self.manager_form.idle_mins_input = s;
+                Task::none()
+            }
+            ManagerAction::SaveLockBehavior => {
+                self.config.general.headline = self.manager_form.headline_input.trim().into();
+                let mins: u64 = self
+                    .manager_form
+                    .idle_mins_input
+                    .trim()
+                    .parse()
+                    .unwrap_or(0);
+                self.config.general.idle_auto_lock_secs = mins.saturating_mul(60);
+                let _ = self.config.save(&self.config_path);
+                self.manager_form.notice =
+                    Some(("Saved Lock Screen headline & idle policy".into(), false));
                 Task::none()
             }
             ManagerAction::SetTheme(preset) => {
@@ -488,6 +666,11 @@ impl VeilDaemon {
                 self.theme = VeilTheme::resolve(&preset, Some(&self.theme_path));
                 let _ = self.config.save(&self.config_path);
                 self.manager_form.notice = Some((format!("Switched theme to `{preset}`"), false));
+                Task::none()
+            }
+            ManagerAction::ToggleShowSeconds(show) => {
+                self.config.display.show_seconds = show;
+                let _ = self.config.save(&self.config_path);
                 Task::none()
             }
             ManagerAction::UseLayout {
@@ -542,6 +725,41 @@ impl VeilDaemon {
                     action,
                 });
                 self.manager_form.notice = Some((format!("Plugin `{id}`: {action:?}"), false));
+                Task::none()
+            }
+            ManagerAction::OpenPluginsDir => {
+                if let Some(dir) = self.config_path.parent().map(|p| p.join("plugins")) {
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = self.backend.open_directory(&dir);
+                }
+                Task::none()
+            }
+            ManagerAction::ToggleLaunchAtStartup(enabled) => {
+                if let Ok(exe) = std::env::current_exe() {
+                    match self.backend.set_launch_at_startup(enabled, &exe) {
+                        Ok(()) => {
+                            self.config.general.launch_at_startup = enabled;
+                            let _ = self.config.save(&self.config_path);
+                            self.manager_form.notice = Some((
+                                if enabled {
+                                    "Enabled automatic startup on Windows login".into()
+                                } else {
+                                    "Disabled automatic startup".into()
+                                },
+                                false,
+                            ));
+                        }
+                        Err(e) => {
+                            self.manager_form.notice =
+                                Some((format!("Startup setting failed: {e}"), true));
+                        }
+                    }
+                }
+                Task::none()
+            }
+            ManagerAction::ToggleOpenManagerOnStart(enabled) => {
+                self.config.general.open_manager_on_start = enabled;
+                let _ = self.config.save(&self.config_path);
                 Task::none()
             }
             ManagerAction::ToggleKeepAwake(enabled) => {
@@ -609,13 +827,20 @@ impl VeilDaemon {
                 Task::none()
             }
             ManagerAction::SaveHotkeys => {
-                self.config.general.lock_hotkey = self.manager_form.lock_hotkey_input.trim().into();
-                self.config.general.hud_hotkey = self.manager_form.hud_hotkey_input.trim().into();
-                self.config.general.desktop_hotkey =
-                    self.manager_form.desktop_hotkey_input.trim().into();
+                let lock_hk = self.manager_form.lock_hotkey_input.trim().to_string();
+                let hud_hk = self.manager_form.hud_hotkey_input.trim().to_string();
+                let desktop_hk = self.manager_form.desktop_hotkey_input.trim().to_string();
+                self.config.general.lock_hotkey = lock_hk.clone();
+                self.config.general.hud_hotkey = hud_hk.clone();
+                self.config.general.desktop_hotkey = desktop_hk.clone();
                 let _ = self.config.save(&self.config_path);
+                self.hub.emit(HubEvent::HotkeysUpdated {
+                    lock_hotkey: lock_hk,
+                    hud_hotkey: hud_hk,
+                    desktop_hotkey: desktop_hk,
+                });
                 self.manager_form.notice = Some((
-                    "Hotkeys saved to config.toml (restart Veil to apply OS bindings)".into(),
+                    "Shortcuts saved and applied live (no restart needed)".into(),
                     false,
                 ));
                 Task::none()
@@ -637,20 +862,82 @@ impl VeilDaemon {
         }
     }
 
-    fn reapply_hud_policy(&self) -> Task<Message> {
-        let mut tasks = Vec::new();
-        let policy = SurfaceWindowPolicy::hud(
-            self.config.surfaces.hud_capture_excluded,
-            self.config.surfaces.hud_click_through,
-        );
-        for (&id, role) in &self.windows {
-            if matches!(
-                role,
-                WindowRole::Surface {
-                    surface: SurfaceKind::Hud,
-                    ..
+    fn set_surface_edit_mode(&mut self, surface: SurfaceKind, editing: bool) -> Task<Message> {
+        if self.locked {
+            return Task::none();
+        }
+        match surface {
+            SurfaceKind::Hud => {
+                self.hud_editing = editing;
+                if editing && !self.hud_enabled {
+                    self.hud_enabled = true;
+                    self.config.surfaces.hud_enabled = true;
+                    let _ = self.config.save(&self.config_path);
+                    self.hub.set_surface_enabled(SurfaceKind::Hud, true);
+                    return self.sync_unlocked_surfaces();
                 }
-            ) {
+            }
+            SurfaceKind::Desktop => {
+                self.desktop_editing = editing;
+                if editing && !self.desktop_enabled {
+                    self.desktop_enabled = true;
+                    self.config.surfaces.desktop_enabled = true;
+                    let _ = self.config.save(&self.config_path);
+                    self.hub.set_surface_enabled(SurfaceKind::Desktop, true);
+                    return self.sync_unlocked_surfaces();
+                }
+            }
+            SurfaceKind::Lock => return Task::none(),
+        }
+
+        if !editing {
+            // Capture real OS window position & size before re-locking click-through!
+            for (&id, role) in &self.windows {
+                if matches!(role, WindowRole::Surface { surface: s, .. } if *s == surface) {
+                    let backend = Arc::clone(&self.backend);
+                    return window::run(id, move |win| {
+                        let bounds = win
+                            .window_handle()
+                            .ok()
+                            .and_then(|h| backend.get_window_bounds(h.as_raw()));
+                        Message::SurfaceBoundsCaptured(surface, bounds)
+                    });
+                }
+            }
+        }
+
+        self.reapply_surface_policy(surface)
+    }
+
+    fn current_policy_for(&self, surface: SurfaceKind) -> SurfaceWindowPolicy {
+        match surface {
+            SurfaceKind::Lock => SurfaceWindowPolicy::lock(self.lock_mode),
+            SurfaceKind::Hud => SurfaceWindowPolicy::hud(
+                self.config.surfaces.hud_capture_excluded,
+                self.config.surfaces.hud_click_through,
+            )
+            .with_opacity(self.config.surfaces.hud_opacity)
+            .with_editable(self.hud_editing),
+            SurfaceKind::Desktop => {
+                SurfaceWindowPolicy::desktop(self.config.surfaces.desktop_capture_excluded)
+                    .with_opacity(self.config.surfaces.desktop_opacity)
+                    .with_editable(self.desktop_editing)
+            }
+        }
+    }
+
+    fn reapply_surface_policy(&mut self, surface: SurfaceKind) -> Task<Message> {
+        let policy = self.current_policy_for(surface);
+        let mut tasks = Vec::new();
+        for (&id, role) in &mut self.windows {
+            if let WindowRole::Surface {
+                surface: s,
+                policy: stored,
+                ..
+            } = role
+                && *s == surface
+            {
+                *stored = policy;
                 let backend = Arc::clone(&self.backend);
                 tasks.push(window::run(id, move |win| {
                     if let Ok(handle) = win.window_handle() {
@@ -670,7 +957,7 @@ impl VeilDaemon {
             }
         }
         let settings = window::Settings {
-            size: Size::new(1060.0, 700.0),
+            size: Size::new(1080.0, 720.0),
             position: window::Position::Centered,
             decorations: true,
             transparent: false,
@@ -751,6 +1038,15 @@ impl VeilDaemon {
                     Task::none()
                 }
             }
+            HubEvent::SurfaceEditToggled { surface } => {
+                let next = match surface {
+                    SurfaceKind::Hud => !self.hud_editing,
+                    SurfaceKind::Desktop => !self.desktop_editing,
+                    SurfaceKind::Lock => return Task::none(),
+                };
+                self.set_surface_edit_mode(surface, next)
+            }
+            HubEvent::HotkeysUpdated { .. } => Task::none(),
             HubEvent::KeepAwakeChanged { enabled } => {
                 let _ = self
                     .backend
@@ -760,8 +1056,18 @@ impl VeilDaemon {
             }
             HubEvent::SurfaceToggled { surface, enabled } => {
                 match surface {
-                    SurfaceKind::Hud => self.hud_enabled = enabled,
-                    SurfaceKind::Desktop => self.desktop_enabled = enabled,
+                    SurfaceKind::Hud => {
+                        self.hud_enabled = enabled;
+                        if !enabled {
+                            self.hud_editing = false;
+                        }
+                    }
+                    SurfaceKind::Desktop => {
+                        self.desktop_enabled = enabled;
+                        if !enabled {
+                            self.desktop_editing = false;
+                        }
+                    }
                     SurfaceKind::Lock => {}
                 }
                 if !self.locked {
@@ -848,7 +1154,14 @@ impl VeilDaemon {
 
         let mut tasks = Vec::new();
         for (&id, role) in &self.windows {
-            if let WindowRole::Surface { surface, .. } = role {
+            if let WindowRole::Surface {
+                surface, policy, ..
+            } = role
+            {
+                // Do not fight Z-order while the user is actively dragging/resizing Desktop in edit mode!
+                if policy.editable {
+                    continue;
+                }
                 let backend = Arc::clone(&self.backend);
                 let surf = *surface;
                 tasks.push(window::run(id, move |win| {
@@ -870,8 +1183,9 @@ impl VeilDaemon {
         let mut tasks = Vec::new();
         let monitors = self.backend.list_monitors();
         let primary = monitors
-            .into_iter()
+            .iter()
             .find(|m| m.is_primary)
+            .cloned()
             .unwrap_or(MonitorRect {
                 index: 0,
                 name: "DISPLAY1".into(),
@@ -883,6 +1197,7 @@ impl VeilDaemon {
                 scale_factor: 1.0,
             });
 
+        // 1. Floating HUD
         let hud_open = self.windows.values().any(|r| {
             matches!(
                 r,
@@ -893,30 +1208,34 @@ impl VeilDaemon {
             )
         });
         if self.hud_enabled && !hud_open {
-            let w = self.config.surfaces.hud_width.max(220) as f32;
-            let h = self.config.surfaces.hud_height.max(140) as f32;
-            let margin = self.config.surfaces.hud_margin as f32;
-            let (px, py) = match self.config.surfaces.hud_anchor {
-                HudAnchor::TopLeft => (primary.x as f32 + margin, primary.y as f32 + margin),
-                HudAnchor::TopRight => (
-                    primary.x as f32 + primary.width as f32 - w - margin,
-                    primary.y as f32 + margin,
-                ),
-                HudAnchor::BottomLeft => (
-                    primary.x as f32 + margin,
-                    primary.y as f32 + primary.height as f32 - h - margin,
-                ),
-                HudAnchor::BottomRight => (
-                    primary.x as f32 + primary.width as f32 - w - margin,
-                    primary.y as f32 + primary.height as f32 - h - margin,
-                ),
+            let w = self.config.surfaces.hud_width.max(220);
+            let h = self.config.surfaces.hud_height.max(140);
+            let margin = self.config.surfaces.hud_margin;
+            let (raw_x, raw_y) = match (self.config.surfaces.hud_x, self.config.surfaces.hud_y) {
+                (Some(x), Some(y)) => (x, y),
+                _ => match self.config.surfaces.hud_anchor {
+                    HudAnchor::TopLeft => (primary.x + margin, primary.y + margin),
+                    HudAnchor::TopRight => (
+                        primary.x + primary.width as i32 - w as i32 - margin,
+                        primary.y + margin,
+                    ),
+                    HudAnchor::BottomLeft => (
+                        primary.x + margin,
+                        primary.y + primary.height as i32 - h as i32 - margin,
+                    ),
+                    HudAnchor::BottomRight => (
+                        primary.x + primary.width as i32 - w as i32 - margin,
+                        primary.y + primary.height as i32 - h as i32 - margin,
+                    ),
+                },
             };
+            let (px, py, cw, ch) = clamp_bounds_to_monitors(raw_x, raw_y, w, h, &monitors);
             let settings = window::Settings {
-                size: Size::new(w, h),
-                position: window::Position::Specific(Point::new(px, py)),
+                size: Size::new(cw as f32, ch as f32),
+                position: window::Position::Specific(Point::new(px as f32, py as f32)),
                 decorations: false,
                 transparent: false,
-                resizable: false,
+                resizable: true,
                 level: window::Level::AlwaysOnTop,
                 exit_on_close_request: false,
                 ..Default::default()
@@ -927,10 +1246,7 @@ impl VeilDaemon {
                 WindowRole::Surface {
                     surface: SurfaceKind::Hud,
                     monitor: primary.clone(),
-                    policy: SurfaceWindowPolicy::hud(
-                        self.config.surfaces.hud_capture_excluded,
-                        self.config.surfaces.hud_click_through,
-                    ),
+                    policy: self.current_policy_for(SurfaceKind::Hud),
                 },
             );
             tasks.push(task.map(Message::WindowOpened));
@@ -938,6 +1254,7 @@ impl VeilDaemon {
             tasks.push(self.close_surface_windows(SurfaceKind::Hud));
         }
 
+        // 2. Desktop Board
         let desktop_open = self.windows.values().any(|r| {
             matches!(
                 r,
@@ -948,16 +1265,25 @@ impl VeilDaemon {
             )
         });
         if self.desktop_enabled && !desktop_open {
-            let dw = 420.0f32;
-            let dh = 500.0f32;
-            let dx = primary.x as f32 + (primary.width as f32 - dw - 36.0).max(20.0);
-            let dy = primary.y as f32 + 44.0;
+            let w = self.config.surfaces.desktop_width.max(240);
+            let h = self.config.surfaces.desktop_height.max(180);
+            let (raw_x, raw_y) = match (
+                self.config.surfaces.desktop_x,
+                self.config.surfaces.desktop_y,
+            ) {
+                (Some(x), Some(y)) => (x, y),
+                _ => (
+                    primary.x + (primary.width as i32 - w as i32 - 36).max(20),
+                    primary.y + 44,
+                ),
+            };
+            let (dx, dy, cw, ch) = clamp_bounds_to_monitors(raw_x, raw_y, w, h, &monitors);
             let settings = window::Settings {
-                size: Size::new(dw, dh),
-                position: window::Position::Specific(Point::new(dx, dy)),
+                size: Size::new(cw as f32, ch as f32),
+                position: window::Position::Specific(Point::new(dx as f32, dy as f32)),
                 decorations: false,
                 transparent: false,
-                resizable: false,
+                resizable: true,
                 level: window::Level::AlwaysOnBottom,
                 exit_on_close_request: false,
                 ..Default::default()
@@ -968,9 +1294,7 @@ impl VeilDaemon {
                 WindowRole::Surface {
                     surface: SurfaceKind::Desktop,
                     monitor: primary,
-                    policy: SurfaceWindowPolicy::desktop(
-                        self.config.surfaces.desktop_capture_excluded,
-                    ),
+                    policy: self.current_policy_for(SurfaceKind::Desktop),
                 },
             );
             tasks.push(task.map(Message::WindowOpened));
@@ -987,11 +1311,9 @@ impl VeilDaemon {
         }
 
         if self.config.security.password_hash.is_none() {
-            warn!(
-                "refusing to lock: no password configured yet (run `veil passwd` or set in Security tab)"
-            );
+            warn!("refusing to lock: no password configured yet");
             self.manager_form.notice = Some((
-                "Cannot lock: set a password in the Security tab first!".into(),
+                "Cannot lock: set a password in Security & Hotkeys first!".into(),
                 true,
             ));
             self.hub.push_log(LogEntry {
@@ -1004,6 +1326,9 @@ impl VeilDaemon {
             });
             return Task::none();
         }
+
+        self.hud_editing = false;
+        self.desktop_editing = false;
 
         let _ = self
             .backend
@@ -1037,7 +1362,6 @@ impl VeilDaemon {
             }
         }
 
-        // Close Manager, Preview, HUD, and Desktop windows cleanly before Lock surfaces open.
         let mut tasks: Vec<Task<Message>> = self
             .windows
             .drain()
