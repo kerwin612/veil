@@ -1,0 +1,110 @@
+background = "bg_primary"
+padding = [26.0, 36.0]
+
+[root]
+type = "column"
+spacing = 18.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[[root.children]]
+type = "slot_status_bar"
+
+[[root.children]]
+type = "row"
+spacing = 22.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+align = "start"
+
+# Left Column: Pixel Hacker Stage + Live Monospace Terminal
+[[root.children.children]]
+type = "column"
+spacing = 14.0
+width = { kind = "fill_portion", value = 58 }
+height = { kind = "fill" }
+
+[[root.children.children.children]]
+type = "card"
+title = "LIVE WORKSTATION · {{channel.busy-coder.mood}}"
+padding = 16.0
+width = { kind = "fill" }
+
+[root.children.children.children.child]
+type = "column"
+spacing = 10.0
+width = { kind = "fill" }
+
+[[root.children.children.children.child.children]]
+type = "pixel_canvas"
+namespace = "busy-coder"
+key = "frame"
+width = { kind = "fill" }
+height = { kind = "fixed", value = 240.0 }
+on_click_action = "pet"
+
+[[root.children.children.children.child.children]]
+type = "row"
+spacing = 10.0
+width = { kind = "fill" }
+align = "center"
+
+[[root.children.children.children.child.children.children]]
+type = "text"
+content = "{{channel.busy-coder.cmd}}"
+size = 13.0
+color = "success"
+monospace = true
+
+[[root.children.children.children.child.children.children]]
+type = "spacer"
+width = { kind = "fill" }
+
+[[root.children.children.children.child.children.children]]
+type = "text"
+content = "{{channel.busy-coder.stats}}"
+size = 12.0
+color = "text_muted"
+monospace = true
+
+[[root.children.children.children]]
+type = "card"
+title = "KERNEL BUILD TERMINAL"
+padding = 16.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[root.children.children.children.child]
+type = "text"
+content = "{{channel.busy-coder.terminal}}"
+size = 12.5
+color = "text_secondary"
+monospace = true
+
+# Right Column: Clock + Real AI Agents + System Metrics
+[[root.children.children]]
+type = "column"
+spacing = 14.0
+width = { kind = "fill_portion", value = 42 }
+height = { kind = "fill" }
+
+[[root.children.children.children]]
+type = "slot_clock"
+size = 52.0
+show_date = true
+show_seconds = true
+align = "start"
+
+[[root.children.children.children]]
+type = "slot_agent_list"
+compact = true
+max_items = 4
+show_empty_hint = true
+
+[[root.children.children.children]]
+type = "slot_widget_grid"
+max_items = 4
+compact = true
+
+[[root.children]]
+type = "slot_unlock_hud"

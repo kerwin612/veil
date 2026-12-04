@@ -245,6 +245,73 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
         );
     }
 
+    // And if `veil-plugin-busy-coder` binary is present, verify its declarative layouts load,
+    // it publishes live GPU `PixelFrame` data on `custom/busy-coder/frame`, and reacts to `ui_action`!
+    if let Some(pet) = plugins.iter().find(|p| p.id == "busy-coder")
+        && pet.state == PluginState::Running
+    {
+        assert!(pet.provided_layouts.contains(&"busy-coder:hud".to_string()));
+        assert!(
+            pet.provided_layouts
+                .contains(&"busy-coder:lock".to_string())
+        );
+        assert!(
+            pet.provided_layouts
+                .contains(&"busy-coder:desktop".to_string())
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let snap = hub.snapshot();
+            if snap
+                .channels
+                .get("busy-coder")
+                .is_some_and(|m| m.contains_key("frame") && m.contains_key("mood"))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+        let snap = hub.snapshot();
+        let pet_ch = snap
+            .channels
+            .get("busy-coder")
+            .expect("busy-coder channel should be populated");
+        assert!(
+            pet_ch.contains_key("frame"),
+            "busy-coder must publish frame"
+        );
+
+        // Dispatch a `ui_action` (`coffee`) through the unified Host -> Plugin SDK pipeline!
+        hub.dispatch_plugin_ui_action("busy-coder", "coffee", serde_json::json!({}));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let snap = hub.snapshot();
+            if snap
+                .channels
+                .get("busy-coder")
+                .and_then(|m| m.get("mood"))
+                .and_then(|e| e.value.as_str())
+                == Some("COFFEE REFILL")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        let mood_after = hub
+            .snapshot()
+            .channels
+            .get("busy-coder")
+            .and_then(|m| m.get("mood"))
+            .and_then(|e| e.value.as_str())
+            .map(str::to_string);
+        assert_eq!(
+            mood_after.as_deref(),
+            Some("COFFEE REFILL"),
+            "busy-coder should react to unified ui_action event"
+        );
+    }
+
     host.stop_all().await;
 }
 

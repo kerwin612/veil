@@ -1,0 +1,18 @@
+[package]
+name = "veil-plugin-busy-coder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Official Veil pixel-art Busy Coder pet plugin built on veil-sdk: animated programmer/hacker reacting to live AI Agents and UI clicks."
+
+[[bin]]
+name = "veil-plugin-busy-coder"
+path = "src/main.rs"
+
+[dependencies]
+veil-sdk.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

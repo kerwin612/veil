@@ -1,0 +1,106 @@
+background = { hex = "#0B101C" }
+opacity = 1.0
+padding = [0.0, 0.0]
+
+[root]
+type = "card"
+padding = 14.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+background = { hex = "#0B101C" }
+border = { hex = "#3B5278" }
+radius = 8.0
+
+[root.child]
+type = "column"
+spacing = 8.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[[root.child.children]]
+type = "row"
+spacing = 8.0
+width = { kind = "fill" }
+align = "center"
+
+[[root.child.children.children]]
+type = "badge"
+label = "BUSY CODER"
+color = "accent"
+
+[[root.child.children.children]]
+type = "badge"
+label = "{{channel.busy-coder.mood}}"
+color = "success"
+
+[[root.child.children.children]]
+type = "spacer"
+width = { kind = "fill" }
+
+[[root.child.children.children]]
+type = "text"
+content = "{{now.time}}"
+size = 12.0
+color = "text_muted"
+monospace = true
+
+[[root.child.children]]
+type = "pixel_canvas"
+namespace = "busy-coder"
+key = "frame"
+width = { kind = "fill" }
+height = { kind = "fixed", value = 148.0 }
+on_click_action = "pet"
+
+[[root.child.children]]
+type = "text"
+content = "{{channel.busy-coder.cmd}}"
+size = 11.5
+color = "success"
+monospace = true
+
+[[root.child.children]]
+type = "text"
+content = "{{channel.busy-coder.stats}}"
+size = 11.0
+color = "text_secondary"
+monospace = true
+
+[[root.child.children]]
+type = "row"
+spacing = 8.0
+width = { kind = "fill" }
+align = "center"
+
+[[root.child.children.children]]
+type = "action_button"
+label = "Feed Coffee"
+target_plugin = "busy-coder"
+action = "coffee"
+color = "warn"
+
+[[root.child.children.children]]
+type = "action_button"
+label = "Next Pose"
+target_plugin = "busy-coder"
+action = "next_mode"
+color = "info"
+
+[[root.child.children.children]]
+type = "spacer"
+width = { kind = "fill" }
+
+[[root.child.children.children]]
+type = "text"
+content = "{{status.active_agents}} agents"
+size = 11.0
+color = "text_muted"
+
+[[root.child.children]]
+type = "divider"
+thickness = 1.0
+
+[[root.child.children]]
+type = "slot_widget_grid"
+max_items = 2
+compact = true

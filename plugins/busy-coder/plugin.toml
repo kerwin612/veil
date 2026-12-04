@@ -1,0 +1,29 @@
+id = "busy-coder"
+name = "Busy Coder Pet"
+version = "0.1.0"
+description = "Animated pixel-art hacker/programmer pet that furiously codes, jumps around thinking, drinks coffee, and reacts live to your AI Agents via veil-sdk."
+author = "Veil Official"
+permissions = ["bus.publish", "bus.subscribe", "layout.provide"]
+entry = "veil-plugin-busy-coder"
+auto_restart = true
+
+[[layouts]]
+id = "busy-coder:hud"
+name = "Busy Coder Pixel Pet HUD"
+surface = "hud"
+monitor_role = "primary"
+file = "layouts/hud.toml"
+
+[[layouts]]
+id = "busy-coder:lock"
+name = "Busy Coder Hacker Workstation Lock"
+surface = "lock"
+monitor_role = "primary"
+file = "layouts/lock.toml"
+
+[[layouts]]
+id = "busy-coder:desktop"
+name = "Busy Coder Pixel Desktop Board"
+surface = "desktop"
+monitor_role = "primary"
+file = "layouts/hud.toml"

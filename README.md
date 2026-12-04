@@ -27,9 +27,11 @@ All three surfaces share the **exact same telemetry Bus, `LayoutDocument` GPU re
 - **Explicit User Arbitration**: Plugins only register candidate layouts; only the user selects which layout owns each surface.
 - **Hard Security Red Lines**: No plugin can ever read raw physical keystrokes, access password plaintext, silently unlock, or disarm the Watchdog. Even if a third-party Lock layout omits `SlotUnlockHud`, Veil's kernel automatically overlays a safety Unlock bar.
 
-### 3. Official Template Plugins (100% Dogfooding, Single-Responsibility)
+### 3. Official Template Plugins & Unified SDK (100% Dogfooding)
+- **[`crates/veil-sdk/`](crates/veil-sdk/README.md)** — Official Rust plugin SDK over Veil's language-agnostic stdio JSON-RPC protocol (bidirectional pub/sub, `get_snapshot`, `ui_action` callbacks, and `PixelGrid` GPU canvas builder).
 - **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — An ordinary `bus.publish` plugin (zero internal Veil imports) focused purely on auto-discovering running Claude Code, OpenCode, Codex CLI, Gemini CLI, Antigravity, Cursor, Computer-Use workers, and local Ollama models, publishing live telemetry to `std/agents`, `std/widgets`, and `custom/agent-radar`.
 - **[`plugins/system-metrics/`](plugins/system-metrics/README.md)** — A standalone `bus.publish` plugin publishing host CPU, Memory, and per-volume Disk space (`C:\`, `D:\`, etc.) to `std/widgets` and `custom/system-metrics`.
+- **[`plugins/busy-coder/`](plugins/busy-coder/README.md)** — An animated GPU pixel-art "Busy Coder / Hacker" pet plugin built on `veil-sdk` (`bus.publish` + `bus.subscribe` + `layout.provide`), rendering live 8 FPS pixel workstations onto `PixelCanvas` for `Lock`, `Hud`, and `Desktop` while reacting to real AI Agent activity and interactive `ActionButton` / stage clicks (`ui_action`).
 - **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — A zero-code declarative TOML layout plugin (`layout.provide`) that completely replaces both `Lock` and `Hud` surfaces while rendering live data from `agent-radar`, `system-metrics`, and CLI reports.
 
 ### 4. Control Center GUI & Ergonomics
@@ -48,6 +50,7 @@ Produces:
 - `target/release/veil.exe` (unified tray daemon, Watchdog, Control Center, GPU renderer, and CLI)
 - `target/release/veil-plugin-agent-radar.exe` (official AI agent & Ollama discovery plugin)
 - `target/release/veil-plugin-system-metrics.exe` (official host CPU, Memory & Disk telemetry plugin)
+- `target/release/veil-plugin-busy-coder.exe` (official pixel-art Busy Coder pet plugin built on `veil-sdk`)
 
 ### 2. Set Lock Password & Run Self-Check
 ```powershell
