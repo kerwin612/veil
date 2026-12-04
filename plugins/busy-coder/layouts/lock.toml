@@ -75,13 +75,18 @@ width = { kind = "fill" }
 height = { kind = "fill" }
 
 [root.children.children.children.child]
+type = "scroll"
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[root.children.children.children.child.child]
 type = "text"
 content = "{{channel.busy-coder.terminal}}"
 size = 12.5
 color = "text_secondary"
 monospace = true
 
-# Right Column: Clock + Real AI Agents + System Metrics
+# Right Column: Fixed Clock + Scrollable Real AI Agents & System Metrics
 [[root.children.children]]
 type = "column"
 spacing = 14.0
@@ -96,14 +101,25 @@ show_seconds = true
 align = "start"
 
 [[root.children.children.children]]
+type = "scroll"
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[root.children.children.children.child]
+type = "column"
+spacing = 12.0
+width = { kind = "fill" }
+height = { kind = "shrink" }
+
+[[root.children.children.children.child.children]]
 type = "slot_agent_list"
 compact = true
-max_items = 4
+max_items = 8
 show_empty_hint = true
 
-[[root.children.children.children]]
+[[root.children.children.children.child.children]]
 type = "slot_widget_grid"
-max_items = 4
+max_items = 8
 compact = true
 
 [[root.children]]

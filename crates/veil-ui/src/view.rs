@@ -231,10 +231,20 @@ fn render_node<'a>(
             width,
             height,
             child,
-        } => container(styled_scrollable(render_node(ctx, pal, child), pal))
-            .width(resolve_length(*width))
-            .height(resolve_length(*height))
-            .into(),
+        } => container(styled_scrollable(
+            container(render_node(ctx, pal, child))
+                .padding(Padding {
+                    top: 0.0,
+                    right: 8.0,
+                    bottom: 2.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+            pal,
+        ))
+        .width(resolve_length(*width))
+        .height(resolve_length(*height))
+        .into(),
         LayoutNode::Spacer { width, height } => space()
             .width(resolve_length(*width))
             .height(resolve_length(*height))
@@ -584,24 +594,23 @@ fn render_agent_list_slot<'a, M: 'a>(
                 .color(pal.text_muted)
                 .into();
         }
-        return container(
+        let empty_box = container(
             column![
                 text("No active agents reporting")
-                    .size(16)
+                    .size(if compact { 13 } else { 16 })
                     .font(FONT_SEMIBOLD)
                     .color(pal.text_secondary),
-                space().height(6),
+                space().height(4),
                 text("Plugins like agent-radar or CLI calls (`veil report ...`) stream here live.")
-                    .size(12)
+                    .size(if compact { 11 } else { 12 })
                     .color(pal.text_muted),
             ]
             .align_x(Alignment::Center)
             .spacing(2),
         )
+        .padding(if compact { 16 } else { 24 })
         .width(Length::Fill)
-        .height(Length::Fill)
         .center_x(Length::Fill)
-        .center_y(Length::Fill)
         .style(move |_| container::Style {
             background: Some(with_alpha(pal.surface, 0.85).into()),
             border: Border {
@@ -610,8 +619,12 @@ fn render_agent_list_slot<'a, M: 'a>(
                 radius: pal.radius.into(),
             },
             ..Default::default()
-        })
-        .into();
+        });
+        return if compact {
+            empty_box.into()
+        } else {
+            empty_box.height(Length::Fill).center_y(Length::Fill).into()
+        };
     }
 
     let mut list = Column::new()
@@ -898,28 +911,40 @@ fn render_log_panel<'a, M: 'a>(
                         .color(lvl_color),
                     text(entry.message.as_str())
                         .size(12)
-                        .color(pal.text_secondary),
+                        .color(pal.text_secondary)
+                        .width(Length::Fill),
                 ]
                 .spacing(8)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             );
         }
     }
 
-    container(styled_scrollable(lines, pal))
-        .padding(14)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(pal.surface.into()),
-            border: Border {
-                color: pal.border_subtle,
-                width: 1.0,
-                radius: pal.radius.into(),
-            },
-            ..Default::default()
-        })
-        .into()
+    container(styled_scrollable(
+        container(lines)
+            .padding(Padding {
+                top: 0.0,
+                right: 8.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .width(Length::Fill),
+        pal,
+    ))
+    .padding(14)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(pal.surface.into()),
+        border: Border {
+            color: pal.border_subtle,
+            width: 1.0,
+            radius: pal.radius.into(),
+        },
+        ..Default::default()
+    })
+    .into()
 }
 
 fn render_channel_view_slot<'a, M: 'a>(

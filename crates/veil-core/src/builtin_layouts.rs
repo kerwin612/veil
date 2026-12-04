@@ -156,25 +156,47 @@ fn lock_default_document() -> LayoutDocument {
                             height: LayoutLength::Fill,
                             align: LayoutAlign::Start,
                             children: vec![
-                                LayoutNode::Text {
-                                    content: "WIDGETS & METRICS".into(),
-                                    size: 13.0,
-                                    color: Some(ColorSpec::TextSecondary),
-                                    monospace: false,
+                                LayoutNode::Column {
+                                    spacing: 8.0,
+                                    padding: [0.0, 0.0],
+                                    width: LayoutLength::Fill,
+                                    height: LayoutLength::FillPortion(55),
+                                    align: LayoutAlign::Start,
+                                    children: vec![
+                                        LayoutNode::Text {
+                                            content: "WIDGETS & METRICS".into(),
+                                            size: 13.0,
+                                            color: Some(ColorSpec::TextSecondary),
+                                            monospace: false,
+                                        },
+                                        LayoutNode::Scroll {
+                                            width: LayoutLength::Fill,
+                                            height: LayoutLength::Fill,
+                                            child: Box::new(LayoutNode::SlotWidgetGrid {
+                                                max_items: Some(12),
+                                                compact: false,
+                                            }),
+                                        },
+                                    ],
                                 },
-                                LayoutNode::SlotWidgetGrid {
-                                    max_items: Some(6),
-                                    compact: false,
-                                },
-                                LayoutNode::Text {
-                                    content: "ACTIVITY LOG".into(),
-                                    size: 13.0,
-                                    color: Some(ColorSpec::TextSecondary),
-                                    monospace: false,
-                                },
-                                LayoutNode::SlotLogStream {
-                                    limit: 14,
-                                    filter_source: None,
+                                LayoutNode::Column {
+                                    spacing: 8.0,
+                                    padding: [0.0, 0.0],
+                                    width: LayoutLength::Fill,
+                                    height: LayoutLength::FillPortion(45),
+                                    align: LayoutAlign::Start,
+                                    children: vec![
+                                        LayoutNode::Text {
+                                            content: "ACTIVITY LOG".into(),
+                                            size: 13.0,
+                                            color: Some(ColorSpec::TextSecondary),
+                                            monospace: false,
+                                        },
+                                        LayoutNode::SlotLogStream {
+                                            limit: 24,
+                                            filter_source: None,
+                                        },
+                                    ],
                                 },
                             ],
                         },
@@ -344,16 +366,29 @@ fn hud_default_document() -> LayoutDocument {
                         color: Some(ColorSpec::Hex("#26314A88".into())),
                         thickness: 1.0,
                     },
-                    LayoutNode::SlotAgentList {
-                        compact: true,
-                        max_items: Some(4),
-                        filter_source: None,
-                        only_active: false,
-                        show_empty_hint: false,
-                    },
-                    LayoutNode::SlotWidgetGrid {
-                        max_items: Some(4),
-                        compact: true,
+                    LayoutNode::Scroll {
+                        width: LayoutLength::Fill,
+                        height: LayoutLength::Fill,
+                        child: Box::new(LayoutNode::Column {
+                            spacing: 10.0,
+                            padding: [0.0, 0.0],
+                            width: LayoutLength::Fill,
+                            height: LayoutLength::Shrink,
+                            align: LayoutAlign::Start,
+                            children: vec![
+                                LayoutNode::SlotAgentList {
+                                    compact: true,
+                                    max_items: Some(10),
+                                    filter_source: None,
+                                    only_active: false,
+                                    show_empty_hint: false,
+                                },
+                                LayoutNode::SlotWidgetGrid {
+                                    max_items: Some(10),
+                                    compact: true,
+                                },
+                            ],
+                        }),
                     },
                 ],
             }),
@@ -408,16 +443,29 @@ fn desktop_default_document() -> LayoutDocument {
                         color: Some(ColorSpec::Hex("#26314A88".into())),
                         thickness: 1.0,
                     },
-                    LayoutNode::SlotAgentList {
-                        compact: true,
-                        max_items: Some(5),
-                        filter_source: None,
-                        only_active: false,
-                        show_empty_hint: false,
-                    },
-                    LayoutNode::SlotWidgetGrid {
-                        max_items: Some(5),
-                        compact: true,
+                    LayoutNode::Scroll {
+                        width: LayoutLength::Fill,
+                        height: LayoutLength::Fill,
+                        child: Box::new(LayoutNode::Column {
+                            spacing: 12.0,
+                            padding: [0.0, 0.0],
+                            width: LayoutLength::Fill,
+                            height: LayoutLength::Shrink,
+                            align: LayoutAlign::Start,
+                            children: vec![
+                                LayoutNode::SlotAgentList {
+                                    compact: true,
+                                    max_items: Some(12),
+                                    filter_source: None,
+                                    only_active: false,
+                                    show_empty_hint: false,
+                                },
+                                LayoutNode::SlotWidgetGrid {
+                                    max_items: Some(12),
+                                    compact: true,
+                                },
+                            ],
+                        }),
                     },
                 ],
             }),

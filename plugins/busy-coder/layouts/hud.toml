@@ -45,6 +45,17 @@ color = "text_muted"
 monospace = true
 
 [[root.child.children]]
+type = "scroll"
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[root.child.children.child]
+type = "column"
+spacing = 8.0
+width = { kind = "fill" }
+height = { kind = "shrink" }
+
+[[root.child.children.child.children]]
 type = "pixel_canvas"
 namespace = "busy-coder"
 key = "frame"
@@ -52,55 +63,55 @@ width = { kind = "fill" }
 height = { kind = "fixed", value = 148.0 }
 on_click_action = "pet"
 
-[[root.child.children]]
+[[root.child.children.child.children]]
 type = "text"
 content = "{{channel.busy-coder.cmd}}"
 size = 11.5
 color = "success"
 monospace = true
 
-[[root.child.children]]
+[[root.child.children.child.children]]
 type = "text"
 content = "{{channel.busy-coder.stats}}"
 size = 11.0
 color = "text_secondary"
 monospace = true
 
-[[root.child.children]]
+[[root.child.children.child.children]]
 type = "row"
 spacing = 8.0
 width = { kind = "fill" }
 align = "center"
 
-[[root.child.children.children]]
+[[root.child.children.child.children.children]]
 type = "action_button"
 label = "Feed Coffee"
 target_plugin = "busy-coder"
 action = "coffee"
 color = "warn"
 
-[[root.child.children.children]]
+[[root.child.children.child.children.children]]
 type = "action_button"
 label = "Next Pose"
 target_plugin = "busy-coder"
 action = "next_mode"
 color = "info"
 
-[[root.child.children.children]]
+[[root.child.children.child.children.children]]
 type = "spacer"
 width = { kind = "fill" }
 
-[[root.child.children.children]]
+[[root.child.children.child.children.children]]
 type = "text"
 content = "{{status.active_agents}} agents"
 size = 11.0
 color = "text_muted"
 
-[[root.child.children]]
+[[root.child.children.child.children]]
 type = "divider"
 thickness = 1.0
 
-[[root.child.children]]
+[[root.child.children.child.children]]
 type = "slot_widget_grid"
-max_items = 2
+max_items = 6
 compact = true

@@ -42,10 +42,16 @@ type = "text"
 content = "{{now.time}}"
 size = 13.0
 color = "text_primary"
+monospace = true
 
 [[root.child.children]]
+type = "scroll"
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[root.child.children.child]
 type = "slot_agent_list"
 compact = true
-max_items = 3
+max_items = 8
 only_active = true
 show_empty_hint = false

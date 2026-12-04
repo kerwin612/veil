@@ -43,16 +43,26 @@ width = { kind = "fill_portion", value = 65 }
 height = { kind = "fill" }
 
 [root.children.children.child]
+type = "scroll"
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[root.children.children.child.child]
 type = "slot_agent_list"
 compact = true
-max_items = 5
+max_items = 10
 show_empty_hint = false
 
 [[root.children.children]]
+type = "scroll"
+width = { kind = "fill_portion", value = 35 }
+height = { kind = "fill" }
+
+[root.children.children.child]
 type = "slot_channel_view"
 namespace = "system-metrics"
 title = "SYSTEM METRICS (custom/system-metrics)"
-max_items = 8
+max_items = 12
 
 [[root.children]]
 type = "spacer"
