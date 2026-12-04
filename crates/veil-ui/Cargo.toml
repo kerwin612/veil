@@ -1,0 +1,28 @@
+[package]
+name = "veil-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Iced GPU multi-monitor Ghost Lock Screen dashboard, tray icon, and daemon controller for Veil."
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+global-hotkey.workspace = true
+iced.workspace = true
+notify.workspace = true
+raw-window-handle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tray-icon.workspace = true
+veil-core.workspace = true
+veil-platform.workspace = true
+veil-protocol.workspace = true
+veil-watchdog.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
