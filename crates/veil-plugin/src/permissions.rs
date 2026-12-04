@@ -1,0 +1,197 @@
+//! Strict least-privilege permission gate enforcing Veil's security red lines for plugins.
+
+use veil_protocol::{IpcRequest, IpcResponse, PluginPermission};
+
+/// Validate whether a plugin with `granted` permissions is allowed to execute `req`,
+/// normalizing ownership fields (such as `layout.provider`) so plugins cannot spoof each other.
+pub fn authorize_plugin_request(
+    plugin_id: &str,
+    granted: &[PluginPermission],
+    mut req: IpcRequest,
+) -> Result<IpcRequest, IpcResponse> {
+    let has = |p: PluginPermission| granted.contains(&p);
+
+    match &mut req {
+        // ---- Hard security red lines: NEVER grantable to any plugin ----
+        IpcRequest::Unlock { .. } => {
+            return Err(IpcResponse::error(
+                "forbidden",
+                "security policy: plugins cannot unlock or access authentication",
+            ));
+        }
+        IpcRequest::Shutdown => {
+            return Err(IpcResponse::error(
+                "forbidden",
+                "security policy: plugins cannot shut down Veil daemon",
+            ));
+        }
+        IpcRequest::SetActiveLayout { .. } => {
+            return Err(IpcResponse::error(
+                "forbidden",
+                "arbitration policy: plugins register candidate layouts; only the user selects active layouts",
+            ));
+        }
+        IpcRequest::SetSurfaceEnabled { .. } | IpcRequest::PluginAction { .. } => {
+            return Err(IpcResponse::error(
+                "forbidden",
+                "security policy: plugins cannot toggle surfaces or control other plugins",
+            ));
+        }
+        IpcRequest::ReloadConfig => {
+            return Err(IpcResponse::error(
+                "forbidden",
+                "security policy: plugins cannot reload daemon configuration",
+            ));
+        }
+
+        // ---- Read-only queries (desensitized; never expose password data) ----
+        IpcRequest::Ping
+        | IpcRequest::GetStatus
+        | IpcRequest::GetSnapshot
+        | IpcRequest::ListLayouts
+        | IpcRequest::ListPlugins => {}
+
+        // ---- Bus publishing (`bus.publish`) ----
+        IpcRequest::UpsertAgent { .. }
+        | IpcRequest::RemoveAgent { .. }
+        | IpcRequest::ClearCompletedAgents
+        | IpcRequest::UpsertWidget { .. }
+        | IpcRequest::RemoveWidget { .. }
+        | IpcRequest::PushLog { .. }
+        | IpcRequest::ClearLogs
+        | IpcRequest::PublishChannel { .. }
+        | IpcRequest::RemoveChannel { .. } => {
+            if !has(PluginPermission::BusPublish) {
+                return Err(IpcResponse::error(
+                    "permission_denied",
+                    format!("plugin `{plugin_id}` lacks `bus.publish` permission"),
+                ));
+            }
+        }
+
+        // ---- Layout registration (`layout.provide`) ----
+        IpcRequest::RegisterLayout { layout } => {
+            if !has(PluginPermission::LayoutProvide) {
+                return Err(IpcResponse::error(
+                    "permission_denied",
+                    format!("plugin `{plugin_id}` lacks `layout.provide` permission"),
+                ));
+            }
+            if layout.id.starts_with("builtin:") {
+                return Err(IpcResponse::error(
+                    "forbidden",
+                    "plugins cannot overwrite `builtin:*` layout IDs",
+                ));
+            }
+            // Enforce canonical namespace ownership so Plugin A cannot overwrite Plugin C.
+            layout.provider = plugin_id.to_string();
+            if !layout.id.starts_with(&format!("{plugin_id}:")) {
+                layout.id = format!("{plugin_id}:{}", layout.id);
+            }
+        }
+        IpcRequest::UnregisterLayout { id } => {
+            if !has(PluginPermission::LayoutProvide) {
+                return Err(IpcResponse::error(
+                    "permission_denied",
+                    format!("plugin `{plugin_id}` lacks `layout.provide` permission"),
+                ));
+            }
+            if !id.starts_with(&format!("{plugin_id}:")) {
+                return Err(IpcResponse::error(
+                    "forbidden",
+                    format!("plugin `{plugin_id}` may only unregister its own layouts"),
+                ));
+            }
+        }
+
+        // ---- Session control (`session.lock` / `session.keep_awake`) ----
+        IpcRequest::Lock { .. } => {
+            if !has(PluginPermission::SessionLock) {
+                return Err(IpcResponse::error(
+                    "permission_denied",
+                    format!("plugin `{plugin_id}` lacks `session.lock` permission"),
+                ));
+            }
+        }
+        IpcRequest::SetKeepAwake { .. } => {
+            if !has(PluginPermission::KeepAwake) {
+                return Err(IpcResponse::error(
+                    "permission_denied",
+                    format!("plugin `{plugin_id}` lacks `session.keep_awake` permission"),
+                ));
+            }
+        }
+    }
+
+    Ok(req)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use veil_protocol::{LayoutDocument, LayoutNode, LayoutRegistration, MonitorRole, SurfaceKind};
+
+    #[test]
+    fn security_red_lines_always_blocked() {
+        let all_perms = vec![
+            PluginPermission::BusPublish,
+            PluginPermission::BusSubscribe,
+            PluginPermission::LayoutProvide,
+            PluginPermission::ThemeProvide,
+            PluginPermission::SessionLock,
+            PluginPermission::KeepAwake,
+        ];
+
+        assert!(
+            authorize_plugin_request(
+                "evil",
+                &all_perms,
+                IpcRequest::Unlock {
+                    password: "guess".into()
+                }
+            )
+            .is_err()
+        );
+        assert!(authorize_plugin_request("evil", &all_perms, IpcRequest::Shutdown).is_err());
+        assert!(
+            authorize_plugin_request(
+                "evil",
+                &all_perms,
+                IpcRequest::SetActiveLayout {
+                    surface: SurfaceKind::Lock,
+                    monitor_role: MonitorRole::Primary,
+                    layout_id: "evil:hijack".into(),
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn layout_registration_enforces_namespace_ownership() {
+        let perms = vec![PluginPermission::LayoutProvide];
+        let req = IpcRequest::RegisterLayout {
+            layout: LayoutRegistration {
+                id: "custom".into(),
+                name: "Custom".into(),
+                provider: "spoofed".into(),
+                surface: SurfaceKind::Lock,
+                monitor_role: MonitorRole::Primary,
+                document: LayoutDocument {
+                    background: None,
+                    opacity: None,
+                    padding: [8.0, 8.0],
+                    root: LayoutNode::SlotUnlockHud,
+                },
+            },
+        };
+        let authorized = authorize_plugin_request("my-plugin", &perms, req).expect("allowed");
+        match authorized {
+            IpcRequest::RegisterLayout { layout } => {
+                assert_eq!(layout.provider, "my-plugin");
+                assert_eq!(layout.id, "my-plugin:custom");
+            }
+            _ => unreachable!(),
+        }
+    }
+}
