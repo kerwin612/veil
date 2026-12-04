@@ -231,6 +231,8 @@ pub enum LayoutNode {
         limit: usize,
         #[serde(default)]
         filter_source: Option<String>,
+        #[serde(default = "default_fill")]
+        height: LayoutLength,
     },
     /// Desensitized unlock HUD (displays password dot count + feedback only; never raw keys).
     SlotUnlockHud,
@@ -332,6 +334,33 @@ pub struct LayoutRegistration {
     pub monitor_role: MonitorRole,
     /// Declarative GPU layout tree.
     pub document: LayoutDocument,
+}
+
+/// Reusable composable surface module fragment registered by Veil built-ins or a
+/// `layout.provide` plugin (e.g. `busy-coder:stage`), freely toggleable and reorderable
+/// by the user across Lock, HUD, and Desktop surfaces.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModuleRegistration {
+    /// Unique identifier, e.g. `builtin:agents` or `busy-coder:stage`.
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Short one-line description shown in Control Center.
+    #[serde(default)]
+    pub description: String,
+    /// Owning plugin ID (`"builtin"` for built-in modules).
+    pub provider: String,
+    /// Self-contained declarative GPU layout fragment (must be scroll-safe / `Shrink` height).
+    pub node: LayoutNode,
+}
+
+/// Lightweight metadata summary of a composable module for Control Center & CLI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub provider: String,
 }
 
 impl LayoutDocument {

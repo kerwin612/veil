@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 use veil_protocol::{
-    LayoutDocument, LayoutRegistration, MonitorRole, PluginPermission, SurfaceKind,
+    LayoutDocument, LayoutNode, LayoutRegistration, ModuleRegistration, MonitorRole,
+    PluginPermission, SurfaceKind,
 };
 
 #[derive(Debug, Error)]
@@ -40,6 +41,18 @@ pub struct StaticLayoutDecl {
     pub file: String,
 }
 
+/// Optional declarative composable module fragment shipped inside a plugin directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StaticModuleDecl {
+    /// Short module ID (automatically prefixed as `<plugin_id>:<id>` if unqualified).
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Relative path to a `.toml` or `.json` file containing a `LayoutNode` fragment.
+    pub file: String,
+}
+
 /// Standard `plugin.toml` manifest — uniform for all plugins regardless of purpose.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -66,6 +79,9 @@ pub struct PluginManifest {
     /// Optional static declarative layout files registered automatically when `layout.provide` is granted.
     #[serde(default)]
     pub layouts: Vec<StaticLayoutDecl>,
+    /// Optional composable surface modules registered automatically when `layout.provide` is granted.
+    #[serde(default)]
+    pub modules: Vec<StaticModuleDecl>,
 }
 
 fn default_version() -> String {
@@ -188,6 +204,49 @@ impl DiscoveredPlugin {
                 surface: decl.surface,
                 monitor_role: decl.monitor_role,
                 document,
+            });
+        }
+        Ok(regs)
+    }
+
+    /// Load all static composable `LayoutNode` module fragments declared in `plugin.toml`.
+    pub fn load_static_modules(&self) -> Result<Vec<ModuleRegistration>, ManifestError> {
+        let mut regs = Vec::new();
+        for decl in &self.manifest.modules {
+            let path = self.dir.join(&decl.file);
+            let raw = fs::read_to_string(&path).map_err(|source| ManifestError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let node: LayoutNode = if ext == "json" {
+                serde_json::from_str(&raw).map_err(|e| ManifestError::ParseLayout {
+                    path: path.clone(),
+                    message: e.to_string(),
+                })?
+            } else {
+                toml::from_str(&raw).map_err(|e| ManifestError::ParseLayout {
+                    path: path.clone(),
+                    message: e.to_string(),
+                })?
+            };
+
+            let qualified_id = if decl.id.starts_with(&format!("{}:", self.manifest.id)) {
+                decl.id.clone()
+            } else {
+                format!("{}:{}", self.manifest.id, decl.id.trim_start_matches(':'))
+            };
+
+            regs.push(ModuleRegistration {
+                id: qualified_id,
+                name: decl.name.clone(),
+                description: decl.description.clone(),
+                provider: self.manifest.id.clone(),
+                node,
             });
         }
         Ok(regs)

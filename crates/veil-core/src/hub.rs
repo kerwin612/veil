@@ -6,7 +6,11 @@
 
 use crate::builtin_layouts::{
     BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_CLOCK, BUILTIN_LOCK_DEFAULT,
-    builtin_layouts,
+    builtin_layouts, builtin_modules, compose_desktop_document, compose_hud_document,
+    compose_lock_document,
+};
+use crate::config::{
+    SurfaceModuleConfig, default_desktop_modules, default_hud_modules, default_lock_modules,
 };
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -15,8 +19,8 @@ use tokio::sync::broadcast;
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DaemonStatus, DashboardSnapshot,
     HotkeyStatusDto, LayoutDocument, LayoutRegistration, LayoutSummaryDto, LockMode, LogEntry,
-    MonitorRole, PROTOCOL_VERSION, PlatformCapabilitiesDto, PluginActionKind, PluginState,
-    PluginStatusDto, SurfaceKind, WidgetItem,
+    ModuleRegistration, ModuleSummaryDto, MonitorRole, PROTOCOL_VERSION, PlatformCapabilitiesDto,
+    PluginActionKind, PluginState, PluginStatusDto, SurfaceKind, WidgetItem,
 };
 
 /// Real-time events broadcast from `StateHub` to Surface Engine, IPC, and subscribed plugins.
@@ -78,6 +82,10 @@ struct HubInner {
     logs: VecDeque<LogEntry>,
     channels: BTreeMap<String, BTreeMap<String, ChannelEntry>>,
     layouts: HashMap<String, LayoutRegistration>,
+    modules: HashMap<String, ModuleRegistration>,
+    lock_modules: Vec<SurfaceModuleConfig>,
+    hud_modules: Vec<SurfaceModuleConfig>,
+    desktop_modules: Vec<SurfaceModuleConfig>,
     active_layouts: ActiveLayoutsDto,
     hotkey_status: HotkeyStatusDto,
     plugins: BTreeMap<String, PluginStatusDto>,
@@ -107,6 +115,10 @@ impl StateHub {
         for reg in builtin_layouts() {
             layouts.insert(reg.id.clone(), reg);
         }
+        let mut modules = HashMap::new();
+        for m in builtin_modules() {
+            modules.insert(m.id.clone(), m);
+        }
 
         let inner = HubInner {
             version: version.into(),
@@ -124,6 +136,10 @@ impl StateHub {
             logs: VecDeque::with_capacity(max_logs.min(256)),
             channels: BTreeMap::new(),
             layouts,
+            modules,
+            lock_modules: default_lock_modules(),
+            hud_modules: default_hud_modules(),
+            desktop_modules: default_desktop_modules(),
             active_layouts: ActiveLayoutsDto {
                 lock_primary: BUILTIN_LOCK_DEFAULT.into(),
                 lock_secondary: BUILTIN_LOCK_CLOCK.into(),
@@ -481,22 +497,141 @@ impl StateHub {
         Ok(())
     }
 
-    /// Resolve the active `LayoutDocument` for a surface, falling back safely to built-in default
-    /// if a third-party layout plugin crashed or was unloaded.
+    /// Resolve the active `LayoutDocument` for a surface, dynamically composing built-in
+    /// surfaces from the user's module order/visibility list, and falling back safely to
+    /// built-in defaults if a third-party layout plugin crashed or was unloaded.
     pub fn resolve_layout(&self, surface: SurfaceKind, is_primary: bool) -> LayoutDocument {
         let g = self.inner.read().expect("hub lock");
         let (preferred_id, fallback_id) = match (surface, is_primary) {
-            (SurfaceKind::Lock, true) => (&g.active_layouts.lock_primary, BUILTIN_LOCK_DEFAULT),
-            (SurfaceKind::Lock, false) => (&g.active_layouts.lock_secondary, BUILTIN_LOCK_CLOCK),
-            (SurfaceKind::Hud, _) => (&g.active_layouts.hud, BUILTIN_HUD_DEFAULT),
-            (SurfaceKind::Desktop, _) => (&g.active_layouts.desktop, BUILTIN_DESKTOP_DEFAULT),
+            (SurfaceKind::Lock, true) => {
+                (g.active_layouts.lock_primary.as_str(), BUILTIN_LOCK_DEFAULT)
+            }
+            (SurfaceKind::Lock, false) => {
+                (g.active_layouts.lock_secondary.as_str(), BUILTIN_LOCK_CLOCK)
+            }
+            (SurfaceKind::Hud, _) => (g.active_layouts.hud.as_str(), BUILTIN_HUD_DEFAULT),
+            (SurfaceKind::Desktop, _) => {
+                (g.active_layouts.desktop.as_str(), BUILTIN_DESKTOP_DEFAULT)
+            }
         };
 
-        g.layouts
-            .get(preferred_id)
-            .or_else(|| g.layouts.get(fallback_id))
-            .map(|r| r.document.clone())
-            .unwrap_or_else(|| builtin_layouts()[0].document.clone())
+        let effective_id = if g.layouts.contains_key(preferred_id) {
+            preferred_id
+        } else {
+            fallback_id
+        };
+
+        match effective_id {
+            BUILTIN_LOCK_DEFAULT => compose_lock_document(&g.lock_modules, &g.modules),
+            BUILTIN_HUD_DEFAULT => compose_hud_document(&g.hud_modules, &g.modules),
+            BUILTIN_DESKTOP_DEFAULT => compose_desktop_document(&g.desktop_modules, &g.modules),
+            other => g
+                .layouts
+                .get(other)
+                .map(|r| r.document.clone())
+                .unwrap_or_else(|| compose_lock_document(&g.lock_modules, &g.modules)),
+        }
+    }
+
+    // ---- Composable Surface Modules Registry & User Ordering ----
+
+    /// Register a composable surface module from Veil built-ins or a `layout.provide` plugin.
+    pub fn register_module(&self, module: ModuleRegistration) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.modules.insert(module.id.clone(), module);
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn unregister_modules_by_provider(&self, provider: &str) {
+        let (removed, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let before = g.modules.len();
+            g.modules
+                .retain(|id, reg| id.starts_with("builtin:") || reg.provider != provider);
+            let removed = before.saturating_sub(g.modules.len());
+            if removed > 0 {
+                g.revision += 1;
+            }
+            (removed, g.revision)
+        };
+        if removed > 0 {
+            self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+    }
+
+    /// Return all registered composable modules (built-ins first, then plugin modules alphabetically).
+    pub fn list_modules(&self) -> Vec<ModuleSummaryDto> {
+        let g = self.inner.read().expect("hub lock");
+        let mut list: Vec<ModuleSummaryDto> = g
+            .modules
+            .values()
+            .map(|m| ModuleSummaryDto {
+                id: m.id.clone(),
+                name: m.name.clone(),
+                description: m.description.clone(),
+                provider: m.provider.clone(),
+            })
+            .collect();
+        list.sort_by(|a, b| {
+            let a_bi = a.provider == "builtin";
+            let b_bi = b.provider == "builtin";
+            b_bi.cmp(&a_bi).then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    /// Update the ordered module list for a surface and trigger instant live layout re-composition.
+    pub fn set_surface_modules(&self, surface: SurfaceKind, modules: Vec<SurfaceModuleConfig>) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            match surface {
+                SurfaceKind::Lock => g.lock_modules = modules,
+                SurfaceKind::Hud => g.hud_modules = modules,
+                SurfaceKind::Desktop => g.desktop_modules = modules,
+            }
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    /// Return the normalized ordered module list for a surface: preserves user order for all
+    /// currently registered modules and appends any newly discovered plugin modules as disabled.
+    pub fn surface_modules(&self, surface: SurfaceKind) -> Vec<SurfaceModuleConfig> {
+        let g = self.inner.read().expect("hub lock");
+        let saved = match surface {
+            SurfaceKind::Lock => &g.lock_modules,
+            SurfaceKind::Hud => &g.hud_modules,
+            SurfaceKind::Desktop => &g.desktop_modules,
+        };
+        let mut out: Vec<SurfaceModuleConfig> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for entry in saved {
+            if g.modules.contains_key(&entry.id) && seen.insert(entry.id.clone()) {
+                out.push(entry.clone());
+            }
+        }
+        let mut extras: Vec<&ModuleRegistration> = g
+            .modules
+            .values()
+            .filter(|m| !seen.contains(&m.id))
+            .collect();
+        extras.sort_by(|a, b| {
+            let a_bi = a.provider == "builtin";
+            let b_bi = b.provider == "builtin";
+            b_bi.cmp(&a_bi).then_with(|| a.id.cmp(&b.id))
+        });
+        for m in extras {
+            out.push(SurfaceModuleConfig {
+                id: m.id.clone(),
+                enabled: false,
+            });
+        }
+        out
     }
 
     pub fn list_layouts(&self) -> (Vec<LayoutSummaryDto>, ActiveLayoutsDto) {
@@ -813,5 +948,59 @@ mod tests {
         // Unregistering falls back safely to builtin default.
         hub.unregister_layouts_by_provider("plugin-a");
         assert_ne!(hub.resolve_layout(SurfaceKind::Lock, true), custom_doc);
+    }
+
+    #[test]
+    fn composable_surface_modules_reorder_and_inject_plugin_fragments() {
+        let hub = StateHub::new(
+            "0.2.0",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+
+        hub.register_module(ModuleRegistration {
+            id: "pet:stage".into(),
+            name: "Pet Stage".into(),
+            description: "Pixel pet".into(),
+            provider: "pet".into(),
+            node: LayoutNode::Text {
+                content: "PET_FRAGMENT".into(),
+                size: 14.0,
+                color: None,
+                monospace: true,
+            },
+        });
+
+        // Newly registered plugin module appears as disabled at the end of surface_modules.
+        let hud_mods = hub.surface_modules(SurfaceKind::Hud);
+        assert!(hud_mods.iter().any(|m| m.id == "pet:stage" && !m.enabled));
+
+        // User enables and promotes `pet:stage` to #1, above `builtin:widgets` and hiding `builtin:agents`.
+        hub.set_surface_modules(
+            SurfaceKind::Hud,
+            vec![
+                SurfaceModuleConfig {
+                    id: "pet:stage".into(),
+                    enabled: true,
+                },
+                SurfaceModuleConfig {
+                    id: "builtin:widgets".into(),
+                    enabled: true,
+                },
+                SurfaceModuleConfig {
+                    id: "builtin:agents".into(),
+                    enabled: false,
+                },
+            ],
+        );
+
+        let doc = hub.resolve_layout(SurfaceKind::Hud, true);
+        let serialized = serde_json::to_string(&doc).expect("serialize");
+        assert!(serialized.contains("PET_FRAGMENT"));
+        assert!(serialized.contains("slot_widget_grid"));
+        assert!(!serialized.contains("slot_agent_list"));
     }
 }

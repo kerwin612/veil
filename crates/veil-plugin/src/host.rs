@@ -190,6 +190,27 @@ impl PluginHost {
             }
         }
 
+        // 1b. Register any composable surface modules declared in `plugin.toml`.
+        if !discovered.manifest.modules.is_empty() {
+            if discovered.has_permission(PluginPermission::LayoutProvide) {
+                match discovered.load_static_modules() {
+                    Ok(mods) => {
+                        for m in mods {
+                            self.hub.register_module(m);
+                        }
+                    }
+                    Err(err) => {
+                        warn!(plugin = id, %err, "failed to load static modules");
+                    }
+                }
+            } else {
+                warn!(
+                    plugin = id,
+                    "plugin declared static modules without `layout.provide` permission"
+                );
+            }
+        }
+
         {
             let mut guard = self.plugins.lock().await;
             if let Some(entry) = guard.get_mut(id) {
@@ -220,6 +241,7 @@ impl PluginHost {
 
     pub async fn stop_plugin(&self, id: &str, mark_disabled: bool) {
         self.hub.unregister_layouts_by_provider(id);
+        self.hub.unregister_modules_by_provider(id);
         {
             let mut guard = self.plugins.lock().await;
             if let Some(entry) = guard.get_mut(id) {

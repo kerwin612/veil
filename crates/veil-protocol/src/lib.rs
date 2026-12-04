@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 pub use layout::{
     ColorSpec, LayoutAlign, LayoutDocument, LayoutLength, LayoutNode, LayoutRegistration,
-    MonitorRole, PixelFrame, SurfaceKind,
+    ModuleRegistration, ModuleSummaryDto, MonitorRole, PixelFrame, SurfaceKind,
 };
 pub use plugin::{
     HostToPluginMessage, PluginActionKind, PluginPermission, PluginState, PluginStatusDto,

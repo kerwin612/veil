@@ -9,11 +9,14 @@ pub mod theme;
 pub use auth::{AuthError, AuthGate, UnlockVerdict, hash_password, verify_password};
 pub use builtin_layouts::{
     BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_BLACKOUT, BUILTIN_LOCK_CLOCK,
-    BUILTIN_LOCK_DEFAULT, BUILTIN_LOCK_LOGS, builtin_layouts,
+    BUILTIN_LOCK_DEFAULT, BUILTIN_LOCK_LOGS, BUILTIN_MOD_AGENTS, BUILTIN_MOD_LOGS,
+    BUILTIN_MOD_WIDGETS, builtin_layouts, builtin_modules, compose_desktop_document,
+    compose_hud_document, compose_lock_document,
 };
 pub use config::{
     ConfigError, DisplayConfig, GeneralConfig, HudAnchor, IpcConfig, PluginsConfig,
-    SecondaryMonitorMode, SecurityConfig, SurfacesConfig, VeilConfig,
+    SecondaryMonitorMode, SecurityConfig, SurfaceModuleConfig, SurfacesConfig, VeilConfig,
+    default_desktop_modules, default_hud_modules, default_lock_modules,
 };
 pub use hub::{HubEvent, StateHub};
 pub use theme::{Rgba, VeilTheme};

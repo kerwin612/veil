@@ -2,13 +2,14 @@
 
 use crate::builtin_layouts::{
     BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_CLOCK, BUILTIN_LOCK_DEFAULT,
+    BUILTIN_MOD_AGENTS, BUILTIN_MOD_LOGS, BUILTIN_MOD_WIDGETS,
 };
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use veil_protocol::{DEFAULT_HTTP_ADDR, DEFAULT_IPC_NAME, LockMode};
+use veil_protocol::{DEFAULT_HTTP_ADDR, DEFAULT_IPC_NAME, LockMode, SurfaceKind};
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -168,6 +169,69 @@ impl Default for DisplayConfig {
     }
 }
 
+/// Ordered visibility entry for a composable surface module (`builtin:*` or `<plugin>:<id>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SurfaceModuleConfig {
+    pub id: String,
+    #[serde(default = "default_true_mod")]
+    pub enabled: bool,
+}
+
+fn default_true_mod() -> bool {
+    true
+}
+
+pub fn default_lock_modules() -> Vec<SurfaceModuleConfig> {
+    vec![
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_AGENTS.into(),
+            enabled: true,
+        },
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_WIDGETS.into(),
+            enabled: true,
+        },
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_LOGS.into(),
+            enabled: true,
+        },
+    ]
+}
+
+pub fn default_hud_modules() -> Vec<SurfaceModuleConfig> {
+    vec![
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_AGENTS.into(),
+            enabled: true,
+        },
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_WIDGETS.into(),
+            enabled: true,
+        },
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_LOGS.into(),
+            enabled: false,
+        },
+    ]
+}
+
+pub fn default_desktop_modules() -> Vec<SurfaceModuleConfig> {
+    vec![
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_AGENTS.into(),
+            enabled: true,
+        },
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_WIDGETS.into(),
+            enabled: true,
+        },
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_LOGS.into(),
+            enabled: true,
+        },
+    ]
+}
+
 /// Multi-surface display policies and explicit user-arbitrated layout bindings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -203,6 +267,32 @@ pub struct SurfacesConfig {
     pub lock_secondary_layout: String,
     pub hud_layout: String,
     pub desktop_layout: String,
+
+    /// User-customizable ordered module lists for composable built-in surfaces.
+    #[serde(default = "default_lock_modules")]
+    pub lock_modules: Vec<SurfaceModuleConfig>,
+    #[serde(default = "default_hud_modules")]
+    pub hud_modules: Vec<SurfaceModuleConfig>,
+    #[serde(default = "default_desktop_modules")]
+    pub desktop_modules: Vec<SurfaceModuleConfig>,
+}
+
+impl SurfacesConfig {
+    pub fn modules_for(&self, surface: SurfaceKind) -> &[SurfaceModuleConfig] {
+        match surface {
+            SurfaceKind::Lock => &self.lock_modules,
+            SurfaceKind::Hud => &self.hud_modules,
+            SurfaceKind::Desktop => &self.desktop_modules,
+        }
+    }
+
+    pub fn set_modules_for(&mut self, surface: SurfaceKind, modules: Vec<SurfaceModuleConfig>) {
+        match surface {
+            SurfaceKind::Lock => self.lock_modules = modules,
+            SurfaceKind::Hud => self.hud_modules = modules,
+            SurfaceKind::Desktop => self.desktop_modules = modules,
+        }
+    }
 }
 
 impl Default for SurfacesConfig {
@@ -230,6 +320,9 @@ impl Default for SurfacesConfig {
             lock_secondary_layout: BUILTIN_LOCK_CLOCK.into(),
             hud_layout: BUILTIN_HUD_DEFAULT.into(),
             desktop_layout: BUILTIN_DESKTOP_DEFAULT.into(),
+            lock_modules: default_lock_modules(),
+            hud_modules: default_hud_modules(),
+            desktop_modules: default_desktop_modules(),
         }
     }
 }
