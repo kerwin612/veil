@@ -12,9 +12,9 @@ use crate::watcher::spawn_config_watcher;
 use chrono::{Local, Utc};
 use iced::futures::SinkExt;
 use iced::widget::{button, column, container, mouse_area, row, space, text};
-use iced::window;
 use iced::{
     Alignment, Border, Color, Element, Length, Padding, Point, Size, Subscription, Task, Theme,
+    mouse, window,
 };
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -68,6 +68,7 @@ enum Message {
     Manager(ManagerAction),
     SurfaceUi(SurfaceUiEvent),
     DragSurfaceWindow(window::Id),
+    DragResizeSurfaceWindow(window::Id, window::Direction),
     FinishSurfaceEdit(SurfaceKind),
     SurfaceBoundsCaptured(SurfaceKind, Option<(i32, i32, u32, u32)>),
     ClosePreview,
@@ -342,6 +343,7 @@ impl VeilDaemon {
                 Task::none()
             }
             Message::DragSurfaceWindow(id) => window::drag(id),
+            Message::DragResizeSurfaceWindow(id, dir) => window::drag_resize(id, dir),
             Message::FinishSurfaceEdit(surface) => self.set_surface_edit_mode(surface, false),
             Message::SurfaceBoundsCaptured(surface, bounds) => {
                 if let Some((x, y, w, h)) = bounds {
@@ -573,9 +575,110 @@ impl VeilDaemon {
                             ..Default::default()
                         }),
                     )
+                    .interaction(mouse::Interaction::Grab)
                     .on_press(Message::DragSurfaceWindow(window_id));
 
-                    column![drag_handle, body]
+                    let resize_zone = |w: Length,
+                                       h: Length,
+                                       dir: window::Direction,
+                                       cursor: mouse::Interaction,
+                                       accent_grip: bool|
+                     -> Element<'_, Message> {
+                        let inner: Element<'_, Message> = if accent_grip {
+                            container(space().width(Length::Fill).height(Length::Fill))
+                                .width(w)
+                                .height(h)
+                                .style(move |_| container::Style {
+                                    background: Some(with_alpha(pal.accent, 0.72).into()),
+                                    border: Border {
+                                        radius: 3.0.into(),
+                                        ..Default::default()
+                                    },
+                                    ..Default::default()
+                                })
+                                .into()
+                        } else {
+                            space().width(w).height(h).into()
+                        };
+                        mouse_area(inner)
+                            .interaction(cursor)
+                            .on_press(Message::DragResizeSurfaceWindow(window_id, dir))
+                            .into()
+                    };
+
+                    let top_edge = row![
+                        resize_zone(
+                            Length::Fixed(10.0),
+                            Length::Fixed(6.0),
+                            window::Direction::NorthWest,
+                            mouse::Interaction::ResizingDiagonallyDown,
+                            false,
+                        ),
+                        resize_zone(
+                            Length::Fill,
+                            Length::Fixed(6.0),
+                            window::Direction::North,
+                            mouse::Interaction::ResizingVertically,
+                            false,
+                        ),
+                        resize_zone(
+                            Length::Fixed(10.0),
+                            Length::Fixed(6.0),
+                            window::Direction::NorthEast,
+                            mouse::Interaction::ResizingDiagonallyUp,
+                            false,
+                        ),
+                    ]
+                    .width(Length::Fill);
+
+                    let mid_row = row![
+                        resize_zone(
+                            Length::Fixed(6.0),
+                            Length::Fill,
+                            window::Direction::West,
+                            mouse::Interaction::ResizingHorizontally,
+                            false,
+                        ),
+                        column![drag_handle, body]
+                            .width(Length::Fill)
+                            .height(Length::Fill),
+                        resize_zone(
+                            Length::Fixed(6.0),
+                            Length::Fill,
+                            window::Direction::East,
+                            mouse::Interaction::ResizingHorizontally,
+                            false,
+                        ),
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fill);
+
+                    let bottom_edge = row![
+                        resize_zone(
+                            Length::Fixed(10.0),
+                            Length::Fixed(8.0),
+                            window::Direction::SouthWest,
+                            mouse::Interaction::ResizingDiagonallyUp,
+                            false,
+                        ),
+                        resize_zone(
+                            Length::Fill,
+                            Length::Fixed(8.0),
+                            window::Direction::South,
+                            mouse::Interaction::ResizingVertically,
+                            false,
+                        ),
+                        resize_zone(
+                            Length::Fixed(14.0),
+                            Length::Fixed(8.0),
+                            window::Direction::SouthEast,
+                            mouse::Interaction::ResizingDiagonallyDown,
+                            true,
+                        ),
+                    ]
+                    .width(Length::Fill);
+
+                    column![top_edge, mid_row, bottom_edge]
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .into()
@@ -1377,6 +1480,7 @@ impl VeilDaemon {
             let (px, py, cw, ch) = clamp_bounds_to_monitors(raw_x, raw_y, w, h, &monitors);
             let settings = window::Settings {
                 size: Size::new(cw as f32, ch as f32),
+                min_size: Some(Size::new(240.0, 160.0)),
                 position: window::Position::Specific(Point::new(px as f32, py as f32)),
                 decorations: false,
                 transparent: false,
@@ -1425,6 +1529,7 @@ impl VeilDaemon {
             let (dx, dy, cw, ch) = clamp_bounds_to_monitors(raw_x, raw_y, w, h, &monitors);
             let settings = window::Settings {
                 size: Size::new(cw as f32, ch as f32),
+                min_size: Some(Size::new(240.0, 180.0)),
                 position: window::Position::Specific(Point::new(dx as f32, dy as f32)),
                 decorations: false,
                 transparent: false,
