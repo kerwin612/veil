@@ -35,14 +35,16 @@ jobs:
           Copy-Item "target/release/veil-plugin-agent-radar.exe" "$stage/"
           Copy-Item "target/release/veil-plugin-system-metrics.exe" "$stage/"
           Copy-Item "target/release/veil-plugin-busy-coder.exe" "$stage/"
+          Copy-Item "target/release/veil-plugin-http-gateway.exe" "$stage/"
 
           # Copy official plugin manifests & declarative layouts (zero-config portable discovery)
           $pluginsDst = Join-Path $stage "plugins"
-          New-Item -ItemType Directory -Force -Path "$pluginsDst/agent-radar", "$pluginsDst/system-metrics", "$pluginsDst/busy-coder/layouts", "$pluginsDst/minimal-hud" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$pluginsDst/agent-radar", "$pluginsDst/system-metrics", "$pluginsDst/busy-coder/layouts", "$pluginsDst/http-gateway", "$pluginsDst/minimal-hud" | Out-Null
           Copy-Item "plugins/agent-radar/plugin.toml" "$pluginsDst/agent-radar/"
           Copy-Item "plugins/system-metrics/plugin.toml" "$pluginsDst/system-metrics/"
           Copy-Item "plugins/busy-coder/plugin.toml" "$pluginsDst/busy-coder/"
           Copy-Item "plugins/busy-coder/layouts/*.toml" "$pluginsDst/busy-coder/layouts/"
+          Copy-Item "plugins/http-gateway/plugin.toml" "$pluginsDst/http-gateway/"
           Copy-Item "plugins/minimal-hud/plugin.toml", "plugins/minimal-hud/*.toml" "$pluginsDst/minimal-hud/"
 
           # Include official Agent-side integrations & docs

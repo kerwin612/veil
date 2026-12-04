@@ -40,8 +40,9 @@ All three surfaces share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`)
 | **Veil Plugins** | [`plugins/`](plugins/) + [`crates/veil-sdk/`](crates/veil-sdk/README.md) | Supervised by Veil's microkernel (`stdin/stdout` JSON-RPC) | Render GPU `PixelCanvas` animations, custom layouts (`[[layouts]]`), composable modules (`[[modules]]`), hardware telemetry, or passive process discovery. Any language works (see [`examples/python-plugin/`](examples/python-plugin/README.md)). |
 | **Agent Integrations** | [`integrations/`](integrations/README.md) | Inside **Claude Code, Gemini CLI, Cursor, OpenCode, Codex CLI** | Native agent hooks/plugins that **push** exact tool executions, approval prompts (`WaitingAttention`), and turn completions (`Done`) to Veil's loopback HTTP API. |
 
-### 3. Official Bundled Veil Plugins (100% Dogfooding)
-- **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — Passive AI coding agent & local Ollama process discovery (`std/agents`).
+### 3. Official Bundled Veil Plugins (100% Dogfooding, Zero Kernel Bloat)
+- **[`plugins/http-gateway/`](plugins/http-gateway/README.md)** — Least-privilege loopback HTTP/1.1 bridge (`127.0.0.1:17420`, `bus.publish` only) receiving external Agent hooks and `curl` calls so **Veil's security kernel binds zero TCP ports**. Disable in one click to close the port.
+- **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — Passive AI coding agent & local Ollama discovery (`veil-sdk`) that automatically yields to richer Agent-side push integrations to prevent duplicate cards.
 - **[`plugins/system-metrics/`](plugins/system-metrics/README.md)** — Host CPU, Memory, and per-volume Disk space monitoring (`std/widgets` & `custom/system-metrics`).
 - **[`plugins/busy-coder/`](plugins/busy-coder/README.md)** — 8 FPS GPU pixel-art programmer/hacker pet built on `veil-sdk` (`PixelCanvas` + `ActionButton` + `[[modules]]`), reacting live to real AI Agent states and user clicks.
 - **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — Zero-code declarative TOML layout plugin (`layout.provide`).
@@ -63,7 +64,8 @@ Start-Process .\target\release\veil.exe
 ```
 
 Produces:
-- `target/release/veil.exe` (unified tray daemon, Watchdog, Control Center, GPU renderer, and CLI)
+- `target/release/veil.exe` (zero-TCP-port microkernel daemon, Watchdog, Control Center, GPU renderer, and CLI)
+- `target/release/veil-plugin-http-gateway.exe` (least-privilege loopback HTTP telemetry bridge)
 - `target/release/veil-plugin-agent-radar.exe`
 - `target/release/veil-plugin-system-metrics.exe`
 - `target/release/veil-plugin-busy-coder.exe`
@@ -82,9 +84,9 @@ veil log --source "claude-1" --level success "All tests passed"
 veil channel publish trading pnl '"+$420.50"'
 ```
 
-Loopback HTTP API (`127.0.0.1:17420`):
+Loopback HTTP API (`127.0.0.1:17420`, served by the isolated `plugins/http-gateway/` plugin with `bus.publish` least-privilege):
 - `GET /api/v1/health` · `GET /api/v1/status` · `GET /api/v1/snapshot` · `GET /api/v1/layouts` · `GET /api/v1/plugins`
-- `POST /api/v1/agents` · `POST /api/v1/widgets` · `POST /api/v1/logs` · `POST /api/v1/channels` · `POST /api/v1/layouts` · `POST /api/v1/lock` · `POST /api/v1/rpc`
+- `POST /api/v1/agents` · `POST /api/v1/widgets` · `POST /api/v1/logs` · `POST /api/v1/channels` · `POST /api/v1/rpc` (privileged kernel RPCs like `unlock`/`shutdown`/`lock` are rejected with `403 Forbidden`)
 
 ---
 
