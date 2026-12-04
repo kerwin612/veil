@@ -11,7 +11,7 @@ mod unix_impl;
 use std::sync::Arc;
 pub use traits::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
-    SurfaceWindowPolicy,
+    SurfaceWindowPolicy, clamp_bounds_to_monitors,
 };
 
 /// Create the platform-native backend for the current OS.

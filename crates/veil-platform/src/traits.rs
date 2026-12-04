@@ -1,6 +1,7 @@
 //! Cross-platform traits and types for Veil OS integration.
 
 use raw_window_handle::RawWindowHandle;
+use std::path::Path;
 use thiserror::Error;
 use tokio::sync::mpsc;
 use veil_protocol::{LockMode, PlatformCapabilitiesDto, SurfaceKind};
@@ -47,12 +48,16 @@ pub trait InputGateGuard: Send + Sync {
 }
 
 /// Declarative window configuration policy for `Lock`, `Hud`, or `Desktop` surfaces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceWindowPolicy {
     pub surface: SurfaceKind,
     pub lock_mode: LockMode,
     pub capture_excluded: bool,
     pub click_through: bool,
+    /// Translucent window opacity in `[0.35, 1.0]` applied via OS layered alpha.
+    pub opacity: f32,
+    /// When true (Edit Mode), disables click-through and enables native edge/corner resizing.
+    pub editable: bool,
 }
 
 impl SurfaceWindowPolicy {
@@ -62,6 +67,8 @@ impl SurfaceWindowPolicy {
             lock_mode: mode,
             capture_excluded: mode == LockMode::Ghost,
             click_through: mode == LockMode::Ghost,
+            opacity: 1.0,
+            editable: false,
         }
     }
 
@@ -71,6 +78,8 @@ impl SurfaceWindowPolicy {
             lock_mode: LockMode::Ghost,
             capture_excluded,
             click_through,
+            opacity: 0.94,
+            editable: false,
         }
     }
 
@@ -80,8 +89,57 @@ impl SurfaceWindowPolicy {
             lock_mode: LockMode::Ghost,
             capture_excluded,
             click_through: true,
+            opacity: 0.88,
+            editable: false,
         }
     }
+
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.35, 1.0);
+        self
+    }
+
+    pub fn with_editable(mut self, editable: bool) -> Self {
+        self.editable = editable;
+        self
+    }
+}
+
+/// Clamp a saved `(x, y, width, height)` rectangle so it remains reachable on at least one
+/// currently connected monitor (prevents losing HUD/Desktop after unplugging a secondary display).
+pub fn clamp_bounds_to_monitors(
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+    monitors: &[MonitorRect],
+) -> (i32, i32, u32, u32) {
+    let w = w.clamp(220, 1400);
+    let h = h.clamp(140, 1200);
+    if monitors.is_empty() {
+        return (x.max(0), y.max(0), w, h);
+    }
+
+    // Check if the window center lies inside any connected monitor.
+    let cx = x + (w as i32) / 2;
+    let cy = y + (h as i32) / 2;
+    for m in monitors {
+        if cx >= m.x
+            && cx < m.x + m.width as i32
+            && cy >= m.y
+            && cy < m.y + m.height as i32
+        {
+            let clamped_x = x.clamp(m.x, m.x + (m.width as i32 - w as i32).max(0));
+            let clamped_y = y.clamp(m.y, m.y + (m.height as i32 - h as i32).max(0));
+            return (clamped_x, clamped_y, w, h);
+        }
+    }
+
+    // Otherwise snap safely onto the primary monitor.
+    let primary = monitors.iter().find(|m| m.is_primary).unwrap_or(&monitors[0]);
+    let px = primary.x + (primary.width as i32 - w as i32 - 24).max(0);
+    let py = primary.y + 24;
+    (px, py, w, h)
 }
 
 /// Unified OS abstraction implemented per platform (Windows first, macOS & Linux extensible).
@@ -105,6 +163,21 @@ pub trait PlatformBackend: Send + Sync {
     /// Apply native dark titlebar & rounded window chrome to standard decorated app windows.
     fn style_app_window(&self, _handle: RawWindowHandle) -> Result<(), PlatformError> {
         Ok(())
+    }
+
+    /// Read current OS window rectangle `(x, y, width, height)` for persisting dragged/resized bounds.
+    fn get_window_bounds(&self, _handle: RawWindowHandle) -> Option<(i32, i32, u32, u32)> {
+        None
+    }
+
+    /// Enable or disable OS auto-start on user login (e.g., HKCU Run registry key on Windows).
+    fn set_launch_at_startup(&self, _enabled: bool, _exe_path: &Path) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("set_launch_at_startup"))
+    }
+
+    /// Open a local folder in the OS file explorer.
+    fn open_directory(&self, _path: &Path) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("open_directory"))
     }
 
     /// Convenience wrapper configuring a `Lock` overlay window.

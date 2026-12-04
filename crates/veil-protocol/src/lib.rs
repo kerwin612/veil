@@ -267,11 +267,26 @@ impl RequestEnvelope {
     }
 }
 
+/// Live OS registration status for each global hotkey.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotkeyStatusDto {
+    pub lock_registered: bool,
+    #[serde(default)]
+    pub lock_error: Option<String>,
+    pub hud_registered: bool,
+    #[serde(default)]
+    pub hud_error: Option<String>,
+    pub desktop_registered: bool,
+    #[serde(default)]
+    pub desktop_error: Option<String>,
+}
+
 /// Requests accepted by the Veil daemon.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IpcRequest {
     Ping,
+    OpenManager,
     GetStatus,
     GetSnapshot,
     Lock {

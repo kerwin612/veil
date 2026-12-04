@@ -341,7 +341,7 @@ fn hud_default_document() -> LayoutDocument {
                         show_empty_hint: false,
                     },
                     LayoutNode::SlotWidgetGrid {
-                        max_items: Some(2),
+                        max_items: Some(4),
                         compact: true,
                     },
                 ],
@@ -404,7 +404,7 @@ fn desktop_default_document() -> LayoutDocument {
                         show_empty_hint: false,
                     },
                     LayoutNode::SlotWidgetGrid {
-                        max_items: Some(3),
+                        max_items: Some(5),
                         compact: true,
                     },
                 ],

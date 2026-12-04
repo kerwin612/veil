@@ -14,9 +14,9 @@ use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DaemonStatus, DashboardSnapshot,
-    LayoutDocument, LayoutRegistration, LayoutSummaryDto, LockMode, LogEntry, MonitorRole,
-    PROTOCOL_VERSION, PlatformCapabilitiesDto, PluginActionKind, PluginState, PluginStatusDto,
-    SurfaceKind, WidgetItem,
+    HotkeyStatusDto, LayoutDocument, LayoutRegistration, LayoutSummaryDto, LockMode, LogEntry,
+    MonitorRole, PROTOCOL_VERSION, PlatformCapabilitiesDto, PluginActionKind, PluginState,
+    PluginStatusDto, SurfaceKind, WidgetItem,
 };
 
 /// Real-time events broadcast from `StateHub` to Surface Engine, IPC, and subscribed plugins.
@@ -44,6 +44,14 @@ pub enum HubEvent {
     },
     OpenManagerRequested,
     PreviewLockRequested,
+    SurfaceEditToggled {
+        surface: SurfaceKind,
+    },
+    HotkeysUpdated {
+        lock_hotkey: String,
+        hud_hotkey: String,
+        desktop_hotkey: String,
+    },
     ConfigReloadRequested,
     ShutdownRequested,
 }
@@ -66,6 +74,7 @@ struct HubInner {
     channels: BTreeMap<String, BTreeMap<String, ChannelEntry>>,
     layouts: HashMap<String, LayoutRegistration>,
     active_layouts: ActiveLayoutsDto,
+    hotkey_status: HotkeyStatusDto,
     plugins: BTreeMap<String, PluginStatusDto>,
     max_logs: usize,
     default_agent_ttl_secs: u64,
@@ -116,6 +125,7 @@ impl StateHub {
                 hud: BUILTIN_HUD_DEFAULT.into(),
                 desktop: BUILTIN_DESKTOP_DEFAULT.into(),
             },
+            hotkey_status: HotkeyStatusDto::default(),
             plugins: BTreeMap::new(),
             max_logs: max_logs.max(10),
             default_agent_ttl_secs,
@@ -501,6 +511,20 @@ impl StateHub {
     pub fn list_plugins(&self) -> Vec<PluginStatusDto> {
         let g = self.inner.read().expect("hub lock");
         g.plugins.values().cloned().collect()
+    }
+
+    pub fn set_hotkey_status(&self, status: HotkeyStatusDto) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.hotkey_status = status;
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn hotkey_status(&self) -> HotkeyStatusDto {
+        self.inner.read().expect("hub lock").hotkey_status.clone()
     }
 
     // ---- TTL Sweep & Snapshots ----

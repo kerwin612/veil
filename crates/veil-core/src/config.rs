@@ -59,6 +59,8 @@ pub struct GeneralConfig {
     pub desktop_hotkey: String,
     /// Open the Veil Control Center window automatically when starting the app.
     pub open_manager_on_start: bool,
+    /// Launch Veil automatically when signing into Windows (HKCU Run, no admin required).
+    pub launch_at_startup: bool,
     /// Optional idle seconds before automatically activating soft lock (`0` disables auto-lock).
     pub idle_auto_lock_secs: u64,
     /// Default TTL in seconds for running agent reports before marking them `stale`.
@@ -79,6 +81,7 @@ impl Default for GeneralConfig {
             hud_hotkey: "Ctrl+Alt+H".into(),
             desktop_hotkey: "Ctrl+Alt+D".into(),
             open_manager_on_start: true,
+            launch_at_startup: false,
             idle_auto_lock_secs: 0,
             default_agent_ttl_secs: 300,
             max_logs: 120,
@@ -171,10 +174,16 @@ impl Default for DisplayConfig {
 pub struct SurfacesConfig {
     /// Show the compact always-on-top Ghost HUD while unlocked.
     pub hud_enabled: bool,
+    /// Optional persisted free-drag X coordinate (clamped into active monitors on load).
+    pub hud_x: Option<i32>,
+    /// Optional persisted free-drag Y coordinate.
+    pub hud_y: Option<i32>,
     pub hud_width: u32,
     pub hud_height: u32,
     pub hud_margin: i32,
     pub hud_anchor: HudAnchor,
+    /// Translucent window opacity in `[0.4, 1.0]` applied via OS layered alpha.
+    pub hud_opacity: f32,
     /// Exclude the floating HUD from screen capture (OBS/Zoom/Teams/Computer-Use).
     pub hud_capture_excluded: bool,
     /// Make the floating HUD click-through so it never blocks mouse clicks underneath.
@@ -182,6 +191,11 @@ pub struct SurfacesConfig {
 
     /// Show the bottom-most desktop ambient board (`HWND_BOTTOM`) while unlocked.
     pub desktop_enabled: bool,
+    pub desktop_x: Option<i32>,
+    pub desktop_y: Option<i32>,
+    pub desktop_width: u32,
+    pub desktop_height: u32,
+    pub desktop_opacity: f32,
     pub desktop_capture_excluded: bool,
 
     /// Explicit user layout arbitration per surface (can point to `builtin:*` or `<plugin>:<id>`).
@@ -195,14 +209,22 @@ impl Default for SurfacesConfig {
     fn default() -> Self {
         Self {
             hud_enabled: false,
+            hud_x: None,
+            hud_y: None,
             hud_width: 380,
-            hud_height: 360,
+            hud_height: 390,
             hud_margin: 24,
             hud_anchor: HudAnchor::TopRight,
+            hud_opacity: 0.94,
             // Visible over Remote Desktop by default; users can opt in to hide HUD from capture/sharing.
             hud_capture_excluded: false,
             hud_click_through: true,
             desktop_enabled: false,
+            desktop_x: None,
+            desktop_y: None,
+            desktop_width: 420,
+            desktop_height: 520,
+            desktop_opacity: 0.88,
             desktop_capture_excluded: false,
             lock_primary_layout: BUILTIN_LOCK_DEFAULT.into(),
             lock_secondary_layout: BUILTIN_LOCK_CLOCK.into(),

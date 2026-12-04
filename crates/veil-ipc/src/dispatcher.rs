@@ -41,6 +41,10 @@ pub fn dispatch_request(
             version: hub.status().version,
             protocol_version: PROTOCOL_VERSION,
         },
+        IpcRequest::OpenManager => {
+            hub.emit(HubEvent::OpenManagerRequested);
+            IpcResponse::ok("manager window focused")
+        }
         IpcRequest::GetStatus => IpcResponse::Status {
             status: hub.status(),
         },

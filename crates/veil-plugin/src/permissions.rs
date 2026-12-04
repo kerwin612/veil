@@ -32,7 +32,9 @@ pub fn authorize_plugin_request(
                 "arbitration policy: plugins register candidate layouts; only the user selects active layouts".into(),
             );
         }
-        IpcRequest::SetSurfaceEnabled { .. } | IpcRequest::PluginAction { .. } => {
+        IpcRequest::SetSurfaceEnabled { .. }
+        | IpcRequest::PluginAction { .. }
+        | IpcRequest::OpenManager => {
             return deny(
                 "forbidden",
                 "security policy: plugins cannot toggle surfaces or control other plugins".into(),

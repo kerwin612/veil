@@ -9,6 +9,8 @@ use crate::traits::{
 use raw_window_handle::RawWindowHandle;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
+use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -41,14 +43,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetMessageW, GetWindowLongPtrW, HHOOK,
-    HWND_BOTTOM, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA,
-    MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GetMessageW, GetWindowLongPtrW,
+    GetWindowRect, HHOOK, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_THICKFRAME,
 };
 
 const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
@@ -220,6 +223,7 @@ impl PlatformBackend for WindowsBackend {
                 warn!(code, ?policy, "SetWindowDisplayAffinity returned error");
             }
 
+            let mut style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
             let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
             ex_style |= WS_EX_TOOLWINDOW;
 
@@ -227,6 +231,7 @@ impl PlatformBackend for WindowsBackend {
 
             match policy.surface {
                 SurfaceKind::Lock => {
+                    style &= !WS_THICKFRAME;
                     ex_style |= WS_EX_TOPMOST;
                     if policy.click_through {
                         ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
@@ -238,44 +243,56 @@ impl PlatformBackend for WindowsBackend {
                     }
                 }
                 SurfaceKind::Hud => {
-                    ex_style |= WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+                    ex_style |= WS_EX_TOPMOST;
                     if !uses_direct_comp {
                         ex_style |= WS_EX_LAYERED;
                     }
-                    if policy.click_through {
-                        ex_style |= WS_EX_TRANSPARENT;
+                    if policy.editable {
+                        style |= WS_THICKFRAME;
+                        ex_style &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
                     } else {
-                        ex_style &= !WS_EX_TRANSPARENT;
+                        style &= !WS_THICKFRAME;
+                        ex_style |= WS_EX_NOACTIVATE;
+                        if policy.click_through {
+                            ex_style |= WS_EX_TRANSPARENT;
+                        } else {
+                            ex_style &= !WS_EX_TRANSPARENT;
+                        }
                     }
                 }
                 SurfaceKind::Desktop => {
                     ex_style &= !WS_EX_TOPMOST;
-                    ex_style |= WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
                     if !uses_direct_comp {
                         ex_style |= WS_EX_LAYERED;
+                    }
+                    if policy.editable {
+                        style |= WS_THICKFRAME;
+                        ex_style &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+                    } else {
+                        style &= !WS_THICKFRAME;
+                        ex_style |= WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
                     }
                 }
             }
 
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
 
             if (ex_style & WS_EX_LAYERED) != 0 && !uses_direct_comp {
-                let alpha: u8 = match policy.surface {
-                    SurfaceKind::Lock => 255,
-                    SurfaceKind::Hud => 242,
-                    SurfaceKind::Desktop => 228,
+                let alpha: u8 = if policy.surface == SurfaceKind::Lock {
+                    255
+                } else {
+                    (policy.opacity.clamp(0.35, 1.0) * 255.0).round() as u8
                 };
                 SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
             }
 
-            let z_after = match policy.surface {
-                SurfaceKind::Lock | SurfaceKind::Hud => HWND_TOPMOST,
-                SurfaceKind::Desktop => HWND_BOTTOM,
+            let z_after = match (policy.surface, policy.editable) {
+                (SurfaceKind::Lock | SurfaceKind::Hud, _) => HWND_TOPMOST,
+                (SurfaceKind::Desktop, true) => HWND_TOP,
+                (SurfaceKind::Desktop, false) => HWND_BOTTOM,
             };
 
-            // Enable Win11 dark DWM mode on HUD/Desktop so DWM never paints light-theme white
-            // corner arcs, and let DWM natively handle smooth anti-aliased 8px rounded corners
-            // + matching continuous 1px perimeter border across all DPI scales.
             let dark: i32 = 1;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -294,8 +311,12 @@ impl PlatformBackend for WindowsBackend {
                 size_of::<u32>() as u32,
             );
             if matches!(policy.surface, SurfaceKind::Hud | SurfaceKind::Desktop) {
-                // Matching obsidian-blue hairline border (#3B5278 -> COLORREF 0x0078523B).
-                let border_rgb: u32 = 0x0078_523B;
+                // Bright accent border (#60A5FA) while unlocked for drag/resize; subtle slate (#3B5278) when pinned.
+                let border_rgb: u32 = if policy.editable {
+                    0x00FA_A560
+                } else {
+                    0x0078_523B
+                };
                 let _ = DwmSetWindowAttribute(
                     hwnd,
                     DWMWA_BORDER_COLOR as u32,
@@ -304,18 +325,61 @@ impl PlatformBackend for WindowsBackend {
                 );
             }
 
-            SetWindowPos(
-                hwnd,
-                z_after,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+            let swp_flags = if policy.editable {
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW
+            } else {
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW
+            };
+            SetWindowPos(hwnd, z_after, 0, 0, 0, 0, swp_flags);
         }
 
         info!(?policy, "configured Windows surface HWND");
+        Ok(())
+    }
+
+    fn get_window_bounds(&self, handle: RawWindowHandle) -> Option<(i32, i32, u32, u32)> {
+        let hwnd = extract_hwnd(handle).ok()?;
+        unsafe {
+            let mut rc: RECT = zeroed();
+            if GetWindowRect(hwnd, &mut rc) != 0 {
+                let w = (rc.right - rc.left).max(1) as u32;
+                let h = (rc.bottom - rc.top).max(1) as u32;
+                return Some((rc.left, rc.top, w, h));
+            }
+        }
+        None
+    }
+
+    fn set_launch_at_startup(&self, enabled: bool, exe_path: &Path) -> Result<(), PlatformError> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+        let status = if enabled {
+            let val = format!("\"{}\" daemon --minimized", exe_path.display());
+            Command::new("reg.exe")
+                .args(["add", RUN_KEY, "/v", "Veil", "/t", "REG_SZ", "/d", &val, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+        } else {
+            Command::new("reg.exe")
+                .args(["delete", RUN_KEY, "/v", "Veil", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+        };
+
+        match status {
+            Ok(s) if s.success() || !enabled => Ok(()),
+            Ok(s) => Err(PlatformError::OsError {
+                api: "reg.exe",
+                code: s.code().unwrap_or(1) as u32,
+            }),
+            Err(_) => Err(PlatformError::Unsupported("reg.exe unavailable")),
+        }
+    }
+
+    fn open_directory(&self, path: &Path) -> Result<(), PlatformError> {
+        let _ = Command::new("explorer.exe").arg(path).spawn();
         Ok(())
     }
 
