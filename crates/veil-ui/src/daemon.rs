@@ -1487,6 +1487,7 @@ impl VeilDaemon {
                 resizable: true,
                 level: window::Level::AlwaysOnTop,
                 exit_on_close_request: false,
+                platform_specific: overlay_platform_specific(),
                 ..Default::default()
             };
             let (id, task) = window::open(settings);
@@ -1536,6 +1537,7 @@ impl VeilDaemon {
                 resizable: true,
                 level: window::Level::AlwaysOnBottom,
                 exit_on_close_request: false,
+                platform_specific: overlay_platform_specific(),
                 ..Default::default()
             };
             let (id, task) = window::open(settings);
@@ -1655,6 +1657,7 @@ impl VeilDaemon {
                 resizable: false,
                 level: window::Level::AlwaysOnTop,
                 exit_on_close_request: false,
+                platform_specific: overlay_platform_specific(),
                 ..Default::default()
             };
 
@@ -1807,6 +1810,20 @@ const DEMO_AGENT_IDS: &[&str] = &["claude-code-1", "cua-browser-1", "index-sync"
 const DEMO_WIDGET_IDS: &[&str] = &["gpu-vram", "tokens"];
 const DEMO_CHANNEL_NS: &str = "agent-radar";
 const DEMO_CHANNEL_KEY: &str = "demo_status";
+
+fn overlay_platform_specific() -> window::settings::PlatformSpecific {
+    #[cfg(target_os = "windows")]
+    {
+        window::settings::PlatformSpecific {
+            skip_taskbar: true,
+            ..Default::default()
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window::settings::PlatformSpecific::default()
+    }
+}
 
 fn surface_display_name(surface: SurfaceKind) -> &'static str {
     match surface {

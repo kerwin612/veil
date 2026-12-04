@@ -70,7 +70,8 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
     let icon = build_shield_icon();
     let _tray = match TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("Veil · Control Center & Ghost Surfaces")
+        .with_menu_on_left_click(false)
+        .with_tooltip("Veil · Left-click for Control Center · Right-click for Menu")
         .with_icon(icon)
         .build()
     {
@@ -185,7 +186,7 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
             }
         }
 
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(10));
     }
 }
 

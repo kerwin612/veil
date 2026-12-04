@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 //! Unified single-binary entry point for Veil:
 //! - Default / `veil daemon`: Tray daemon + Microkernel PluginHost + IPC/HTTP Bus + 3-Surface Iced GPU engine
 //! - `veil --watchdog ...`: Internal dual-process watchdog child
@@ -391,6 +393,9 @@ impl From<CliLogLevel> for LogLevel {
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "windows")]
+    attach_parent_console_if_cli();
+
     let cli = Cli::parse();
 
     if cli.watchdog {
@@ -519,7 +524,6 @@ fn start_daemon(
                 std::env::set_var("WGPU_BACKEND", "dx12");
             }
         }
-        detach_stray_explorer_console();
     }
 
     let backend = default_backend();
@@ -1249,18 +1253,19 @@ fn prompt_line(prompt: &str) -> Result<String> {
     Ok(buf.trim_end_matches(&['\r', '\n'][..]).to_string())
 }
 
-/// If the user double-clicked `veil.exe` from Windows Explorer (so Windows spawned a dedicated
-/// console window with only our process attached), detach it so no ugly black CMD window lingers.
-/// When run from an existing PowerShell/Terminal, `count > 1`, so console output stays attached.
+/// Because `veil.exe` uses `#![windows_subsystem = "windows"]` so double-clicking it from
+/// Windows Explorer never flashes a black console window, attach to the parent terminal's
+/// console when invoked with CLI subcommands/flags (e.g. `veil doctor`, `veil status`, `--help`).
 #[cfg(target_os = "windows")]
-fn detach_stray_explorer_console() {
-    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+fn attach_parent_console_if_cli() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 
-    unsafe {
-        let mut pids = [0u32; 4];
-        let count = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
-        if count == 1 {
-            FreeConsole();
+    let has_cli_args = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg != "daemon" && arg != "--watchdog");
+    if has_cli_args {
+        unsafe {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }
 }
