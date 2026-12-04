@@ -46,12 +46,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GetMessageW, GetWindowLongPtrW,
     GetWindowRect, HHOOK, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, KBDLLHOOKSTRUCT,
     LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SW_HIDE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_THICKFRAME,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_THICKFRAME,
 };
 
 const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
@@ -224,10 +224,8 @@ impl PlatformBackend for WindowsBackend {
             }
 
             let mut style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-            let orig_ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            let already_tool =
-                (orig_ex_style & WS_EX_TOOLWINDOW) != 0 && (orig_ex_style & WS_EX_APPWINDOW) == 0;
-            let mut ex_style = (orig_ex_style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+            let mut ex_style =
+                (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
 
             let uses_direct_comp = (ex_style & WS_EX_NOREDIRECTIONBITMAP) != 0;
 
@@ -277,11 +275,10 @@ impl PlatformBackend for WindowsBackend {
                 }
             }
 
-            // Windows Shell only drops an existing taskbar tab when WS_EX_TOOLWINDOW is applied
-            // while the window is hidden; SetWindowPos(SWP_SHOWWINDOW) below re-shows it immediately.
-            if !already_tool {
-                ShowWindow(hwnd, SW_HIDE);
-            }
+            // Do NOT call ShowWindow(SW_HIDE) here: hiding a live winit/wgpu DirectComposition
+            // window breaks Iced's surface presentation. Taskbar suppression is already handled
+            // natively at creation time via `winit`'s `skip_taskbar: true` (`ITaskbarList::DeleteTab`),
+            // while `WS_EX_TOOLWINDOW & !WS_EX_APPWINDOW` keeps overlays out of Alt-Tab.
             SetWindowLongPtrW(hwnd, GWL_STYLE, style as isize);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
 
