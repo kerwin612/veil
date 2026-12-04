@@ -313,14 +313,40 @@ impl PluginHost {
 
             let stdin = Arc::new(Mutex::new(stdin));
 
-            // Optional Bus event streaming for plugins with `bus.subscribe`.
-            let event_forwarder = if plugin.has_permission(PluginPermission::BusSubscribe) {
+            // Forward targeted `ui_action` events to the owning plugin, and Bus events
+            // (`snapshot_changed` debounced at 250ms, `lock_requested`) when `bus.subscribe` is granted.
+            let can_subscribe = plugin.has_permission(PluginPermission::BusSubscribe);
+            let target_plugin_id = id.clone();
+            let event_forwarder = {
                 let mut rx = self.hub.subscribe();
                 let stdin_ev = Arc::clone(&stdin);
                 Some(tokio::spawn(async move {
+                    let mut last_snapshot_sent =
+                        std::time::Instant::now() - Duration::from_secs(10);
                     loop {
                         match rx.recv().await {
-                            Ok(HubEvent::SnapshotChanged { revision }) => {
+                            Ok(HubEvent::PluginUiAction {
+                                plugin_id,
+                                action,
+                                payload,
+                            }) if plugin_id == target_plugin_id => {
+                                let msg = HostToPluginMessage::Event {
+                                    event: "ui_action".into(),
+                                    payload: serde_json::json!({
+                                        "action": action,
+                                        "payload": payload,
+                                    }),
+                                };
+                                let mut s = stdin_ev.lock().await;
+                                if write_json_line(&mut s, &msg).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(HubEvent::SnapshotChanged { revision }) if can_subscribe => {
+                                if last_snapshot_sent.elapsed() < Duration::from_millis(250) {
+                                    continue;
+                                }
+                                last_snapshot_sent = std::time::Instant::now();
                                 let msg = HostToPluginMessage::Event {
                                     event: "snapshot_changed".into(),
                                     payload: serde_json::json!({ "revision": revision }),
@@ -330,7 +356,7 @@ impl PluginHost {
                                     break;
                                 }
                             }
-                            Ok(HubEvent::LockRequested { mode }) => {
+                            Ok(HubEvent::LockRequested { mode }) if can_subscribe => {
                                 let msg = HostToPluginMessage::Event {
                                     event: "lock_requested".into(),
                                     payload: serde_json::json!({ "mode": mode }),
@@ -346,8 +372,6 @@ impl PluginHost {
                         }
                     }
                 }))
-            } else {
-                None
             };
 
             // Read JSON-RPC requests from plugin stdout.

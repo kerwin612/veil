@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 pub use layout::{
     ColorSpec, LayoutAlign, LayoutDocument, LayoutLength, LayoutNode, LayoutRegistration,
-    MonitorRole, SurfaceKind,
+    MonitorRole, PixelFrame, SurfaceKind,
 };
 pub use plugin::{
     HostToPluginMessage, PluginActionKind, PluginPermission, PluginState, PluginStatusDto,
@@ -471,8 +471,36 @@ mod tests {
                 content: "No HUD".into(),
                 size: 16.0,
                 color: None,
+                monospace: false,
             },
         };
         assert!(!doc_without_hud.contains_unlock_hud());
+    }
+
+    #[test]
+    fn pixel_canvas_and_action_button_round_trip() {
+        let mut palette = BTreeMap::new();
+        palette.insert("g".into(), "#34D399".into());
+        let frame = PixelFrame {
+            width: 4,
+            height: 2,
+            bg: Some("#0B101C".into()),
+            palette,
+            rows: vec!["..g.".into(), "gggg".into()],
+        };
+        let json = serde_json::to_string(&frame).expect("serialize frame");
+        let parsed: PixelFrame = serde_json::from_str(&json).expect("deserialize frame");
+        assert_eq!(parsed, frame);
+
+        let node = LayoutNode::PixelCanvas {
+            namespace: "busy-coder".into(),
+            key: "frame".into(),
+            width: LayoutLength::Fill,
+            height: LayoutLength::Fixed(120.0),
+            on_click_action: Some("pet".into()),
+        };
+        let node_json = serde_json::to_string(&node).expect("serialize node");
+        let node_parsed: LayoutNode = serde_json::from_str(&node_json).expect("deserialize node");
+        assert_eq!(node_parsed, node);
     }
 }

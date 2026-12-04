@@ -2,6 +2,7 @@
 //! surfaces and third-party Layout plugins for 100% native rendering parity.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Which OS surface layer a layout targets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -175,6 +176,8 @@ pub enum LayoutNode {
         size: f32,
         #[serde(default)]
         color: Option<ColorSpec>,
+        #[serde(default)]
+        monospace: bool,
     },
     Badge {
         label: String,
@@ -239,6 +242,50 @@ pub enum LayoutNode {
         #[serde(default = "default_channel_limit")]
         max_items: usize,
     },
+    /// Generic GPU-accelerated pixel-grid canvas bound to a `custom/<namespace>/<key>` channel
+    /// carrying a serialized [`PixelFrame`]. Any plugin can use this for pixel pets, waveforms,
+    /// mini-charts, or status animations.
+    PixelCanvas {
+        namespace: String,
+        key: String,
+        #[serde(default = "default_fill")]
+        width: LayoutLength,
+        #[serde(default = "default_pixel_height")]
+        height: LayoutLength,
+        /// Optional `ui_action` name dispatched to `namespace` plugin when clicked
+        /// (active when the surface is not click-through).
+        #[serde(default)]
+        on_click_action: Option<String>,
+    },
+    /// Interactive button that dispatches a `ui_action` event back to `target_plugin`
+    /// when clicked on a non-click-through surface.
+    ActionButton {
+        label: String,
+        target_plugin: String,
+        action: String,
+        #[serde(default)]
+        color: Option<ColorSpec>,
+    },
+}
+
+/// Typed pixel-grid frame published by plugins onto `custom/<namespace>/<key>`
+/// and rendered natively on GPU by [`LayoutNode::PixelCanvas`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PixelFrame {
+    pub width: u16,
+    pub height: u16,
+    /// Optional stage background color (`#RRGGBB` or `#RRGGBBAA`).
+    #[serde(default)]
+    pub bg: Option<String>,
+    /// Mapping from single-character pixel glyph (e.g. `"g"`, `"c"`, `"w"`) to `#RRGGBB`/`#RRGGBBAA`.
+    /// `.` and space are always treated as transparent.
+    pub palette: BTreeMap<String, String>,
+    /// Row-major pixel strings of length `width` (`height` rows).
+    pub rows: Vec<String>,
+}
+
+fn default_pixel_height() -> LayoutLength {
+    LayoutLength::Fixed(130.0)
 }
 
 fn default_card_padding() -> f32 {

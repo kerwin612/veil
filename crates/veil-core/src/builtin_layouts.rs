@@ -108,11 +108,13 @@ fn lock_default_document() -> LayoutDocument {
                                     content: "{{headline}}".into(),
                                     size: 15.0,
                                     color: Some(ColorSpec::TextSecondary),
+                                    monospace: false,
                                 },
                                 LayoutNode::Text {
                                     content: "{{status.active_agents}} running · {{status.total_agents}} task(s) · {{status.widget_count}} widget(s)".into(),
                                     size: 13.0,
                                     color: Some(ColorSpec::TextMuted),
+                                    monospace: false,
                                 },
                             ],
                         },
@@ -136,6 +138,7 @@ fn lock_default_document() -> LayoutDocument {
                                     content: "AGENT TELEMETRY".into(),
                                     size: 13.0,
                                     color: Some(ColorSpec::TextSecondary),
+                                    monospace: false,
                                 },
                                 LayoutNode::SlotAgentList {
                                     compact: false,
@@ -157,6 +160,7 @@ fn lock_default_document() -> LayoutDocument {
                                     content: "WIDGETS & METRICS".into(),
                                     size: 13.0,
                                     color: Some(ColorSpec::TextSecondary),
+                                    monospace: false,
                                 },
                                 LayoutNode::SlotWidgetGrid {
                                     max_items: Some(6),
@@ -166,6 +170,7 @@ fn lock_default_document() -> LayoutDocument {
                                     content: "ACTIVITY LOG".into(),
                                     size: 13.0,
                                     color: Some(ColorSpec::TextSecondary),
+                                    monospace: false,
                                 },
                                 LayoutNode::SlotLogStream {
                                     limit: 14,
@@ -211,11 +216,13 @@ fn lock_clock_document() -> LayoutDocument {
                     content: "{{status.active_agents}} active agent(s) · {{status.attention_count}} alert(s)".into(),
                     size: 15.0,
                     color: Some(ColorSpec::Accent),
+                    monospace: false,
                 },
                 LayoutNode::Text {
                     content: "VEIL · {{monitor}}".into(),
                     size: 12.0,
                     color: Some(ColorSpec::TextMuted),
+                    monospace: false,
                 },
                 LayoutNode::Spacer {
                     width: LayoutLength::Shrink,
@@ -249,6 +256,7 @@ fn lock_logs_document() -> LayoutDocument {
                             content: "VEIL · LIVE AGENT LOG STREAM".into(),
                             size: 16.0,
                             color: Some(ColorSpec::TextPrimary),
+                            monospace: false,
                         },
                         LayoutNode::Spacer {
                             width: LayoutLength::Fill,
@@ -258,6 +266,7 @@ fn lock_logs_document() -> LayoutDocument {
                             content: "{{now.time}}".into(),
                             size: 16.0,
                             color: Some(ColorSpec::TextMuted),
+                            monospace: true,
                         },
                     ],
                 },
@@ -317,6 +326,7 @@ fn hud_default_document() -> LayoutDocument {
                                 content: "{{status.active_agents}} active".into(),
                                 size: 12.0,
                                 color: Some(ColorSpec::TextSecondary),
+                                monospace: false,
                             },
                             LayoutNode::Spacer {
                                 width: LayoutLength::Fill,
@@ -326,6 +336,7 @@ fn hud_default_document() -> LayoutDocument {
                                 content: "{{now.time}}".into(),
                                 size: 12.0,
                                 color: Some(ColorSpec::TextMuted),
+                                monospace: true,
                             },
                         ],
                     },
@@ -389,6 +400,7 @@ fn desktop_default_document() -> LayoutDocument {
                                 content: "{{now.time}}".into(),
                                 size: 15.0,
                                 color: Some(ColorSpec::TextPrimary),
+                                monospace: true,
                             },
                         ],
                     },

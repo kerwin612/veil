@@ -42,6 +42,11 @@ pub enum HubEvent {
         id: String,
         action: PluginActionKind,
     },
+    PluginUiAction {
+        plugin_id: String,
+        action: String,
+        payload: serde_json::Value,
+    },
     OpenManagerRequested,
     PreviewLockRequested,
     SurfaceEditToggled {
@@ -143,6 +148,21 @@ impl StateHub {
 
     pub fn emit(&self, event: HubEvent) {
         let _ = self.tx.send(event);
+    }
+
+    /// Dispatch a user UI interaction (e.g., clicking a plugin's `ActionButton` or `PixelCanvas`)
+    /// to the owning plugin process via `PluginHost`.
+    pub fn dispatch_plugin_ui_action(
+        &self,
+        plugin_id: impl Into<String>,
+        action: impl Into<String>,
+        payload: serde_json::Value,
+    ) {
+        self.emit(HubEvent::PluginUiAction {
+            plugin_id: plugin_id.into(),
+            action: action.into(),
+            payload,
+        });
     }
 
     pub fn set_locked(&self, locked: bool, mode: LockMode, watchdog_armed: bool) {
@@ -766,6 +786,7 @@ mod tests {
                 content: "Custom Plugin Layout".into(),
                 size: 20.0,
                 color: None,
+                monospace: false,
             },
         };
 
