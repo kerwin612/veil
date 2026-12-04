@@ -17,6 +17,10 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use veil_protocol::{LockMode, PlatformCapabilitiesDto, SurfaceKind};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
     EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, HDC, HMONITOR, MONITORINFOEXW,
@@ -263,6 +267,30 @@ impl PlatformBackend for WindowsBackend {
                 SurfaceKind::Lock | SurfaceKind::Hud => HWND_TOPMOST,
                 SurfaceKind::Desktop => HWND_BOTTOM,
             };
+
+            // On Windows 11, explicitly configure DWM corner rounding & remove default DWM border
+            // on transparent HUD/Desktop windows so no stray rectangular frame ever shows.
+            let corner_pref = match policy.surface {
+                SurfaceKind::Hud => DWMWCP_ROUND,
+                SurfaceKind::Lock | SurfaceKind::Desktop => DWMWCP_DONOTROUND,
+            };
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner_pref as *const _ as *const c_void,
+                size_of::<u32>() as u32,
+            );
+            if matches!(policy.surface, SurfaceKind::Hud | SurfaceKind::Desktop) {
+                // DWMWA_COLOR_NONE = 0xFFFFFFFE removes the thin white/grey DWM window frame.
+                let color_none: u32 = 0xFFFF_FFFE;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_BORDER_COLOR as u32,
+                    &color_none as *const _ as *const c_void,
+                    size_of::<u32>() as u32,
+                );
+            }
+
             SetWindowPos(
                 hwnd,
                 z_after,
@@ -275,6 +303,35 @@ impl PlatformBackend for WindowsBackend {
         }
 
         info!(?policy, "configured Windows surface HWND");
+        Ok(())
+    }
+
+    fn style_app_window(&self, handle: RawWindowHandle) -> Result<(), PlatformError> {
+        let hwnd = extract_hwnd(handle)?;
+        unsafe {
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                &dark as *const _ as *const c_void,
+                size_of::<i32>() as u32,
+            );
+            // Match obsidian dark caption bar (#0C101B -> COLORREF 0x001B100C).
+            let caption_rgb: u32 = 0x001B_100C;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR as u32,
+                &caption_rgb as *const _ as *const c_void,
+                size_of::<u32>() as u32,
+            );
+            let corner_pref = DWMWCP_ROUND;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner_pref as *const _ as *const c_void,
+                size_of::<u32>() as u32,
+            );
+        }
         Ok(())
     }
 

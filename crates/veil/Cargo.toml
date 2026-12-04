@@ -31,6 +31,9 @@ veil-protocol.workspace = true
 veil-ui.workspace = true
 veil-watchdog.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 raw-window-handle.workspace = true
 

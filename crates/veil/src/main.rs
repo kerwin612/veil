@@ -483,6 +483,19 @@ fn start_daemon(
     initial_lock_mode: Option<LockMode>,
     start_minimized: bool,
 ) -> Result<()> {
+    // On Windows, prefer DirectX 12 for wgpu so DirectComposition `PreMultiplied` alpha gives
+    // true per-pixel transparent HUD / Desktop surfaces (Vulkan WSI on Windows is Opaque-only!).
+    #[cfg(target_os = "windows")]
+    {
+        if std::env::var_os("WGPU_BACKEND").is_none() {
+            // Safe here: called before spawning worker threads or initializing wgpu.
+            unsafe {
+                std::env::set_var("WGPU_BACKEND", "dx12");
+            }
+        }
+        detach_stray_explorer_console();
+    }
+
     let backend = default_backend();
     let monitors = backend.list_monitors();
     let capabilities = backend.capabilities();
@@ -1245,4 +1258,20 @@ fn prompt_line(prompt: &str) -> Result<String> {
     let mut buf = String::new();
     io::stdin().read_line(&mut buf)?;
     Ok(buf.trim_end_matches(&['\r', '\n'][..]).to_string())
+}
+
+/// If the user double-clicked `veil.exe` from Windows Explorer (so Windows spawned a dedicated
+/// console window with only our process attached), detach it so no ugly black CMD window lingers.
+/// When run from an existing PowerShell/Terminal, `count > 1`, so console output stays attached.
+#[cfg(target_os = "windows")]
+fn detach_stray_explorer_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+
+    unsafe {
+        let mut pids = [0u32; 4];
+        let count = GetConsoleProcessList(pids.as_mut_ptr(), pids.len() as u32);
+        if count == 1 {
+            FreeConsole();
+        }
+    }
 }

@@ -102,6 +102,11 @@ pub trait PlatformBackend: Send + Sync {
         policy: SurfaceWindowPolicy,
     ) -> Result<(), PlatformError>;
 
+    /// Apply native dark titlebar & rounded window chrome to standard decorated app windows.
+    fn style_app_window(&self, _handle: RawWindowHandle) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
     /// Convenience wrapper configuring a `Lock` overlay window.
     fn configure_overlay_window(
         &self,
