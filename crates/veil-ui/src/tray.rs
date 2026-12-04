@@ -1,4 +1,4 @@
-//! System tray icon and global hotkey thread.
+//! System tray icon, quick-action menu, and multi-hotkey background thread.
 
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
@@ -8,31 +8,54 @@ use std::thread;
 use std::time::Duration;
 use tracing::{info, warn};
 use tray_icon::{
-    Icon, TrayIconBuilder,
+    Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
 use veil_core::{HubEvent, StateHub};
 use veil_protocol::{LockMode, SurfaceKind};
 
-/// Spawn a dedicated background thread hosting the OS tray icon and global lock hotkey.
-pub fn spawn_tray_and_hotkey(hub: StateHub, hotkey_spec: String, default_mode: LockMode) {
+pub struct TrayHotkeys {
+    pub lock_hotkey: String,
+    pub hud_hotkey: String,
+    pub desktop_hotkey: String,
+}
+
+/// Spawn a dedicated background thread hosting the OS tray icon and global hotkeys.
+pub fn spawn_tray_and_hotkey(hub: StateHub, hotkeys: TrayHotkeys, default_mode: LockMode) {
     let _ = thread::Builder::new()
         .name("veil-tray".into())
         .spawn(move || {
-            run_tray_thread(hub, &hotkey_spec, default_mode);
+            run_tray_thread(hub, &hotkeys, default_mode);
         });
 }
 
-fn run_tray_thread(hub: StateHub, hotkey_spec: &str, default_mode: LockMode) {
+fn run_tray_thread(hub: StateHub, hotkeys: &TrayHotkeys, default_mode: LockMode) {
     let menu = Menu::new();
-    let item_lock_ghost = MenuItem::new("Lock Screen (Ghost Mode)", true, None);
-    let item_lock_strict = MenuItem::new("Lock Screen (Strict Mode)", true, None);
-    let item_toggle_hud = MenuItem::new("Toggle Ghost HUD (Floating)", true, None);
-    let item_toggle_desktop = MenuItem::new("Toggle Desktop Board (Bottom)", true, None);
+    let item_open_manager = MenuItem::new("Open Veil Control Center", true, None);
+    let item_preview_lock = MenuItem::new("Safe Preview Lock Screen", true, None);
+    let item_lock_ghost = MenuItem::new(
+        format!("Lock Screen (Ghost) · {}", hotkeys.lock_hotkey),
+        true,
+        None,
+    );
+    let item_lock_strict = MenuItem::new("Lock Screen (Strict)", true, None);
+    let item_toggle_hud = MenuItem::new(
+        format!("Toggle Floating HUD · {}", hotkeys.hud_hotkey),
+        true,
+        None,
+    );
+    let item_toggle_desktop = MenuItem::new(
+        format!("Toggle Desktop Board · {}", hotkeys.desktop_hotkey),
+        true,
+        None,
+    );
     let item_toggle_awake = MenuItem::new("Toggle Keep Awake", true, None);
     let item_reload = MenuItem::new("Reload Config & Theme", true, None);
     let item_quit = MenuItem::new("Quit Veil", true, None);
 
+    let _ = menu.append(&item_open_manager);
+    let _ = menu.append(&item_preview_lock);
+    let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_lock_ghost);
     let _ = menu.append(&item_lock_strict);
     let _ = menu.append(&PredefinedMenuItem::separator());
@@ -47,7 +70,7 @@ fn run_tray_thread(hub: StateHub, hotkey_spec: &str, default_mode: LockMode) {
     let icon = build_shield_icon();
     let _tray = match TrayIconBuilder::new()
         .with_menu(Box::new(menu))
-        .with_tooltip("Veil · Ghost Lock & Agent Dashboard")
+        .with_tooltip("Veil · Control Center & Ghost Surfaces")
         .with_icon(icon)
         .build()
     {
@@ -59,31 +82,40 @@ fn run_tray_thread(hub: StateHub, hotkey_spec: &str, default_mode: LockMode) {
     };
 
     let hotkey_manager = GlobalHotKeyManager::new().ok();
-    let registered_hotkey = parse_hotkey(hotkey_spec);
-    let hotkey_id = if let (Some(mgr), Some(hk)) = (&hotkey_manager, registered_hotkey) {
-        match mgr.register(hk) {
-            Ok(()) => {
-                info!(hotkey = hotkey_spec, "registered global lock hotkey");
-                Some(hk.id())
-            }
-            Err(err) => {
-                warn!(%err, hotkey = hotkey_spec, "failed to register global hotkey");
-                None
-            }
-        }
-    } else {
-        None
-    };
+    let lock_hk_id = register_one(&hotkey_manager, &hotkeys.lock_hotkey, "lock");
+    let hud_hk_id = register_one(&hotkey_manager, &hotkeys.hud_hotkey, "hud");
+    let desktop_hk_id = register_one(&hotkey_manager, &hotkeys.desktop_hotkey, "desktop");
 
     let menu_rx = MenuEvent::receiver();
+    let tray_rx = TrayIconEvent::receiver();
     let hotkey_rx = GlobalHotKeyEvent::receiver();
 
     loop {
         #[cfg(target_os = "windows")]
         pump_windows_messages();
 
+        while let Ok(ev) = tray_rx.try_recv() {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+                && !hub.is_locked()
+            {
+                hub.emit(HubEvent::OpenManagerRequested);
+            }
+        }
+
         while let Ok(ev) = menu_rx.try_recv() {
-            if ev.id == item_lock_ghost.id() {
+            if ev.id == item_open_manager.id() {
+                if !hub.is_locked() {
+                    hub.emit(HubEvent::OpenManagerRequested);
+                }
+            } else if ev.id == item_preview_lock.id() {
+                if !hub.is_locked() {
+                    hub.emit(HubEvent::PreviewLockRequested);
+                }
+            } else if ev.id == item_lock_ghost.id() {
                 hub.emit(HubEvent::LockRequested {
                     mode: LockMode::Ghost,
                 });
@@ -109,12 +141,39 @@ fn run_tray_thread(hub: StateHub, hotkey_spec: &str, default_mode: LockMode) {
         }
 
         while let Ok(ev) = hotkey_rx.try_recv() {
-            if ev.state == HotKeyState::Pressed && Some(ev.id) == hotkey_id && !hub.is_locked() {
+            if ev.state != HotKeyState::Pressed || hub.is_locked() {
+                continue;
+            }
+            if Some(ev.id) == lock_hk_id {
                 hub.emit(HubEvent::LockRequested { mode: default_mode });
+            } else if Some(ev.id) == hud_hk_id {
+                let current = hub.status().hud_enabled;
+                hub.set_surface_enabled(SurfaceKind::Hud, !current);
+            } else if Some(ev.id) == desktop_hk_id {
+                let current = hub.status().desktop_enabled;
+                hub.set_surface_enabled(SurfaceKind::Desktop, !current);
             }
         }
 
         thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn register_one(mgr: &Option<GlobalHotKeyManager>, spec: &str, label: &str) -> Option<u32> {
+    if spec.trim().is_empty() {
+        return None;
+    }
+    let mgr = mgr.as_ref()?;
+    let hk = parse_hotkey(spec)?;
+    match mgr.register(hk) {
+        Ok(()) => {
+            info!(label, hotkey = spec, "registered global hotkey");
+            Some(hk.id())
+        }
+        Err(err) => {
+            warn!(label, hotkey = spec, %err, "failed to register global hotkey");
+            None
+        }
     }
 }
 
@@ -134,7 +193,7 @@ fn pump_windows_messages() {
     }
 }
 
-/// Parse simple hotkey strings like `Ctrl+Alt+L`, `Ctrl+Shift+K`, `Super+Shift+L`.
+/// Parse simple hotkey strings like `Ctrl+Alt+L`, `Ctrl+Alt+H`, `Ctrl+Shift+K`.
 pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
     let mut mods = Modifiers::empty();
     let mut code: Option<Code> = None;
@@ -194,7 +253,7 @@ pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
     ))
 }
 
-/// Programmatically draw a crisp 32x32 Veil emblem RGBA icon (no external asset files needed).
+/// Programmatically draw a crisp 32x32 Veil emblem RGBA icon.
 fn build_shield_icon() -> Icon {
     const SIZE: usize = 32;
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
@@ -209,14 +268,11 @@ fn build_shield_icon() -> Icon {
 
             let idx = (y * SIZE + x) * 4;
             if dist <= 14.5 {
-                // Dark obsidian badge
                 let (r, g, b, a) = if diamond <= 6.5 {
-                    // Glowing cyan inner veil diamond
                     (96u8, 165u8, 250u8, 255u8)
                 } else if diamond <= 8.5 {
                     (56, 189, 248, 255)
                 } else if dist >= 13.0 {
-                    // Outer accent ring
                     (56, 189, 248, 230)
                 } else {
                     (15, 23, 42, 255)

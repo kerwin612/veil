@@ -51,7 +51,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Run the Veil background tray daemon, PluginHost, IPC/HTTP hub, and 3-surface GPU engine (default).
+    /// Run the Veil Control Center, background tray daemon, PluginHost, IPC/HTTP hub, and 3-surface GPU engine (default).
     Daemon {
         /// Engage the lock screen immediately upon startup.
         #[arg(long)]
@@ -59,6 +59,9 @@ enum Commands {
         /// Override lock mode when using `--lock`.
         #[arg(long, value_enum)]
         mode: Option<CliLockMode>,
+        /// Start silently minimized in the system tray without opening the Control Center window.
+        #[arg(long)]
+        minimized: bool,
     },
     /// Lock the screen immediately via the running Veil daemon.
     Lock {
@@ -411,10 +414,19 @@ fn main() -> Result<()> {
         .with_context(|| format!("failed to load config from {}", config_path.display()))?;
 
     match cli.command {
-        None => start_daemon(config_path, theme_path, cfg, false, None),
-        Some(Commands::Daemon { lock, mode }) => {
-            start_daemon(config_path, theme_path, cfg, lock, mode.map(Into::into))
-        }
+        None => start_daemon(config_path, theme_path, cfg, false, None, false),
+        Some(Commands::Daemon {
+            lock,
+            mode,
+            minimized,
+        }) => start_daemon(
+            config_path,
+            theme_path,
+            cfg,
+            lock,
+            mode.map(Into::into),
+            minimized,
+        ),
         Some(cmd) => {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -445,13 +457,19 @@ fn collect_plugin_dirs(config_path: &Path, cfg: &VeilConfig) -> Vec<PathBuf> {
     for extra in &cfg.plugins.extra_dirs {
         dirs.push(PathBuf::from(extra));
     }
-    // Also discover sibling `plugins/` folder next to executable or repo root for dev convenience.
+    // Also discover sibling `plugins/` folder next to executable or repo root (`../../plugins`).
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         let sibling = dir.join("plugins");
         if sibling.is_dir() {
             dirs.push(sibling);
+        }
+        if let Some(repo_root) = dir.parent().and_then(|p| p.parent()) {
+            let bundled = repo_root.join("plugins");
+            if bundled.is_dir() {
+                dirs.push(bundled);
+            }
         }
     }
     dirs
@@ -463,6 +481,7 @@ fn start_daemon(
     cfg: VeilConfig,
     lock_immediately: bool,
     initial_lock_mode: Option<LockMode>,
+    start_minimized: bool,
 ) -> Result<()> {
     let backend = default_backend();
     let monitors = backend.list_monitors();
@@ -571,6 +590,7 @@ fn start_daemon(
         backend,
         lock_immediately,
         initial_lock_mode,
+        start_minimized,
     })
     .map_err(|e| anyhow::anyhow!("Iced daemon error: {e}"))
 }

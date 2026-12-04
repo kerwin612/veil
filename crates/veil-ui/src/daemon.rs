@@ -1,13 +1,19 @@
-//! Iced 0.14 headless daemon managing all 3 Veil surfaces (`Lock`, `Hud`, `Desktop`),
-//! declarative `LayoutDocument` rendering, physical input interception, and Watchdog arming.
+//! Iced 0.14 multi-window daemon managing:
+//! - Interactive Control Center Main Window (minimizes to tray on close)
+//! - Safe Lock Preview Window (RDP-safe, zero hooks, zero Watchdog, click/Esc to exit)
+//! - All 3 OS surfaces (`Lock`, `Hud`, `Desktop`) with declarative `LayoutDocument` rendering
 
-use crate::tray::spawn_tray_and_hotkey;
+use crate::manager::{ManagerAction, ManagerFormState, ManagerViewData, render_manager};
+use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
 use crate::view::{ViewContext, render_surface};
 use crate::watcher::spawn_config_watcher;
-use chrono::Local;
+use chrono::{Local, Utc};
 use iced::futures::SinkExt;
+use iced::widget::{button, column, container, row, space, text};
 use iced::window;
-use iced::{Element, Point, Size, Subscription, Task, Theme};
+use iced::{
+    Alignment, Border, Color, Element, Length, Padding, Point, Size, Subscription, Task, Theme,
+};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -15,12 +21,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
-use veil_core::{AuthGate, HubEvent, HudAnchor, StateHub, UnlockVerdict, VeilConfig, VeilTheme};
+use veil_core::{
+    AuthGate, HubEvent, HudAnchor, StateHub, UnlockVerdict, VeilConfig, VeilTheme, hash_password,
+};
 use veil_platform::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, SurfaceWindowPolicy,
 };
 use veil_protocol::{
-    ActiveLayoutsDto, DashboardSnapshot, LayoutDocument, LockMode, LogEntry, LogLevel, SurfaceKind,
+    ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, LayoutDocument,
+    LayoutSummaryDto, LockMode, LogEntry, LogLevel, MonitorRole, PluginActionKind, PluginStatusDto,
+    SurfaceKind, WidgetItem, WidgetTone,
 };
 use veil_watchdog::ArmedWatchdog;
 
@@ -33,41 +43,55 @@ pub struct DaemonRuntime {
     pub backend: Arc<dyn PlatformBackend>,
     pub lock_immediately: bool,
     pub initial_lock_mode: Option<LockMode>,
+    pub start_minimized: bool,
 }
 
-struct WindowMeta {
-    surface: SurfaceKind,
-    monitor: MonitorRect,
-    policy: SurfaceWindowPolicy,
+#[derive(Clone)]
+enum WindowRole {
+    Manager,
+    LockPreview,
+    Surface {
+        surface: SurfaceKind,
+        monitor: MonitorRect,
+        policy: SurfaceWindowPolicy,
+    },
 }
 
 #[derive(Debug, Clone)]
 enum Message {
     HubEvent(HubEvent),
     PhysicalKey(PhysicalKeyEvent),
+    Manager(ManagerAction),
+    ClosePreview,
     Tick,
     WindowOpened(window::Id),
     WindowConfigured(window::Id),
+    WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
     Noop,
 }
 
 struct VeilDaemon {
     config_path: PathBuf,
+    config_path_display: String,
     theme_path: PathBuf,
     config: VeilConfig,
     theme: VeilTheme,
     hub: StateHub,
     backend: Arc<dyn PlatformBackend>,
     snapshot: DashboardSnapshot,
+    layouts_list: Vec<LayoutSummaryDto>,
+    active_layouts: ActiveLayoutsDto,
+    plugins_list: Vec<PluginStatusDto>,
     cached_layouts: HashMap<(SurfaceKind, bool), LayoutDocument>,
     now: chrono::DateTime<Local>,
 
+    manager_form: ManagerFormState,
     locked: bool,
     lock_mode: LockMode,
     hud_enabled: bool,
     desktop_enabled: bool,
-    windows: HashMap<window::Id, WindowMeta>,
+    windows: HashMap<window::Id, WindowRole>,
     auth_gate: AuthGate,
     password_buf: String,
     feedback: String,
@@ -90,7 +114,11 @@ pub fn run_daemon(runtime: DaemonRuntime) -> iced::Result {
 
     spawn_tray_and_hotkey(
         runtime.hub.clone(),
-        runtime.config.general.lock_hotkey.clone(),
+        TrayHotkeys {
+            lock_hotkey: runtime.config.general.lock_hotkey.clone(),
+            hud_hotkey: runtime.config.general.hud_hotkey.clone(),
+            desktop_hotkey: runtime.config.general.desktop_hotkey.clone(),
+        },
         runtime.config.general.default_lock_mode,
     );
     spawn_config_watcher(config_dir, runtime.hub.clone());
@@ -125,7 +153,6 @@ impl VeilDaemon {
         let theme = VeilTheme::resolve(&rt.config.display.theme, Some(&rt.theme_path));
         let (key_tx, key_rx) = mpsc::unbounded_channel();
 
-        // Sync initial surface settings & active layout bindings into StateHub.
         rt.hub.apply_surface_config(
             rt.config.surfaces.hud_enabled,
             rt.config.surfaces.desktop_enabled,
@@ -138,23 +165,34 @@ impl VeilDaemon {
         );
 
         let snapshot = rt.hub.snapshot();
+        let (layouts_list, active_layouts) = rt.hub.list_layouts();
+        let plugins_list = rt.hub.list_plugins();
         let auth_gate = AuthGate::new(
             rt.config.security.failed_attempt_cooldown_ms,
             rt.config.security.max_failed_attempts_before_hard_lock,
         );
         let hud_enabled = rt.config.surfaces.hud_enabled;
         let desktop_enabled = rt.config.surfaces.desktop_enabled;
+        let open_manager =
+            !rt.start_minimized && !rt.lock_immediately && rt.config.general.open_manager_on_start;
+        let manager_form = ManagerFormState::from_config(&rt.config);
 
+        let config_path_display = rt.config_path.display().to_string();
         let mut app = Self {
             config_path: rt.config_path,
+            config_path_display,
             theme_path: rt.theme_path,
             config: rt.config,
             theme,
             hub: rt.hub,
             backend: rt.backend,
             snapshot,
+            layouts_list,
+            active_layouts,
+            plugins_list,
             cached_layouts: HashMap::new(),
             now: Local::now(),
+            manager_form,
             locked: false,
             lock_mode: LockMode::Ghost,
             hud_enabled,
@@ -171,7 +209,7 @@ impl VeilDaemon {
             key_tx,
         };
 
-        app.refresh_cached_layouts();
+        app.refresh_cached_state();
 
         let task = if rt.lock_immediately {
             let mode = rt
@@ -179,13 +217,23 @@ impl VeilDaemon {
                 .unwrap_or(app.config.general.default_lock_mode);
             app.enter_lock(mode)
         } else {
-            app.sync_unlocked_surfaces()
+            let mut tasks = vec![app.sync_unlocked_surfaces()];
+            if open_manager {
+                tasks.push(app.open_manager_window());
+            }
+            Task::batch(tasks)
         };
 
         (app, task)
     }
 
-    fn refresh_cached_layouts(&mut self) {
+    fn refresh_cached_state(&mut self) {
+        self.snapshot = self.hub.snapshot();
+        let (layouts, active) = self.hub.list_layouts();
+        self.layouts_list = layouts;
+        self.active_layouts = active;
+        self.plugins_list = self.hub.list_plugins();
+
         self.cached_layouts.insert(
             (SurfaceKind::Lock, true),
             self.hub.resolve_layout(SurfaceKind::Lock, true),
@@ -205,9 +253,17 @@ impl VeilDaemon {
     }
 
     fn title(&self, window: window::Id) -> String {
-        match self.windows.get(&window).map(|m| m.surface) {
-            Some(SurfaceKind::Hud) => "Veil HUD".into(),
-            Some(SurfaceKind::Desktop) => "Veil Desktop".into(),
+        match self.windows.get(&window) {
+            Some(WindowRole::Manager) => "Veil Control Center".into(),
+            Some(WindowRole::LockPreview) => "Veil · Safe Lock Screen Preview".into(),
+            Some(WindowRole::Surface {
+                surface: SurfaceKind::Hud,
+                ..
+            }) => "Veil HUD".into(),
+            Some(WindowRole::Surface {
+                surface: SurfaceKind::Desktop,
+                ..
+            }) => "Veil Desktop".into(),
             _ => "Veil".into(),
         }
     }
@@ -221,22 +277,25 @@ impl VeilDaemon {
         let hub_sub = Subscription::run_with(HubSubData(self.hub.clone()), build_hub_stream);
         let key_sub =
             Subscription::run_with(KeySubData(Arc::clone(&self.key_rx)), build_key_stream);
+        let close_req = window::close_requests().map(Message::WindowCloseRequested);
         let close_sub = window::close_events().map(Message::WindowClosed);
 
-        Subscription::batch([tick, hub_sub, key_sub, close_sub])
+        Subscription::batch([tick, hub_sub, key_sub, close_req, close_sub])
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::HubEvent(ev) => self.handle_hub_event(ev),
             Message::PhysicalKey(ev) => self.handle_physical_key(ev),
+            Message::Manager(act) => self.handle_manager_action(act),
+            Message::ClosePreview => self.close_preview_windows(),
             Message::Tick => self.handle_tick(),
             Message::WindowOpened(id) => {
-                let Some(meta) = self.windows.get(&id) else {
+                let Some(WindowRole::Surface { policy, .. }) = self.windows.get(&id).cloned()
+                else {
                     return Task::none();
                 };
                 let backend = Arc::clone(&self.backend);
-                let policy = meta.policy;
                 window::run(id, move |win| {
                     if let Ok(handle) = win.window_handle()
                         && let Err(err) = backend.configure_surface_window(handle.as_raw(), policy)
@@ -247,9 +306,25 @@ impl VeilDaemon {
                 })
             }
             Message::WindowConfigured(_id) => Task::none(),
+            Message::WindowCloseRequested(id) => match self.windows.get(&id) {
+                // Closing Control Center or Preview cleanly closes ONLY that window (minimizes to tray!).
+                Some(WindowRole::Manager | WindowRole::LockPreview) => {
+                    self.windows.remove(&id);
+                    window::close(id)
+                }
+                _ => Task::none(),
+            },
             Message::WindowClosed(id) => {
                 let removed = self.windows.remove(&id);
-                if self.locked && removed.is_some_and(|m| m.surface == SurfaceKind::Lock) {
+                if self.locked
+                    && matches!(
+                        removed,
+                        Some(WindowRole::Surface {
+                            surface: SurfaceKind::Lock,
+                            ..
+                        })
+                    )
+                {
                     warn!("lock window closed unexpectedly while locked — triggering hard lock");
                     let _ = self.backend.trigger_system_hard_lock();
                 }
@@ -260,50 +335,411 @@ impl VeilDaemon {
     }
 
     fn view(&self, window_id: window::Id) -> Element<'_, Message> {
-        let (surface, is_primary, monitor_name) = self
+        match self.windows.get(&window_id) {
+            Some(WindowRole::Manager) => render_manager(ManagerViewData {
+                form: &self.manager_form,
+                config: &self.config,
+                theme: &self.theme,
+                snapshot: &self.snapshot,
+                layouts: &self.layouts_list,
+                active_layouts: &self.active_layouts,
+                plugins: &self.plugins_list,
+                config_path: &self.config_path_display,
+            })
+            .map(Message::Manager),
+            Some(WindowRole::LockPreview) => {
+                let doc = self
+                    .cached_layouts
+                    .get(&(SurfaceKind::Lock, true))
+                    .expect("lock layout");
+                let ctx = ViewContext {
+                    surface: SurfaceKind::Lock,
+                    snapshot: &self.snapshot,
+                    config: &self.config,
+                    theme: &self.theme,
+                    now: self.now,
+                    password_len: 4,
+                    feedback: "SAFE PREVIEW MODE · No keyboard hook or Watchdog active",
+                    feedback_is_error: false,
+                    is_primary: true,
+                    monitor_name: "PREVIEW",
+                };
+                let banner = container(
+                    row![
+                        text("SAFE LOCK SCREEN PREVIEW (RDP-Visible · No Hooks Armed)")
+                            .size(13)
+                            .color(Color::from_rgb(0.98, 0.75, 0.14)),
+                        space().width(Length::Fill),
+                        button(text("Exit Preview").size(13).color(Color::WHITE))
+                            .padding(Padding::from([6, 14]))
+                            .style(|_, _| button::Style {
+                                background: Some(Color::from_rgb(0.82, 0.25, 0.25).into()),
+                                text_color: Color::WHITE,
+                                border: Border {
+                                    radius: 8.0.into(),
+                                    ..Default::default()
+                                },
+                                ..Default::default()
+                            })
+                            .on_press(Message::ClosePreview),
+                    ]
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                )
+                .padding(Padding::from([10, 20]))
+                .width(Length::Fill)
+                .style(|_| container::Style {
+                    background: Some(Color::from_rgb(0.14, 0.11, 0.05).into()),
+                    ..Default::default()
+                });
+
+                column![banner, render_surface(&ctx, doc)]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            }
+            Some(WindowRole::Surface {
+                surface, monitor, ..
+            }) => {
+                let layout_key = match surface {
+                    SurfaceKind::Lock => (SurfaceKind::Lock, monitor.is_primary),
+                    other => (*other, true),
+                };
+                let doc = self
+                    .cached_layouts
+                    .get(&layout_key)
+                    .expect("cached layout exists");
+                let ctx = ViewContext {
+                    surface: *surface,
+                    snapshot: &self.snapshot,
+                    config: &self.config,
+                    theme: &self.theme,
+                    now: self.now,
+                    password_len: self.password_buf.len(),
+                    feedback: &self.feedback,
+                    feedback_is_error: self.feedback_is_error,
+                    is_primary: monitor.is_primary,
+                    monitor_name: monitor.name.as_str(),
+                };
+                render_surface(&ctx, doc)
+            }
+            None => space().into(),
+        }
+    }
+
+    fn handle_manager_action(&mut self, action: ManagerAction) -> Task<Message> {
+        match action {
+            ManagerAction::SelectTab(tab) => {
+                self.manager_form.tab = tab;
+                self.manager_form.notice = None;
+                Task::none()
+            }
+            ManagerAction::ToggleHud(enabled) => {
+                self.config.surfaces.hud_enabled = enabled;
+                let _ = self.config.save(&self.config_path);
+                self.hub.set_surface_enabled(SurfaceKind::Hud, enabled);
+                Task::none()
+            }
+            ManagerAction::ToggleDesktop(enabled) => {
+                self.config.surfaces.desktop_enabled = enabled;
+                let _ = self.config.save(&self.config_path);
+                self.hub.set_surface_enabled(SurfaceKind::Desktop, enabled);
+                Task::none()
+            }
+            ManagerAction::ToggleHudCaptureExcluded(excluded) => {
+                self.config.surfaces.hud_capture_excluded = excluded;
+                let _ = self.config.save(&self.config_path);
+                self.reapply_hud_policy()
+            }
+            ManagerAction::ToggleHudClickThrough(click_through) => {
+                self.config.surfaces.hud_click_through = click_through;
+                let _ = self.config.save(&self.config_path);
+                self.reapply_hud_policy()
+            }
+            ManagerAction::SetHudAnchor(anchor) => {
+                self.config.surfaces.hud_anchor = anchor;
+                let _ = self.config.save(&self.config_path);
+                // Reopen HUD at new corner if currently enabled.
+                if self.hud_enabled && !self.locked {
+                    let close = self.close_surface_windows(SurfaceKind::Hud);
+                    let open = self.sync_unlocked_surfaces();
+                    return close.chain(open);
+                }
+                Task::none()
+            }
+            ManagerAction::SetTheme(preset) => {
+                self.config.display.theme = preset.clone();
+                self.theme = VeilTheme::resolve(&preset, Some(&self.theme_path));
+                let _ = self.config.save(&self.config_path);
+                self.manager_form.notice = Some((format!("Switched theme to `{preset}`"), false));
+                Task::none()
+            }
+            ManagerAction::UseLayout {
+                surface,
+                role,
+                layout_id,
+            } => {
+                if let Err(err) = self.hub.set_active_layout(surface, role, layout_id.clone()) {
+                    self.manager_form.notice = Some((err, true));
+                    return Task::none();
+                }
+                match (surface, role) {
+                    (SurfaceKind::Lock, MonitorRole::Primary) => {
+                        self.config.surfaces.lock_primary_layout = layout_id.clone();
+                    }
+                    (SurfaceKind::Lock, MonitorRole::Secondary) => {
+                        self.config.surfaces.lock_secondary_layout = layout_id.clone();
+                    }
+                    (SurfaceKind::Lock, MonitorRole::All) => {
+                        self.config.surfaces.lock_primary_layout = layout_id.clone();
+                        self.config.surfaces.lock_secondary_layout = layout_id.clone();
+                    }
+                    (SurfaceKind::Hud, _) => self.config.surfaces.hud_layout = layout_id.clone(),
+                    (SurfaceKind::Desktop, _) => {
+                        self.config.surfaces.desktop_layout = layout_id.clone();
+                    }
+                }
+                let _ = self.config.save(&self.config_path);
+                self.refresh_cached_state();
+                self.manager_form.notice = Some((
+                    format!("Bound {:?} surface to `{layout_id}`", surface),
+                    false,
+                ));
+                Task::none()
+            }
+            ManagerAction::PluginAction { id, action } => {
+                match action {
+                    PluginActionKind::Disable => {
+                        if !self.config.plugins.disabled.contains(&id) {
+                            self.config.plugins.disabled.push(id.clone());
+                            let _ = self.config.save(&self.config_path);
+                        }
+                    }
+                    PluginActionKind::Enable => {
+                        self.config.plugins.disabled.retain(|x| x != &id);
+                        let _ = self.config.save(&self.config_path);
+                    }
+                    PluginActionKind::Restart => {}
+                }
+                self.hub.emit(HubEvent::PluginActionRequested {
+                    id: id.clone(),
+                    action,
+                });
+                self.manager_form.notice = Some((format!("Plugin `{id}`: {action:?}"), false));
+                Task::none()
+            }
+            ManagerAction::ToggleKeepAwake(enabled) => {
+                self.config.general.keep_awake_always = enabled;
+                let _ = self.config.save(&self.config_path);
+                self.hub.set_keep_awake(enabled);
+                Task::none()
+            }
+            ManagerAction::ToggleWatchdogFallback(enabled) => {
+                self.config.security.fallback_lock_on_kill = enabled;
+                let _ = self.config.save(&self.config_path);
+                Task::none()
+            }
+            ManagerAction::ToggleSecureDesktopFallback(enabled) => {
+                self.config.security.fallback_lock_on_secure_desktop = enabled;
+                let _ = self.config.save(&self.config_path);
+                Task::none()
+            }
+            ManagerAction::PasswordInputChanged(s) => {
+                self.manager_form.password_input = s;
+                Task::none()
+            }
+            ManagerAction::PasswordConfirmChanged(s) => {
+                self.manager_form.password_confirm = s;
+                Task::none()
+            }
+            ManagerAction::SavePassword => {
+                let p1 = self.manager_form.password_input.clone();
+                let p2 = self.manager_form.password_confirm.clone();
+                if p1.is_empty() {
+                    self.manager_form.notice = Some(("Password cannot be empty".into(), true));
+                    return Task::none();
+                }
+                if p1 != p2 {
+                    self.manager_form.notice = Some(("Passwords do not match".into(), true));
+                    return Task::none();
+                }
+                match hash_password(&p1) {
+                    Ok(hash) => {
+                        self.config.security.password_hash = Some(hash);
+                        let _ = self.config.save(&self.config_path);
+                        self.manager_form.password_input.clear();
+                        self.manager_form.password_confirm.clear();
+                        self.manager_form.notice = Some((
+                            "Lock password saved (Argon2id hashed in config.toml)".into(),
+                            false,
+                        ));
+                    }
+                    Err(e) => {
+                        self.manager_form.notice = Some((e.to_string(), true));
+                    }
+                }
+                Task::none()
+            }
+            ManagerAction::LockHotkeyChanged(s) => {
+                self.manager_form.lock_hotkey_input = s;
+                Task::none()
+            }
+            ManagerAction::HudHotkeyChanged(s) => {
+                self.manager_form.hud_hotkey_input = s;
+                Task::none()
+            }
+            ManagerAction::DesktopHotkeyChanged(s) => {
+                self.manager_form.desktop_hotkey_input = s;
+                Task::none()
+            }
+            ManagerAction::SaveHotkeys => {
+                self.config.general.lock_hotkey = self.manager_form.lock_hotkey_input.trim().into();
+                self.config.general.hud_hotkey = self.manager_form.hud_hotkey_input.trim().into();
+                self.config.general.desktop_hotkey =
+                    self.manager_form.desktop_hotkey_input.trim().into();
+                let _ = self.config.save(&self.config_path);
+                self.manager_form.notice = Some((
+                    "Hotkeys saved to config.toml (restart Veil to apply OS bindings)".into(),
+                    false,
+                ));
+                Task::none()
+            }
+            ManagerAction::OpenLockPreview => self.open_lock_preview_window(),
+            ManagerAction::EngageRealLock(mode) => self.enter_lock(mode),
+            ManagerAction::PushDemoData => {
+                seed_demo_data(&self.hub);
+                self.manager_form.notice = Some((
+                    "Pushed demo agents, GPU/token widgets, custom channel, and logs".into(),
+                    false,
+                ));
+                Task::none()
+            }
+            ManagerAction::ClearLogs => {
+                self.hub.clear_logs();
+                Task::none()
+            }
+        }
+    }
+
+    fn reapply_hud_policy(&self) -> Task<Message> {
+        let mut tasks = Vec::new();
+        let policy = SurfaceWindowPolicy::hud(
+            self.config.surfaces.hud_capture_excluded,
+            self.config.surfaces.hud_click_through,
+        );
+        for (&id, role) in &self.windows {
+            if matches!(
+                role,
+                WindowRole::Surface {
+                    surface: SurfaceKind::Hud,
+                    ..
+                }
+            ) {
+                let backend = Arc::clone(&self.backend);
+                tasks.push(window::run(id, move |win| {
+                    if let Ok(handle) = win.window_handle() {
+                        let _ = backend.configure_surface_window(handle.as_raw(), policy);
+                    }
+                    Message::Noop
+                }));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn open_manager_window(&mut self) -> Task<Message> {
+        for (&id, role) in &self.windows {
+            if matches!(role, WindowRole::Manager) {
+                return window::gain_focus(id);
+            }
+        }
+        let settings = window::Settings {
+            size: Size::new(1060.0, 700.0),
+            position: window::Position::Centered,
+            decorations: true,
+            transparent: false,
+            resizable: true,
+            exit_on_close_request: false,
+            ..Default::default()
+        };
+        let (id, task) = window::open(settings);
+        self.windows.insert(id, WindowRole::Manager);
+        task.map(Message::WindowOpened)
+    }
+
+    fn open_lock_preview_window(&mut self) -> Task<Message> {
+        for (&id, role) in &self.windows {
+            if matches!(role, WindowRole::LockPreview) {
+                return window::gain_focus(id);
+            }
+        }
+        let settings = window::Settings {
+            size: Size::new(1280.0, 780.0),
+            position: window::Position::Centered,
+            decorations: true,
+            transparent: false,
+            resizable: true,
+            exit_on_close_request: false,
+            ..Default::default()
+        };
+        let (id, task) = window::open(settings);
+        self.windows.insert(id, WindowRole::LockPreview);
+        task.map(Message::WindowOpened)
+    }
+
+    fn close_preview_windows(&mut self) -> Task<Message> {
+        let ids: Vec<window::Id> = self
             .windows
-            .get(&window_id)
-            .map(|m| (m.surface, m.monitor.is_primary, m.monitor.name.as_str()))
-            .unwrap_or((SurfaceKind::Lock, true, "DISPLAY1"));
+            .iter()
+            .filter(|(_, r)| matches!(r, WindowRole::LockPreview))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &ids {
+            self.windows.remove(id);
+        }
+        Task::batch(ids.into_iter().map(window::close))
+    }
 
-        let layout_key = match surface {
-            SurfaceKind::Lock => (SurfaceKind::Lock, is_primary),
-            other => (other, true),
-        };
-        let doc = self
-            .cached_layouts
-            .get(&layout_key)
-            .expect("cached layout exists");
-
-        let ctx = ViewContext {
-            surface,
-            snapshot: &self.snapshot,
-            config: &self.config,
-            theme: &self.theme,
-            now: self.now,
-            password_len: self.password_buf.len(),
-            feedback: &self.feedback,
-            feedback_is_error: self.feedback_is_error,
-            is_primary,
-            monitor_name,
-        };
-        render_surface(&ctx, doc)
+    fn close_surface_windows(&mut self, target: SurfaceKind) -> Task<Message> {
+        let ids: Vec<window::Id> = self
+            .windows
+            .iter()
+            .filter(|(_, r)| matches!(r, WindowRole::Surface { surface, .. } if *surface == target))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &ids {
+            self.windows.remove(id);
+        }
+        Task::batch(ids.into_iter().map(window::close))
     }
 
     fn handle_hub_event(&mut self, ev: HubEvent) -> Task<Message> {
         match ev {
             HubEvent::SnapshotChanged { .. } => {
-                self.snapshot = self.hub.snapshot();
-                self.refresh_cached_layouts();
+                self.refresh_cached_state();
                 Task::none()
             }
             HubEvent::LockRequested { mode } => self.enter_lock(mode),
             HubEvent::UnlockRequested { password } => self.attempt_unlock(&password),
+            HubEvent::OpenManagerRequested => {
+                if !self.locked {
+                    self.open_manager_window()
+                } else {
+                    Task::none()
+                }
+            }
+            HubEvent::PreviewLockRequested => {
+                if !self.locked {
+                    self.open_lock_preview_window()
+                } else {
+                    Task::none()
+                }
+            }
             HubEvent::KeepAwakeChanged { enabled } => {
                 let _ = self
                     .backend
                     .set_keep_awake(enabled, self.config.general.keep_awake_display);
-                self.snapshot = self.hub.snapshot();
+                self.refresh_cached_state();
                 Task::none()
             }
             HubEvent::SurfaceToggled { surface, enabled } => {
@@ -368,7 +804,7 @@ impl VeilDaemon {
     fn handle_tick(&mut self) -> Task<Message> {
         self.now = Local::now();
         self.hub.sweep_expired();
-        self.snapshot = self.hub.snapshot();
+        self.refresh_cached_state();
 
         if self.locked {
             if self.config.security.fallback_lock_on_secure_desktop {
@@ -394,17 +830,18 @@ impl VeilDaemon {
             }
         }
 
-        // Re-assert Z-order cleanly for all open windows (`Topmost` for Lock/Hud, `Bottom` for Desktop).
-        let mut tasks = Vec::with_capacity(self.windows.len());
-        for (&id, meta) in &self.windows {
-            let backend = Arc::clone(&self.backend);
-            let surface = meta.surface;
-            tasks.push(window::run(id, move |win| {
-                if let Ok(handle) = win.window_handle() {
-                    let _ = backend.reassert_surface_z_order(handle.as_raw(), surface);
-                }
-                Message::Noop
-            }));
+        let mut tasks = Vec::new();
+        for (&id, role) in &self.windows {
+            if let WindowRole::Surface { surface, .. } = role {
+                let backend = Arc::clone(&self.backend);
+                let surf = *surface;
+                tasks.push(window::run(id, move |win| {
+                    if let Ok(handle) = win.window_handle() {
+                        let _ = backend.reassert_surface_z_order(handle.as_raw(), surf);
+                    }
+                    Message::Noop
+                }));
+            }
         }
         Task::batch(tasks)
     }
@@ -430,14 +867,16 @@ impl VeilDaemon {
                 scale_factor: 1.0,
             });
 
-        // 1. Reconcile Hud surface.
-        let hud_ids: Vec<window::Id> = self
-            .windows
-            .iter()
-            .filter(|(_, m)| m.surface == SurfaceKind::Hud)
-            .map(|(id, _)| *id)
-            .collect();
-        if self.hud_enabled && hud_ids.is_empty() {
+        let hud_open = self.windows.values().any(|r| {
+            matches!(
+                r,
+                WindowRole::Surface {
+                    surface: SurfaceKind::Hud,
+                    ..
+                }
+            )
+        });
+        if self.hud_enabled && !hud_open {
             let w = self.config.surfaces.hud_width.max(220) as f32;
             let h = self.config.surfaces.hud_height.max(140) as f32;
             let margin = self.config.surfaces.hud_margin as f32;
@@ -469,7 +908,7 @@ impl VeilDaemon {
             let (id, task) = window::open(settings);
             self.windows.insert(
                 id,
-                WindowMeta {
+                WindowRole::Surface {
                     surface: SurfaceKind::Hud,
                     monitor: primary.clone(),
                     policy: SurfaceWindowPolicy::hud(
@@ -479,21 +918,20 @@ impl VeilDaemon {
                 },
             );
             tasks.push(task.map(Message::WindowOpened));
-        } else if !self.hud_enabled {
-            for id in hud_ids {
-                self.windows.remove(&id);
-                tasks.push(window::close(id));
-            }
+        } else if !self.hud_enabled && hud_open {
+            tasks.push(self.close_surface_windows(SurfaceKind::Hud));
         }
 
-        // 2. Reconcile Desktop bottom-most surface.
-        let desktop_ids: Vec<window::Id> = self
-            .windows
-            .iter()
-            .filter(|(_, m)| m.surface == SurfaceKind::Desktop)
-            .map(|(id, _)| *id)
-            .collect();
-        if self.desktop_enabled && desktop_ids.is_empty() {
+        let desktop_open = self.windows.values().any(|r| {
+            matches!(
+                r,
+                WindowRole::Surface {
+                    surface: SurfaceKind::Desktop,
+                    ..
+                }
+            )
+        });
+        if self.desktop_enabled && !desktop_open {
             let settings = window::Settings {
                 size: Size::new(primary.width as f32, primary.height as f32),
                 position: window::Position::Specific(Point::new(
@@ -510,7 +948,7 @@ impl VeilDaemon {
             let (id, task) = window::open(settings);
             self.windows.insert(
                 id,
-                WindowMeta {
+                WindowRole::Surface {
                     surface: SurfaceKind::Desktop,
                     monitor: primary,
                     policy: SurfaceWindowPolicy::desktop(
@@ -519,11 +957,8 @@ impl VeilDaemon {
                 },
             );
             tasks.push(task.map(Message::WindowOpened));
-        } else if !self.desktop_enabled {
-            for id in desktop_ids {
-                self.windows.remove(&id);
-                tasks.push(window::close(id));
-            }
+        } else if !self.desktop_enabled && desktop_open {
+            tasks.push(self.close_surface_windows(SurfaceKind::Desktop));
         }
 
         Task::batch(tasks)
@@ -535,12 +970,20 @@ impl VeilDaemon {
         }
 
         if self.config.security.password_hash.is_none() {
-            warn!("refusing to lock: no password configured yet (run `veil passwd`)");
+            warn!(
+                "refusing to lock: no password configured yet (run `veil passwd` or set in Security tab)"
+            );
+            self.manager_form.notice = Some((
+                "Cannot lock: set a password in the Security tab first!".into(),
+                true,
+            ));
             self.hub.push_log(LogEntry {
-                timestamp: chrono::Utc::now(),
+                timestamp: Utc::now(),
                 source: "security".into(),
                 level: LogLevel::Warn,
-                message: "Cannot lock: no password configured. Run `veil passwd` first.".into(),
+                message:
+                    "Cannot lock: no password configured. Set one in Security tab or `veil passwd`."
+                        .into(),
             });
             return Task::none();
         }
@@ -577,7 +1020,7 @@ impl VeilDaemon {
             }
         }
 
-        // Close any unlocked HUD / Desktop windows cleanly before displaying Lock surfaces.
+        // Close Manager, Preview, HUD, and Desktop windows cleanly before Lock surfaces open.
         let mut tasks: Vec<Task<Message>> = self
             .windows
             .drain()
@@ -598,7 +1041,7 @@ impl VeilDaemon {
         self.feedback_is_error = false;
         self.hub.set_locked(true, mode, watchdog_armed);
         self.hub.push_log(LogEntry {
-            timestamp: chrono::Utc::now(),
+            timestamp: Utc::now(),
             source: "veil".into(),
             level: LogLevel::Info,
             message: format!(
@@ -607,8 +1050,7 @@ impl VeilDaemon {
                 monitors.len()
             ),
         });
-        self.snapshot = self.hub.snapshot();
-        self.refresh_cached_layouts();
+        self.refresh_cached_state();
 
         for monitor in monitors {
             let settings = window::Settings {
@@ -628,7 +1070,7 @@ impl VeilDaemon {
             let (id, task) = window::open(settings);
             self.windows.insert(
                 id,
-                WindowMeta {
+                WindowRole::Surface {
                     surface: SurfaceKind::Lock,
                     monitor,
                     policy: SurfaceWindowPolicy::lock(mode),
@@ -704,12 +1146,12 @@ impl VeilDaemon {
 
         self.hub.set_locked(false, self.lock_mode, false);
         self.hub.push_log(LogEntry {
-            timestamp: chrono::Utc::now(),
+            timestamp: Utc::now(),
             source: "veil".into(),
             level: LogLevel::Success,
             message: "Workspace unlocked".into(),
         });
-        self.snapshot = self.hub.snapshot();
+        self.refresh_cached_state();
 
         let close_tasks: Vec<Task<Message>> = self
             .windows
@@ -748,7 +1190,7 @@ impl VeilDaemon {
                     );
                 }
                 self.config = cfg;
-                self.refresh_cached_layouts();
+                self.refresh_cached_state();
                 info!(theme = %self.theme.name, "reloaded Veil config, surfaces, and theme");
                 if !self.locked {
                     return self.sync_unlocked_surfaces();
@@ -760,6 +1202,83 @@ impl VeilDaemon {
         }
         Task::none()
     }
+}
+
+fn seed_demo_data(hub: &StateHub) {
+    hub.upsert_agent(AgentReport {
+        id: "claude-code-1".into(),
+        title: "Claude Code · Auth Refactor".into(),
+        source: Some("cli".into()),
+        status: AgentStatus::Running,
+        progress: Some(72.0),
+        step: Some("Running integration test suite (41/57 passed)...".into()),
+        tags: vec!["rust".into(), "backend".into()],
+        ttl_secs: Some(600),
+        pinned: true,
+        started_at: Utc::now(),
+        updated_at: Utc::now(),
+    });
+    hub.upsert_agent(AgentReport {
+        id: "cua-browser-1".into(),
+        title: "Computer-Use Agent · Staging QA".into(),
+        source: Some("computer-use".into()),
+        status: AgentStatus::WaitingAttention,
+        progress: Some(88.0),
+        step: Some("Checkout modal ready — waiting for human confirmation".into()),
+        tags: vec!["gui".into(), "qa".into()],
+        ttl_secs: None,
+        pinned: false,
+        started_at: Utc::now(),
+        updated_at: Utc::now(),
+    });
+    hub.upsert_agent(AgentReport {
+        id: "index-sync".into(),
+        title: "Vector Index Rebuild".into(),
+        source: Some("worker".into()),
+        status: AgentStatus::Done,
+        progress: Some(100.0),
+        step: Some("Indexed 14,820 chunks in 38s".into()),
+        tags: vec!["rag".into()],
+        ttl_secs: None,
+        pinned: false,
+        started_at: Utc::now(),
+        updated_at: Utc::now(),
+    });
+    hub.upsert_widget(WidgetItem {
+        id: "gpu-vram".into(),
+        label: "GPU VRAM".into(),
+        value: "14.2 / 24 GB".into(),
+        subtext: Some("Local LLM + CUA Vision".into()),
+        progress: Some(59.2),
+        tone: WidgetTone::Info,
+        priority: 20,
+        ttl_secs: None,
+        updated_at: Utc::now(),
+    });
+    hub.upsert_widget(WidgetItem {
+        id: "tokens".into(),
+        label: "SESSION TOKENS".into(),
+        value: "184.2k".into(),
+        subtext: Some("Est. $0.42".into()),
+        progress: None,
+        tone: WidgetTone::Success,
+        priority: 10,
+        ttl_secs: None,
+        updated_at: Utc::now(),
+    });
+    hub.publish_channel(ChannelEntry {
+        namespace: "agent-radar".into(),
+        key: "demo_status".into(),
+        value: serde_json::json!("active"),
+        ttl_secs: Some(300),
+        updated_at: Utc::now(),
+    });
+    hub.push_log(LogEntry {
+        timestamp: Utc::now(),
+        source: "cua-browser-1".into(),
+        level: LogLevel::Warn,
+        message: "Paused before clicking Submit Order; awaiting human approval".into(),
+    });
 }
 
 struct HubSubData(StateHub);
