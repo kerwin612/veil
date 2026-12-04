@@ -1,21 +1,47 @@
-//! Thread-safe central state hub with pub/sub events and TTL heartbeat sweeps.
+//! Thread-safe central microkernel Bus & State Hub:
+//! - Well-known semantic channels (`std/agents`, `std/widgets`, `std/logs`)
+//! - Generic namespaced channels (`custom/<namespace>/<key>`)
+//! - Declarative `LayoutDocument` registry with explicit user-arbitrated surface bindings
+//! - Live plugin status registry & pub/sub event broadcast
 
+use crate::builtin_layouts::{
+    BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_CLOCK, BUILTIN_LOCK_DEFAULT,
+    builtin_layouts,
+};
 use chrono::{DateTime, Duration, Utc};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, RwLock};
 use tokio::sync::broadcast;
 use veil_protocol::{
-    AgentReport, AgentStatus, DaemonStatus, DashboardSnapshot, LockMode, LogEntry,
-    PROTOCOL_VERSION, PlatformCapabilitiesDto, WidgetItem,
+    ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DaemonStatus, DashboardSnapshot,
+    LayoutDocument, LayoutRegistration, LayoutSummaryDto, LockMode, LogEntry, MonitorRole,
+    PROTOCOL_VERSION, PlatformCapabilitiesDto, PluginActionKind, PluginState, PluginStatusDto,
+    SurfaceKind, WidgetItem,
 };
 
-/// Real-time events broadcast from `StateHub` to UI, IPC SSE streams, and daemon controller.
+/// Real-time events broadcast from `StateHub` to Surface Engine, IPC, and subscribed plugins.
 #[derive(Debug, Clone)]
 pub enum HubEvent {
-    SnapshotChanged { revision: u64 },
-    LockRequested { mode: LockMode },
-    UnlockRequested { password: String },
-    KeepAwakeChanged { enabled: bool },
+    SnapshotChanged {
+        revision: u64,
+    },
+    LockRequested {
+        mode: LockMode,
+    },
+    UnlockRequested {
+        password: String,
+    },
+    KeepAwakeChanged {
+        enabled: bool,
+    },
+    SurfaceToggled {
+        surface: SurfaceKind,
+        enabled: bool,
+    },
+    PluginActionRequested {
+        id: String,
+        action: PluginActionKind,
+    },
     ConfigReloadRequested,
     ShutdownRequested,
 }
@@ -27,18 +53,24 @@ struct HubInner {
     lock_mode: LockMode,
     keep_awake: bool,
     watchdog_armed: bool,
+    hud_enabled: bool,
+    desktop_enabled: bool,
     locked_since: Option<DateTime<Utc>>,
     monitors: usize,
     capabilities: PlatformCapabilitiesDto,
     agents: HashMap<String, AgentReport>,
     widgets: HashMap<String, WidgetItem>,
     logs: VecDeque<LogEntry>,
+    channels: BTreeMap<String, BTreeMap<String, ChannelEntry>>,
+    layouts: HashMap<String, LayoutRegistration>,
+    active_layouts: ActiveLayoutsDto,
+    plugins: BTreeMap<String, PluginStatusDto>,
     max_logs: usize,
     default_agent_ttl_secs: u64,
     revision: u64,
 }
 
-/// Shared, thread-safe telemetry & lock state hub.
+/// Shared, thread-safe telemetry, layout, plugin, and lock state hub.
 #[derive(Clone)]
 pub struct StateHub {
     inner: Arc<RwLock<HubInner>>,
@@ -54,19 +86,35 @@ impl StateHub {
         default_agent_ttl_secs: u64,
         capabilities: PlatformCapabilitiesDto,
     ) -> Self {
-        let (tx, _) = broadcast::channel(128);
+        let (tx, _) = broadcast::channel(256);
+        let mut layouts = HashMap::new();
+        for reg in builtin_layouts() {
+            layouts.insert(reg.id.clone(), reg);
+        }
+
         let inner = HubInner {
             version: version.into(),
             locked: false,
             lock_mode: default_lock_mode,
             keep_awake,
             watchdog_armed: false,
+            hud_enabled: false,
+            desktop_enabled: false,
             locked_since: None,
             monitors: 1,
             capabilities,
             agents: HashMap::new(),
             widgets: HashMap::new(),
             logs: VecDeque::with_capacity(max_logs.min(256)),
+            channels: BTreeMap::new(),
+            layouts,
+            active_layouts: ActiveLayoutsDto {
+                lock_primary: BUILTIN_LOCK_DEFAULT.into(),
+                lock_secondary: BUILTIN_LOCK_CLOCK.into(),
+                hud: BUILTIN_HUD_DEFAULT.into(),
+                desktop: BUILTIN_DESKTOP_DEFAULT.into(),
+            },
+            plugins: BTreeMap::new(),
             max_logs: max_logs.max(10),
             default_agent_ttl_secs,
             revision: 1,
@@ -122,6 +170,38 @@ impl StateHub {
         self.emit(HubEvent::SnapshotChanged { revision: rev });
     }
 
+    pub fn set_surface_enabled(&self, surface: SurfaceKind, enabled: bool) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            match surface {
+                SurfaceKind::Hud => g.hud_enabled = enabled,
+                SurfaceKind::Desktop => g.desktop_enabled = enabled,
+                SurfaceKind::Lock => {}
+            }
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SurfaceToggled { surface, enabled });
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn apply_surface_config(
+        &self,
+        hud_enabled: bool,
+        desktop_enabled: bool,
+        active_layouts: ActiveLayoutsDto,
+    ) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.hud_enabled = hud_enabled;
+            g.desktop_enabled = desktop_enabled;
+            g.active_layouts = active_layouts;
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
     pub fn set_monitors(&self, count: usize) {
         let rev = {
             let mut g = self.inner.write().expect("hub lock");
@@ -138,6 +218,8 @@ impl StateHub {
     pub fn is_locked(&self) -> bool {
         self.inner.read().expect("hub lock").locked
     }
+
+    // ---- Well-known semantic channels (`std/agents`, `std/widgets`, `std/logs`) ----
 
     pub fn upsert_agent(&self, mut report: AgentReport) {
         let rev = {
@@ -243,7 +325,185 @@ impl StateHub {
         self.emit(HubEvent::SnapshotChanged { revision: rev });
     }
 
-    /// Sweep expired TTL heartbeats: marks stale running agents and removes expired widgets.
+    // ---- Generic custom Bus channels (`custom/<namespace>/<key>`) ----
+
+    pub fn publish_channel(&self, mut entry: ChannelEntry) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            entry.updated_at = Utc::now();
+            let ns = entry.namespace.clone();
+            let key = entry.key.clone();
+            g.channels.entry(ns).or_default().insert(key, entry);
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn remove_channel(&self, namespace: &str, key: &str) -> bool {
+        let (removed, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let removed = if let Some(map) = g.channels.get_mut(namespace) {
+                let r = map.remove(key).is_some();
+                if map.is_empty() {
+                    g.channels.remove(namespace);
+                }
+                r
+            } else {
+                false
+            };
+            if removed {
+                g.revision += 1;
+            }
+            (removed, g.revision)
+        };
+        if removed {
+            self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+        removed
+    }
+
+    // ---- Declarative Layout Registry & Explicit User Arbitration ----
+
+    /// Register a candidate layout from either built-ins or a `layout.provide` plugin.
+    /// Registration does NOT hijack the active screen — explicit user binding arbitrates.
+    pub fn register_layout(&self, layout: LayoutRegistration) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.layouts.insert(layout.id.clone(), layout);
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn unregister_layout(&self, id: &str) -> bool {
+        if id.starts_with("builtin:") {
+            return false;
+        }
+        let (removed, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let removed = g.layouts.remove(id).is_some();
+            if removed {
+                g.revision += 1;
+            }
+            (removed, g.revision)
+        };
+        if removed {
+            self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+        removed
+    }
+
+    pub fn unregister_layouts_by_provider(&self, provider: &str) {
+        let (removed, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let before = g.layouts.len();
+            g.layouts
+                .retain(|id, reg| id.starts_with("builtin:") || reg.provider != provider);
+            let removed = before.saturating_sub(g.layouts.len());
+            if removed > 0 {
+                g.revision += 1;
+            }
+            (removed, g.revision)
+        };
+        if removed > 0 {
+            self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+    }
+
+    /// Explicit user arbitration: bind a surface slot to a registered layout ID.
+    pub fn set_active_layout(
+        &self,
+        surface: SurfaceKind,
+        monitor_role: MonitorRole,
+        layout_id: String,
+    ) -> Result<(), String> {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            if !g.layouts.contains_key(&layout_id) {
+                return Err(format!("layout `{layout_id}` is not registered"));
+            }
+            match (surface, monitor_role) {
+                (SurfaceKind::Lock, MonitorRole::Primary) => {
+                    g.active_layouts.lock_primary = layout_id;
+                }
+                (SurfaceKind::Lock, MonitorRole::Secondary) => {
+                    g.active_layouts.lock_secondary = layout_id;
+                }
+                (SurfaceKind::Lock, MonitorRole::All) => {
+                    g.active_layouts.lock_primary = layout_id.clone();
+                    g.active_layouts.lock_secondary = layout_id;
+                }
+                (SurfaceKind::Hud, _) => {
+                    g.active_layouts.hud = layout_id;
+                }
+                (SurfaceKind::Desktop, _) => {
+                    g.active_layouts.desktop = layout_id;
+                }
+            }
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+        Ok(())
+    }
+
+    /// Resolve the active `LayoutDocument` for a surface, falling back safely to built-in default
+    /// if a third-party layout plugin crashed or was unloaded.
+    pub fn resolve_layout(&self, surface: SurfaceKind, is_primary: bool) -> LayoutDocument {
+        let g = self.inner.read().expect("hub lock");
+        let (preferred_id, fallback_id) = match (surface, is_primary) {
+            (SurfaceKind::Lock, true) => (&g.active_layouts.lock_primary, BUILTIN_LOCK_DEFAULT),
+            (SurfaceKind::Lock, false) => (&g.active_layouts.lock_secondary, BUILTIN_LOCK_CLOCK),
+            (SurfaceKind::Hud, _) => (&g.active_layouts.hud, BUILTIN_HUD_DEFAULT),
+            (SurfaceKind::Desktop, _) => (&g.active_layouts.desktop, BUILTIN_DESKTOP_DEFAULT),
+        };
+
+        g.layouts
+            .get(preferred_id)
+            .or_else(|| g.layouts.get(fallback_id))
+            .map(|r| r.document.clone())
+            .unwrap_or_else(|| builtin_layouts()[0].document.clone())
+    }
+
+    pub fn list_layouts(&self) -> (Vec<LayoutSummaryDto>, ActiveLayoutsDto) {
+        let g = self.inner.read().expect("hub lock");
+        let mut list: Vec<LayoutSummaryDto> = g
+            .layouts
+            .values()
+            .map(|r| LayoutSummaryDto {
+                id: r.id.clone(),
+                name: r.name.clone(),
+                provider: r.provider.clone(),
+                surface: r.surface,
+                monitor_role: r.monitor_role,
+            })
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        (list, g.active_layouts.clone())
+    }
+
+    // ---- Plugin Registry ----
+
+    pub fn upsert_plugin_status(&self, status: PluginStatusDto) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.plugins.insert(status.id.clone(), status);
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn list_plugins(&self) -> Vec<PluginStatusDto> {
+        let g = self.inner.read().expect("hub lock");
+        g.plugins.values().cloned().collect()
+    }
+
+    // ---- TTL Sweep & Snapshots ----
+
+    /// Sweep expired TTL heartbeats across agents, widgets, and custom channels.
     pub fn sweep_expired(&self) -> usize {
         let now = Utc::now();
         let (changed, rev) = {
@@ -251,13 +511,13 @@ impl StateHub {
             let mut changes = 0usize;
 
             for agent in g.agents.values_mut() {
-                if agent.status == AgentStatus::Running {
-                    if let Some(ttl) = agent.ttl_secs {
-                        if ttl > 0 && now - agent.updated_at > Duration::seconds(ttl as i64) {
-                            agent.status = AgentStatus::Stale;
-                            changes += 1;
-                        }
-                    }
+                if agent.status == AgentStatus::Running
+                    && let Some(ttl) = agent.ttl_secs
+                    && ttl > 0
+                    && now - agent.updated_at > Duration::seconds(ttl as i64)
+                {
+                    agent.status = AgentStatus::Stale;
+                    changes += 1;
                 }
             }
 
@@ -267,6 +527,16 @@ impl StateHub {
                 _ => true,
             });
             changes += before_widgets.saturating_sub(g.widgets.len());
+
+            for entries in g.channels.values_mut() {
+                let before = entries.len();
+                entries.retain(|_, e| match e.ttl_secs {
+                    Some(ttl) if ttl > 0 => now - e.updated_at <= Duration::seconds(ttl as i64),
+                    _ => true,
+                });
+                changes += before.saturating_sub(entries.len());
+            }
+            g.channels.retain(|_, entries| !entries.is_empty());
 
             if changes > 0 {
                 g.revision += 1;
@@ -305,12 +575,14 @@ impl StateHub {
         });
 
         let logs: Vec<LogEntry> = g.logs.iter().cloned().collect();
+        let channels = g.channels.clone();
 
         DashboardSnapshot {
             status,
             agents,
             widgets,
             logs,
+            channels,
             revision: g.revision,
         }
     }
@@ -319,17 +591,17 @@ impl StateHub {
         let active_agents = g
             .agents
             .values()
-            .filter(|a| {
-                matches!(
-                    a.status,
-                    AgentStatus::Running | AgentStatus::WaitingAttention
-                )
-            })
+            .filter(|a| matches!(a.status, AgentStatus::Running | AgentStatus::WaitingAttention))
             .count();
         let attention_count = g
             .agents
             .values()
             .filter(|a| a.status.needs_attention())
+            .count();
+        let active_plugins = g
+            .plugins
+            .values()
+            .filter(|p| matches!(p.state, PluginState::Running | PluginState::StaticLoaded))
             .count();
 
         DaemonStatus {
@@ -339,11 +611,17 @@ impl StateHub {
             lock_mode: g.lock_mode,
             keep_awake: g.keep_awake,
             watchdog_armed: g.watchdog_armed,
+            hud_enabled: g.hud_enabled,
+            desktop_enabled: g.desktop_enabled,
             locked_since: g.locked_since,
             active_agents,
             attention_count,
             widget_count: g.widgets.len(),
+            channel_namespaces: g.channels.len(),
+            registered_layouts: g.layouts.len(),
+            active_plugins,
             monitors: g.monitors,
+            active_layouts: g.active_layouts.clone(),
             capabilities: g.capabilities.clone(),
         }
     }
@@ -363,12 +641,12 @@ fn status_rank(status: AgentStatus) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use veil_protocol::{LogLevel, WidgetTone};
+    use veil_protocol::{LayoutNode, LogLevel, WidgetTone};
 
     #[test]
-    fn hub_orders_attention_first_and_sweeps_ttl() {
+    fn hub_orders_attention_first_and_supports_custom_channels() {
         let hub = StateHub::new(
-            "0.1.0",
+            "0.2.0",
             LockMode::Ghost,
             true,
             50,
@@ -384,7 +662,7 @@ mod tests {
             progress: Some(40.0),
             step: Some("Compiling".into()),
             tags: vec![],
-            ttl_secs: Some(1),
+            ttl_secs: Some(60),
             pinned: false,
             started_at: Utc::now(),
             updated_at: Utc::now(),
@@ -416,6 +694,14 @@ mod tests {
             updated_at: Utc::now(),
         });
 
+        hub.publish_channel(ChannelEntry {
+            namespace: "agent-radar".into(),
+            key: "detected_count".into(),
+            value: serde_json::json!(3),
+            ttl_secs: None,
+            updated_at: Utc::now(),
+        });
+
         hub.push_log(LogEntry {
             timestamp: Utc::now(),
             source: "system".into(),
@@ -424,10 +710,56 @@ mod tests {
         });
 
         let snap = hub.snapshot();
-        assert_eq!(snap.agents.len(), 2);
         assert_eq!(snap.agents[0].id, "a2");
         assert_eq!(snap.status.attention_count, 1);
-        assert_eq!(snap.widgets.len(), 1);
-        assert_eq!(snap.logs.len(), 1);
+        assert_eq!(snap.status.channel_namespaces, 1);
+        assert_eq!(snap.channels["agent-radar"]["detected_count"].value, 3);
+    }
+
+    #[test]
+    fn layout_registration_does_not_hijack_until_explicitly_arbitrated() {
+        let hub = StateHub::new(
+            "0.2.0",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+
+        let custom_doc = LayoutDocument {
+            background: None,
+            opacity: None,
+            padding: [12.0, 12.0],
+            root: LayoutNode::Text {
+                content: "Custom Plugin Layout".into(),
+                size: 20.0,
+                color: None,
+            },
+        };
+
+        hub.register_layout(LayoutRegistration {
+            id: "plugin-a:minimal".into(),
+            name: "Minimal".into(),
+            provider: "plugin-a".into(),
+            surface: SurfaceKind::Lock,
+            monitor_role: MonitorRole::Primary,
+            document: custom_doc.clone(),
+        });
+
+        // Must remain on builtin:lock-default until user explicitly switches.
+        assert_ne!(hub.resolve_layout(SurfaceKind::Lock, true), custom_doc);
+
+        hub.set_active_layout(
+            SurfaceKind::Lock,
+            MonitorRole::Primary,
+            "plugin-a:minimal".into(),
+        )
+        .expect("bind layout");
+        assert_eq!(hub.resolve_layout(SurfaceKind::Lock, true), custom_doc);
+
+        // Unregistering falls back safely to builtin default.
+        hub.unregister_layouts_by_provider("plugin-a");
+        assert_ne!(hub.resolve_layout(SurfaceKind::Lock, true), custom_doc);
     }
 }

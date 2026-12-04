@@ -1,5 +1,8 @@
-//! TOML configuration management for Veil.
+//! TOML configuration management for Veil (surfaces, layout arbitration, plugins, security).
 
+use crate::builtin_layouts::{
+    BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_CLOCK, BUILTIN_LOCK_DEFAULT,
+};
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -27,6 +30,16 @@ pub enum SecondaryMonitorMode {
     Logs,
     Blackout,
     Mirror,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudAnchor {
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,7 +134,7 @@ impl Default for IpcConfig {
 pub struct DisplayConfig {
     /// Built-in preset (`obsidian`, `aurora`, `amber`) or path to a custom `theme.toml`.
     pub theme: String,
-    /// What secondary monitors display while locked.
+    /// Legacy convenience fallback for secondary monitor when `lock_secondary_layout` is default.
     pub secondary_mode: SecondaryMonitorMode,
     /// Show live seconds on the lock screen clock.
     pub show_seconds: bool,
@@ -143,6 +156,74 @@ impl Default for DisplayConfig {
     }
 }
 
+/// Multi-surface display policies and explicit user-arbitrated layout bindings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurfacesConfig {
+    /// Show the compact always-on-top Ghost HUD while unlocked.
+    pub hud_enabled: bool,
+    pub hud_width: u32,
+    pub hud_height: u32,
+    pub hud_margin: i32,
+    pub hud_anchor: HudAnchor,
+    /// Exclude the floating HUD from screen capture (OBS/Zoom/Teams/Computer-Use).
+    pub hud_capture_excluded: bool,
+    /// Make the floating HUD click-through so it never blocks mouse clicks underneath.
+    pub hud_click_through: bool,
+
+    /// Show the bottom-most desktop ambient board (`HWND_BOTTOM`) while unlocked.
+    pub desktop_enabled: bool,
+    pub desktop_capture_excluded: bool,
+
+    /// Explicit user layout arbitration per surface (can point to `builtin:*` or `<plugin>:<id>`).
+    pub lock_primary_layout: String,
+    pub lock_secondary_layout: String,
+    pub hud_layout: String,
+    pub desktop_layout: String,
+}
+
+impl Default for SurfacesConfig {
+    fn default() -> Self {
+        Self {
+            hud_enabled: false,
+            hud_width: 380,
+            hud_height: 360,
+            hud_margin: 24,
+            hud_anchor: HudAnchor::TopRight,
+            hud_capture_excluded: true,
+            hud_click_through: true,
+            desktop_enabled: false,
+            desktop_capture_excluded: false,
+            lock_primary_layout: BUILTIN_LOCK_DEFAULT.into(),
+            lock_secondary_layout: BUILTIN_LOCK_CLOCK.into(),
+            hud_layout: BUILTIN_HUD_DEFAULT.into(),
+            desktop_layout: BUILTIN_DESKTOP_DEFAULT.into(),
+        }
+    }
+}
+
+/// Plugin supervisor configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PluginsConfig {
+    /// Enable automatic discovery and execution of plugins on daemon startup.
+    pub enabled: bool,
+    /// Plugin IDs explicitly disabled by the user.
+    pub disabled: Vec<String>,
+    /// Optional additional plugin search directories.
+    pub extra_dirs: Vec<String>,
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            disabled: Vec::new(),
+            extra_dirs: Vec::new(),
+        }
+    }
+}
+
 /// Complete persisted configuration for Veil (`config.toml`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -151,6 +232,8 @@ pub struct VeilConfig {
     pub security: SecurityConfig,
     pub ipc: IpcConfig,
     pub display: DisplayConfig,
+    pub surfaces: SurfacesConfig,
+    pub plugins: PluginsConfig,
 }
 
 impl VeilConfig {
@@ -169,6 +252,10 @@ impl VeilConfig {
 
     pub fn default_theme_path() -> Result<PathBuf, ConfigError> {
         Ok(Self::config_dir()?.join("theme.toml"))
+    }
+
+    pub fn default_plugins_dir() -> Result<PathBuf, ConfigError> {
+        Ok(Self::config_dir()?.join("plugins"))
     }
 
     /// Load configuration from disk, creating a default file if it does not exist yet.
@@ -206,5 +293,7 @@ mod tests {
         assert_eq!(parsed.general.lock_hotkey, "Ctrl+Alt+L");
         assert!(parsed.security.fallback_lock_on_kill);
         assert_eq!(parsed.ipc.pipe_name, DEFAULT_IPC_NAME);
+        assert_eq!(parsed.surfaces.lock_primary_layout, BUILTIN_LOCK_DEFAULT);
+        assert!(parsed.plugins.enabled);
     }
 }
