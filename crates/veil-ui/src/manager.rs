@@ -399,28 +399,8 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
     })
     .on_press(ManagerAction::ToggleKeepAwake(!awake_on));
 
-    let mon_count = data.snapshot.status.monitors;
-    let display_unit = if mon_count == 1 {
-        "display"
-    } else {
-        "displays"
-    };
-    let footer_meta = container(
-        column![
-            text(format!("{mon_count} {display_unit} · {}", data.theme.name))
-                .size(11)
-                .color(pal.text_muted),
-            text("Closing hides to system tray")
-                .size(11)
-                .color(with_alpha(pal.text_muted, 0.78)),
-        ]
-        .spacing(2),
-    )
-    .padding(Padding::from([2, 10]))
-    .width(Length::Fill);
-
-    let footer = column![keep_awake_btn, hairline(pal), footer_meta]
-        .spacing(10)
+    let footer = column![hairline(pal), keep_awake_btn]
+        .spacing(12)
         .width(Length::Fill);
 
     let col = column![
