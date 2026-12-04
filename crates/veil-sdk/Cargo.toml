@@ -1,0 +1,16 @@
+[package]
+name = "veil-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Official Rust SDK for building Veil microkernel plugins (bidirectional stdio JSON-RPC, Bus pub/sub, UI action callbacks, and PixelGrid canvas builder)."
+
+[dependencies]
+veil-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+
+[lints]
+workspace = true

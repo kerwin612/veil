@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/veil-protocol",
+    "crates/veil-sdk",
     "crates/veil-core",
     "crates/veil-platform",
     "crates/veil-watchdog",
@@ -11,6 +12,7 @@ members = [
     "crates/veil",
     "plugins/agent-radar",
     "plugins/system-metrics",
+    "plugins/busy-coder",
 ]
 
 [workspace.package]
@@ -32,6 +34,7 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 veil-protocol = { path = "crates/veil-protocol" }
+veil-sdk = { path = "crates/veil-sdk" }
 veil-core = { path = "crates/veil-core" }
 veil-platform = { path = "crates/veil-platform" }
 veil-watchdog = { path = "crates/veil-watchdog" }
