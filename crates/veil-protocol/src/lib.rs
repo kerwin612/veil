@@ -1,7 +1,21 @@
-//! Versioned v1 protocol for Veil IPC, HTTP telemetry, and CLI communication.
+//! Versioned v1 protocol for Veil IPC, HTTP telemetry, generic Bus channels,
+//! declarative GPU layouts, and plugin JSON-RPC communication.
+
+pub mod layout;
+pub mod plugin;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub use layout::{
+    ColorSpec, LayoutAlign, LayoutDocument, LayoutLength, LayoutNode, LayoutRegistration,
+    MonitorRole, SurfaceKind,
+};
+pub use plugin::{
+    HostToPluginMessage, PluginActionKind, PluginPermission, PluginState, PluginStatusDto,
+    PluginToHostMessage,
+};
 
 /// Current wire protocol version.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -12,7 +26,7 @@ pub const DEFAULT_IPC_NAME: &str = "veil-daemon-v1";
 /// Default local HTTP telemetry bind address (loopback only).
 pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:17420";
 
-/// Lifecycle status of a background or computer-use agent task.
+/// Lifecycle status of a background or computer-use agent task (`std/agents` contract).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStatus {
@@ -45,7 +59,7 @@ impl AgentStatus {
     }
 }
 
-/// Telemetry payload representing an agent task card on the lock screen.
+/// Telemetry payload representing an agent task card (`std/agents` contract).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentReport {
     pub id: String,
@@ -92,7 +106,7 @@ pub enum WidgetTone {
     Danger,
 }
 
-/// Generic declarative widget pushed by external scripts, collectors, or agents.
+/// Generic declarative widget (`std/widgets` contract).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WidgetItem {
     pub id: String,
@@ -121,7 +135,7 @@ impl WidgetItem {
     }
 }
 
-/// Severity for lock screen activity log lines.
+/// Severity for activity log lines (`std/logs` contract).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
@@ -132,7 +146,7 @@ pub enum LogLevel {
     Error,
 }
 
-/// Single line shown in the lock screen live log stream.
+/// Single line shown in the live activity log stream.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
     #[serde(default = "Utc::now")]
@@ -143,12 +157,24 @@ pub struct LogEntry {
     pub message: String,
 }
 
+/// Generic namespaced Bus entry (`custom/<namespace>/<key>`).
+/// Enables arbitrary plugins to exchange domain-specific payloads without modifying Veil core.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelEntry {
+    pub namespace: String,
+    pub key: String,
+    pub value: serde_json::Value,
+    #[serde(default)]
+    pub ttl_secs: Option<u64>,
+    #[serde(default = "Utc::now")]
+    pub updated_at: DateTime<Utc>,
+}
+
 /// How the lock overlay interacts with underlying GUI / computer-use agents.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LockMode {
     /// Excluded from screen capture + click-through + `INJECTED` input pass-through.
-    /// Ideal when computer-use agents need to see and click the underlying desktop.
     #[default]
     Ghost,
     /// Opaque topmost overlay that blocks all input (both physical and simulated).
@@ -166,8 +192,19 @@ pub struct PlatformCapabilitiesDto {
     pub secure_desktop_detection: bool,
     pub system_hard_lock_fallback: bool,
     pub dual_process_watchdog: bool,
+    pub hud_surface: bool,
+    pub desktop_bottom_surface: bool,
     #[serde(default)]
     pub notes: Vec<String>,
+}
+
+/// Active layout summary per surface.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveLayoutsDto {
+    pub lock_primary: String,
+    pub lock_secondary: String,
+    pub hud: String,
+    pub desktop: String,
 }
 
 /// Summary status returned by `veil status` and `/api/v1/status`.
@@ -179,21 +216,30 @@ pub struct DaemonStatus {
     pub lock_mode: LockMode,
     pub keep_awake: bool,
     pub watchdog_armed: bool,
+    pub hud_enabled: bool,
+    pub desktop_enabled: bool,
     pub locked_since: Option<DateTime<Utc>>,
     pub active_agents: usize,
     pub attention_count: usize,
     pub widget_count: usize,
+    pub channel_namespaces: usize,
+    pub registered_layouts: usize,
+    pub active_plugins: usize,
     pub monitors: usize,
+    pub active_layouts: ActiveLayoutsDto,
     pub capabilities: PlatformCapabilitiesDto,
 }
 
-/// Full read-only state snapshot consumed by the lock screen renderer and remote viewers.
+/// Full read-only state snapshot consumed by the Surface Engine and subscribed plugins.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DashboardSnapshot {
     pub status: DaemonStatus,
     pub agents: Vec<AgentReport>,
     pub widgets: Vec<WidgetItem>,
     pub logs: Vec<LogEntry>,
+    /// Generic custom Bus channels grouped by `namespace -> key -> entry`.
+    #[serde(default)]
+    pub channels: BTreeMap<String, BTreeMap<String, ChannelEntry>>,
     pub revision: u64,
 }
 
@@ -238,6 +284,11 @@ pub enum IpcRequest {
     SetKeepAwake {
         enabled: bool,
     },
+    /// Enable or disable an unlocked surface (`hud` or `desktop`).
+    SetSurfaceEnabled {
+        surface: SurfaceKind,
+        enabled: bool,
+    },
     UpsertAgent {
         agent: AgentReport,
     },
@@ -255,8 +306,46 @@ pub enum IpcRequest {
         entry: LogEntry,
     },
     ClearLogs,
+    /// Publish arbitrary domain payload into `custom/<namespace>/<key>`.
+    PublishChannel {
+        entry: ChannelEntry,
+    },
+    RemoveChannel {
+        namespace: String,
+        key: String,
+    },
+    /// Register a candidate declarative GPU layout (`layout.provide` capability).
+    RegisterLayout {
+        layout: LayoutRegistration,
+    },
+    UnregisterLayout {
+        id: String,
+    },
+    ListLayouts,
+    /// Explicit user arbitration: bind a surface slot to a registered layout ID.
+    SetActiveLayout {
+        surface: SurfaceKind,
+        #[serde(default)]
+        monitor_role: MonitorRole,
+        layout_id: String,
+    },
+    ListPlugins,
+    PluginAction {
+        id: String,
+        action: PluginActionKind,
+    },
     ReloadConfig,
     Shutdown,
+}
+
+/// Summary descriptor for a registered layout (without dumping full AST when listing).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayoutSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub surface: SurfaceKind,
+    pub monitor_role: MonitorRole,
 }
 
 /// Responses emitted by the Veil daemon.
@@ -275,6 +364,13 @@ pub enum IpcResponse {
     },
     Snapshot {
         snapshot: DashboardSnapshot,
+    },
+    Layouts {
+        layouts: Vec<LayoutSummaryDto>,
+        active: ActiveLayoutsDto,
+    },
+    Plugins {
+        plugins: Vec<PluginStatusDto>,
     },
     Error {
         code: String,
@@ -325,5 +421,40 @@ mod tests {
         let parsed: RequestEnvelope = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(parsed.version, PROTOCOL_VERSION);
         assert_eq!(parsed, env);
+    }
+
+    #[test]
+    fn layout_document_unlock_hud_detection_works() {
+        let doc_with_hud = LayoutDocument {
+            background: None,
+            opacity: None,
+            padding: [16.0, 16.0],
+            root: LayoutNode::Column {
+                spacing: 8.0,
+                padding: [0.0, 0.0],
+                width: LayoutLength::Fill,
+                height: LayoutLength::Fill,
+                align: LayoutAlign::Start,
+                children: vec![LayoutNode::SlotClock {
+                    size: 48.0,
+                    show_date: true,
+                    show_seconds: true,
+                    align: LayoutAlign::Center,
+                }, LayoutNode::SlotUnlockHud],
+            },
+        };
+        assert!(doc_with_hud.contains_unlock_hud());
+
+        let doc_without_hud = LayoutDocument {
+            background: None,
+            opacity: None,
+            padding: [16.0, 16.0],
+            root: LayoutNode::Text {
+                content: "No HUD".into(),
+                size: 16.0,
+                color: None,
+            },
+        };
+        assert!(!doc_without_hud.contains_unlock_hud());
     }
 }

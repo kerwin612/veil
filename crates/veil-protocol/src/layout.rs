@@ -1,0 +1,308 @@
+//! Declarative GPU Layout AST (`LayoutDocument` & `LayoutNode`) shared by built-in
+//! surfaces and third-party Layout plugins for 100% native rendering parity.
+
+use serde::{Deserialize, Serialize};
+
+/// Which OS surface layer a layout targets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceKind {
+    /// Fullscreen multi-monitor privacy veil with InputGate + Watchdog armed.
+    #[default]
+    Lock,
+    /// Compact always-on-top floating Ghost HUD visible while unlocked.
+    Hud,
+    /// Bottom-most desktop ambient telemetry board pinned behind normal windows while unlocked.
+    Desktop,
+}
+
+impl SurfaceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Lock => "lock",
+            Self::Hud => "hud",
+            Self::Desktop => "desktop",
+        }
+    }
+}
+
+/// Which monitor role a layout binding applies to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorRole {
+    #[default]
+    Primary,
+    Secondary,
+    All,
+}
+
+/// Color reference: either a semantic theme token or an explicit `#RRGGBB` / `#RRGGBBAA` hex color.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorSpec {
+    BgPrimary,
+    BgSurface,
+    BgElevated,
+    Border,
+    TextPrimary,
+    TextSecondary,
+    TextMuted,
+    Accent,
+    Info,
+    Success,
+    Warn,
+    Danger,
+    Transparent,
+    Hex(String),
+}
+
+/// Flexible length specifier mapped directly to `iced::Length`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum LayoutLength {
+    #[default]
+    Shrink,
+    Fill,
+    FillPortion(u16),
+    Fixed(f32),
+}
+
+/// Cross-axis alignment mapped to `iced::Alignment`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+/// Complete declarative GPU layout document rendered natively by Veil's Surface Engine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutDocument {
+    /// Optional override for surface background color (defaults to theme `bg_primary`).
+    #[serde(default)]
+    pub background: Option<ColorSpec>,
+    /// Optional surface background opacity override in `[0.0, 1.0]`.
+    #[serde(default)]
+    pub opacity: Option<f32>,
+    /// Outer padding `[vertical, horizontal]` in logical pixels.
+    #[serde(default = "default_doc_padding")]
+    pub padding: [f32; 2],
+    /// Root layout tree node.
+    pub root: LayoutNode,
+}
+
+fn default_doc_padding() -> [f32; 2] {
+    [24.0, 32.0]
+}
+
+/// Declarative GPU layout node supporting arbitrary composition + live Bus data slots.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LayoutNode {
+    Column {
+        #[serde(default)]
+        spacing: f32,
+        #[serde(default)]
+        padding: [f32; 2],
+        #[serde(default)]
+        width: LayoutLength,
+        #[serde(default)]
+        height: LayoutLength,
+        #[serde(default)]
+        align: LayoutAlign,
+        #[serde(default)]
+        children: Vec<LayoutNode>,
+    },
+    Row {
+        #[serde(default)]
+        spacing: f32,
+        #[serde(default)]
+        padding: [f32; 2],
+        #[serde(default)]
+        width: LayoutLength,
+        #[serde(default)]
+        height: LayoutLength,
+        #[serde(default)]
+        align: LayoutAlign,
+        #[serde(default)]
+        children: Vec<LayoutNode>,
+    },
+    Card {
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default = "default_card_padding")]
+        padding: f32,
+        #[serde(default)]
+        width: LayoutLength,
+        #[serde(default)]
+        height: LayoutLength,
+        #[serde(default)]
+        background: Option<ColorSpec>,
+        #[serde(default)]
+        border: Option<ColorSpec>,
+        #[serde(default)]
+        radius: Option<f32>,
+        child: Box<LayoutNode>,
+    },
+    Scroll {
+        #[serde(default = "default_fill")]
+        width: LayoutLength,
+        #[serde(default = "default_fill")]
+        height: LayoutLength,
+        child: Box<LayoutNode>,
+    },
+    Spacer {
+        #[serde(default)]
+        width: LayoutLength,
+        #[serde(default)]
+        height: LayoutLength,
+    },
+    Divider {
+        #[serde(default)]
+        color: Option<ColorSpec>,
+        #[serde(default = "default_one")]
+        thickness: f32,
+    },
+    /// Static or template-interpolated text.
+    /// Supports `{{now.time}}`, `{{now.date}}`, `{{headline}}`, `{{monitor}}`,
+    /// `{{status.active_agents}}`, `{{status.attention_count}}`, `{{status.locked_elapsed}}`,
+    /// and `{{channel.<namespace>.<key>}}`.
+    Text {
+        content: String,
+        #[serde(default = "default_font_size")]
+        size: f32,
+        #[serde(default)]
+        color: Option<ColorSpec>,
+    },
+    Badge {
+        label: String,
+        #[serde(default)]
+        color: Option<ColorSpec>,
+    },
+    ProgressBar {
+        /// Literal percentage `[0.0, 100.0]` or template/channel binding handled at render time.
+        value: f32,
+        #[serde(default = "default_bar_girth")]
+        girth: f32,
+        #[serde(default)]
+        color: Option<ColorSpec>,
+    },
+    /// Built-in top status bar with mode, watchdog, keep-awake, attention pills, and elapsed time.
+    SlotStatusBar,
+    /// Live clock widget bound to local time.
+    SlotClock {
+        #[serde(default = "default_clock_size")]
+        size: f32,
+        #[serde(default = "default_true")]
+        show_date: bool,
+        #[serde(default = "default_true")]
+        show_seconds: bool,
+        #[serde(default)]
+        align: LayoutAlign,
+    },
+    /// Live `std/agents` list with optional filtering and compact rendering mode.
+    SlotAgentList {
+        #[serde(default)]
+        compact: bool,
+        #[serde(default)]
+        max_items: Option<usize>,
+        #[serde(default)]
+        filter_source: Option<String>,
+        #[serde(default)]
+        only_active: bool,
+        #[serde(default = "default_true")]
+        show_empty_hint: bool,
+    },
+    /// Live `std/widgets` metric cards.
+    SlotWidgetGrid {
+        #[serde(default)]
+        max_items: Option<usize>,
+        #[serde(default)]
+        compact: bool,
+    },
+    /// Live `std/logs` activity log stream.
+    SlotLogStream {
+        #[serde(default = "default_log_limit")]
+        limit: usize,
+        #[serde(default)]
+        filter_source: Option<String>,
+    },
+    /// Desensitized unlock HUD (displays password dot count + feedback only; never raw keys).
+    SlotUnlockHud,
+    /// Renders all key-value entries published to a custom Bus namespace (`custom/<namespace>`).
+    SlotChannelView {
+        namespace: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default = "default_channel_limit")]
+        max_items: usize,
+    },
+}
+
+fn default_card_padding() -> f32 {
+    16.0
+}
+fn default_fill() -> LayoutLength {
+    LayoutLength::Fill
+}
+fn default_one() -> f32 {
+    1.0
+}
+fn default_font_size() -> f32 {
+    14.0
+}
+fn default_bar_girth() -> f32 {
+    8.0
+}
+fn default_clock_size() -> f32 {
+    56.0
+}
+fn default_true() -> bool {
+    true
+}
+fn default_log_limit() -> usize {
+    16
+}
+fn default_channel_limit() -> usize {
+    12
+}
+
+/// Layout candidate registered by either Veil built-ins or a plugin with `layout.provide`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayoutRegistration {
+    /// Unique identifier, e.g. `builtin:lock-default` or `minimal-hud:lock`.
+    pub id: String,
+    /// Human-readable display name.
+    pub name: String,
+    /// Owning plugin ID (`"builtin"` for built-in defaults).
+    pub provider: String,
+    /// Target surface (`lock`, `hud`, `desktop`).
+    pub surface: SurfaceKind,
+    /// Preferred monitor role.
+    #[serde(default)]
+    pub monitor_role: MonitorRole,
+    /// Declarative GPU layout tree.
+    pub document: LayoutDocument,
+}
+
+impl LayoutDocument {
+    /// Returns true if any node in the tree includes `LayoutNode::SlotUnlockHud`.
+    pub fn contains_unlock_hud(&self) -> bool {
+        node_contains_unlock_hud(&self.root)
+    }
+}
+
+fn node_contains_unlock_hud(node: &LayoutNode) -> bool {
+    match node {
+        LayoutNode::SlotUnlockHud => true,
+        LayoutNode::Column { children, .. } | LayoutNode::Row { children, .. } => {
+            children.iter().any(node_contains_unlock_hud)
+        }
+        LayoutNode::Card { child, .. } | LayoutNode::Scroll { child, .. } => {
+            node_contains_unlock_hud(child)
+        }
+        _ => false,
+    }
+}
