@@ -129,15 +129,18 @@ impl DiscoveredPlugin {
         if let Ok(cur_exe) = std::env::current_exe()
             && let Some(bin_dir) = cur_exe.parent()
         {
-            let sibling = bin_dir.join(entry);
-            if sibling.exists() {
-                return Some(sibling);
-            }
-            #[cfg(target_os = "windows")]
-            {
-                let sibling_exe = bin_dir.join(format!("{entry}.exe"));
-                if sibling_exe.exists() {
-                    return Some(sibling_exe);
+            let candidates = [Some(bin_dir), bin_dir.parent()];
+            for candidate_dir in candidates.into_iter().flatten() {
+                let sibling = candidate_dir.join(entry);
+                if sibling.exists() {
+                    return Some(sibling);
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    let sibling_exe = candidate_dir.join(format!("{entry}.exe"));
+                    if sibling_exe.exists() {
+                        return Some(sibling_exe);
+                    }
                 }
             }
         }

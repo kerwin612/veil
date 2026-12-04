@@ -26,6 +26,7 @@ tracing-subscriber.workspace = true
 veil-core.workspace = true
 veil-ipc.workspace = true
 veil-platform.workspace = true
+veil-plugin.workspace = true
 veil-protocol.workspace = true
 veil-ui.workspace = true
 veil-watchdog.workspace = true

@@ -1,7 +1,8 @@
-//! End-to-end verification tests for Veil:
+//! End-to-end verification tests for Veil v0.2:
 //! 1. Dual-process Watchdog clean disarm & crash/kill fallback
-//! 2. Loopback HTTP telemetry API (auth + agent/widget/log ingestion + snapshot)
-//! 3. Windows real Ghost Overlay verification (WDA_EXCLUDEFROMCAPTURE + WS_EX_TRANSPARENT/NOACTIVATE)
+//! 2. Loopback HTTP telemetry API (auth + agent/channel ingestion)
+//! 3. Windows Ghost Overlay (`Lock`), Floating `Hud`, and bottom-most `Desktop` HWND policies
+//! 4. Microkernel PluginHost: official `minimal-hud` layout replacement orthogonal to `agent-radar` live Bus publishing
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -9,23 +10,33 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use veil_core::StateHub;
 use veil_ipc::serve_http;
-use veil_platform::default_backend;
-use veil_protocol::{LockMode, PlatformCapabilitiesDto};
+use veil_platform::{SurfaceWindowPolicy, default_backend};
+use veil_plugin::PluginHost;
+use veil_protocol::{
+    LockMode, MonitorRole, PlatformCapabilitiesDto, PluginState, SurfaceKind,
+};
 use veil_watchdog::ArmedWatchdog;
 
 fn veil_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_veil"))
 }
 
+fn workspace_plugins_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates")
+        .parent()
+        .expect("workspace root")
+        .join("plugins")
+}
+
 #[test]
 fn watchdog_clean_disarm_does_not_trigger_lock() {
     let backend = default_backend();
-    let marker =
-        std::env::temp_dir().join(format!("veil-test-clean-{}.marker", std::process::id()));
+    let marker = std::env::temp_dir().join(format!("veil-test-clean-{}.marker", std::process::id()));
     let _ = std::fs::remove_file(&marker);
 
-    let wd =
-        ArmedWatchdog::arm_with_exe(&veil_exe(), backend, Some(&marker)).expect("arm watchdog");
+    let wd = ArmedWatchdog::arm_with_exe(&veil_exe(), backend, Some(&marker)).expect("arm watchdog");
     std::thread::sleep(Duration::from_millis(60));
     wd.disarm();
     std::thread::sleep(Duration::from_millis(80));
@@ -45,7 +56,6 @@ fn watchdog_unclean_drop_triggers_hard_lock_within_500ms() {
     {
         let _wd =
             ArmedWatchdog::arm_with_exe(&veil_exe(), backend, Some(&marker)).expect("arm watchdog");
-        // Drop without calling `.disarm()` — closes the anonymous pipe just like TerminateProcess/crash!
     }
 
     let deadline = Instant::now() + Duration::from_millis(800);
@@ -66,7 +76,7 @@ async fn http_telemetry_api_enforces_token_and_ingests_agents() {
     let port = 17900 + (std::process::id() % 1000) as u16;
     let addr = format!("127.0.0.1:{port}");
     let hub = StateHub::new(
-        "0.1.0",
+        "0.2.0",
         LockMode::Ghost,
         true,
         50,
@@ -77,25 +87,17 @@ async fn http_telemetry_api_enforces_token_and_ingests_agents() {
     let srv_hub = hub.clone();
     let srv_addr = addr.clone();
     let server = tokio::spawn(async move {
-        let _ = serve_http(
-            srv_addr,
-            srv_hub,
-            LockMode::Ghost,
-            Some("secret-tok".into()),
-        )
-        .await;
+        let _ = serve_http(srv_addr, srv_hub, LockMode::Ghost, Some("secret-tok".into())).await;
     });
 
     tokio::time::sleep(Duration::from_millis(80)).await;
 
-    // 1. Unauthorized request must get 401.
     let unauth = http_request(&addr, "GET", "/api/v1/status", None, None).await;
     assert!(
         unauth.starts_with("HTTP/1.1 401"),
         "expected 401, got: {unauth}"
     );
 
-    // 2. Authorized POST /api/v1/agents must update StateHub.
     let body = r#"{"id":"agent-http","title":"HTTP Agent","status":"running","progress":80.0,"step":"Deploying"}"#;
     let resp = http_request(
         &addr,
@@ -105,10 +107,7 @@ async fn http_telemetry_api_enforces_token_and_ingests_agents() {
         Some(body),
     )
     .await;
-    assert!(
-        resp.starts_with("HTTP/1.1 200"),
-        "expected 200, got: {resp}"
-    );
+    assert!(resp.starts_with("HTTP/1.1 200"), "expected 200, got: {resp}");
 
     let snap = hub.snapshot();
     assert_eq!(snap.agents.len(), 1);
@@ -116,6 +115,90 @@ async fn http_telemetry_api_enforces_token_and_ingests_agents() {
     assert_eq!(snap.agents[0].progress, Some(80.0));
 
     server.abort();
+}
+
+/// Proves full orthogonality:
+/// - Plugin A (`minimal-hud`) registers and replaces the official Lock & HUD layouts via user arbitration.
+/// - Plugin B (`agent-radar`, if binary is built, or custom publisher) independently publishes host widgets
+///   and `custom/agent-radar` channel data onto the Bus with zero coupling!
+#[tokio::test]
+async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus() {
+    let hub = StateHub::new(
+        "0.2.0",
+        LockMode::Ghost,
+        true,
+        50,
+        60,
+        PlatformCapabilitiesDto::default(),
+    );
+
+    let host = PluginHost::new(hub.clone(), LockMode::Ghost, vec![workspace_plugins_dir()], &[]);
+    host.start_all().await;
+
+    // Wait briefly for plugins to initialize and publish initial telemetry.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let plugins = hub.list_plugins();
+    let minimal = plugins
+        .iter()
+        .find(|p| p.id == "minimal-hud")
+        .expect("minimal-hud plugin discovered");
+    assert_eq!(minimal.state, PluginState::StaticLoaded);
+    assert!(minimal.provided_layouts.contains(&"minimal-hud:lock".to_string()));
+    assert!(minimal.provided_layouts.contains(&"minimal-hud:hud".to_string()));
+
+    // Before user arbitration, Lock still uses builtin:lock-default.
+    let (layouts, active_before) = hub.list_layouts();
+    assert_eq!(active_before.lock_primary, "builtin:lock-default");
+    assert!(layouts.iter().any(|l| l.id == "minimal-hud:lock"));
+
+    // User explicitly switches Lock & HUD to `minimal-hud`.
+    hub.set_active_layout(
+        SurfaceKind::Lock,
+        MonitorRole::Primary,
+        "minimal-hud:lock".into(),
+    )
+    .expect("switch lock layout");
+    hub.set_active_layout(
+        SurfaceKind::Hud,
+        MonitorRole::Primary,
+        "minimal-hud:hud".into(),
+    )
+    .expect("switch hud layout");
+
+    let resolved_lock = hub.resolve_layout(SurfaceKind::Lock, true);
+    assert!(
+        resolved_lock.contains_unlock_hud(),
+        "minimal-hud:lock includes Unlock HUD"
+    );
+
+    // Meanwhile, if `veil-plugin-agent-radar` binary is present next to test binaries, verify it
+    // autonomously published `radar-cpu` widget and `custom/agent-radar` channel without caring about layout!
+    if let Some(radar) = plugins.iter().find(|p| p.id == "agent-radar")
+        && radar.state == PluginState::Running
+    {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let snap = hub.snapshot();
+            if snap.channels.contains_key("agent-radar")
+                && snap.widgets.iter().any(|w| w.id == "radar-cpu")
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let snap = hub.snapshot();
+        assert!(
+            snap.widgets.iter().any(|w| w.id == "radar-cpu"),
+            "agent-radar should publish host CPU widget"
+        );
+        assert!(
+            snap.channels.contains_key("agent-radar"),
+            "agent-radar should publish custom/agent-radar channel"
+        );
+    }
+
+    host.stop_all().await;
 }
 
 async fn http_request(
@@ -139,10 +222,7 @@ async fn http_request(
     }
     req.push_str("Connection: close\r\n\r\n");
 
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .expect("write header");
+    stream.write_all(req.as_bytes()).await.expect("write header");
     if !body_bytes.is_empty() {
         stream.write_all(body_bytes).await.expect("write body");
     }
@@ -155,7 +235,7 @@ async fn http_request(
 
 #[cfg(target_os = "windows")]
 #[test]
-fn windows_ghost_overlay_sets_styles_and_excludes_from_capture() {
+fn windows_all_three_surface_policies_configure_hwnd_correctly() {
     use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
     use std::num::NonZeroIsize;
     use windows_sys::Win32::Foundation::RECT;
@@ -169,7 +249,7 @@ fn windows_ghost_overlay_sets_styles_and_excludes_from_capture() {
 
     let backend = default_backend();
     let class_name: Vec<u16> = "STATIC\0".encode_utf16().collect();
-    let title: Vec<u16> = "VeilGhostTest\0".encode_utf16().collect();
+    let title: Vec<u16> = "VeilSurfaceTest\0".encode_utf16().collect();
 
     unsafe {
         let hwnd = CreateWindowExW(
@@ -187,10 +267,8 @@ fn windows_ghost_overlay_sets_styles_and_excludes_from_capture() {
             std::ptr::null(),
         );
         assert!(!hwnd.is_null(), "CreateWindowExW failed");
-
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
-        // Paint bright magenta (RGB 255, 0, 255 => COLORREF 0x00FF00FF).
         let hdc = GetDC(hwnd);
         let brush = CreateSolidBrush(0x00FF_00FF);
         let rc = RECT {
@@ -207,19 +285,15 @@ fn windows_ghost_overlay_sets_styles_and_excludes_from_capture() {
             NonZeroIsize::new(hwnd as isize).expect("non-zero hwnd"),
         ));
 
+        // 1. Lock Ghost Mode
         backend
-            .configure_overlay_window(raw, LockMode::Ghost)
-            .expect("configure ghost overlay");
-
-        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        assert_ne!(ex_style & WS_EX_TOPMOST, 0, "must have WS_EX_TOPMOST");
-        assert_ne!(ex_style & WS_EX_TOOLWINDOW, 0, "must have WS_EX_TOOLWINDOW");
-        assert_ne!(
-            ex_style & WS_EX_TRANSPARENT,
-            0,
-            "must have WS_EX_TRANSPARENT"
-        );
-        assert_ne!(ex_style & WS_EX_NOACTIVATE, 0, "must have WS_EX_NOACTIVATE");
+            .configure_surface_window(raw, SurfaceWindowPolicy::lock(LockMode::Ghost))
+            .expect("configure ghost lock");
+        let ex_lock = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        assert_ne!(ex_lock & WS_EX_TOPMOST, 0);
+        assert_ne!(ex_lock & WS_EX_TOOLWINDOW, 0);
+        assert_ne!(ex_lock & WS_EX_TRANSPARENT, 0);
+        assert_ne!(ex_lock & WS_EX_NOACTIVATE, 0);
 
         std::thread::sleep(Duration::from_millis(80));
         if let Ok((r, g, b)) = backend.capture_screen_pixel(150, 150) {
@@ -229,6 +303,24 @@ fn windows_ghost_overlay_sets_styles_and_excludes_from_capture() {
                 "Ghost Overlay window must be excluded from standard screen capture!"
             );
         }
+
+        // 2. Floating Ghost HUD Mode
+        backend
+            .configure_surface_window(raw, SurfaceWindowPolicy::hud(true, true))
+            .expect("configure hud");
+        let ex_hud = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        assert_ne!(ex_hud & WS_EX_TOPMOST, 0);
+        assert_ne!(ex_hud & WS_EX_TRANSPARENT, 0);
+        assert_ne!(ex_hud & WS_EX_NOACTIVATE, 0);
+
+        // 3. Desktop Bottom-Most Mode (must NOT have WS_EX_TOPMOST)
+        backend
+            .configure_surface_window(raw, SurfaceWindowPolicy::desktop(false))
+            .expect("configure desktop");
+        let ex_desk = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        assert_eq!(ex_desk & WS_EX_TOPMOST, 0, "Desktop surface must not be TOPMOST");
+        assert_ne!(ex_desk & WS_EX_TRANSPARENT, 0);
+        assert_ne!(ex_desk & WS_EX_NOACTIVATE, 0);
 
         DestroyWindow(hwnd);
     }

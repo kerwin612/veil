@@ -1,7 +1,7 @@
 //! Unified single-binary entry point for Veil:
-//! - Default / `veil daemon`: Tray daemon + Named Pipe/HTTP telemetry server + Iced Ghost Lock UI
+//! - Default / `veil daemon`: Tray daemon + Microkernel PluginHost + IPC/HTTP Bus + 3-Surface Iced GPU engine
 //! - `veil --watchdog ...`: Internal dual-process watchdog child
-//! - `veil <subcommand>`: CLI for locking, password setup, agent telemetry, widgets, logs, and diagnostics
+//! - `veil <subcommand>`: CLI for locking, surfaces, layouts, plugins, channels, telemetry, and diagnostics
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
@@ -14,9 +14,10 @@ use tracing_subscriber::EnvFilter;
 use veil_core::{StateHub, VeilConfig, VeilTheme, hash_password};
 use veil_ipc::{endpoint_path, send_request, serve_http, serve_ipc};
 use veil_platform::default_backend;
+use veil_plugin::PluginHost;
 use veil_protocol::{
-    AgentReport, AgentStatus, IpcRequest, IpcResponse, LockMode, LogEntry, LogLevel, WidgetItem,
-    WidgetTone,
+    AgentReport, AgentStatus, ChannelEntry, IpcRequest, IpcResponse, LockMode, LogEntry, LogLevel,
+    MonitorRole, PluginActionKind, SurfaceKind, WidgetItem, WidgetTone,
 };
 use veil_ui::{DaemonRuntime, run_daemon};
 use veil_watchdog::{ArmedWatchdog, run_watchdog_process};
@@ -25,7 +26,7 @@ use veil_watchdog::{ArmedWatchdog, run_watchdog_process};
 #[command(
     name = "veil",
     version,
-    about = "Ghost-overlay lock screen and AI agent telemetry dashboard"
+    about = "Ghost-surface runtime and AI agent telemetry dashboard"
 )]
 struct Cli {
     /// Internal flag: run as the dual-process watchdog child.
@@ -50,7 +51,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Run the Veil background tray daemon, IPC/HTTP hub, and lock screen engine (default).
+    /// Run the Veil background tray daemon, PluginHost, IPC/HTTP hub, and 3-surface GPU engine (default).
     Daemon {
         /// Engage the lock screen immediately upon startup.
         #[arg(long)]
@@ -74,24 +75,46 @@ enum Commands {
         #[arg(value_enum)]
         state: OnOff,
     },
-    /// Query live daemon status and OS Ghost Overlay capabilities.
+    /// Enable or disable unlocked desktop surfaces (`hud` floating ghost overlay, `desktop` bottom-most board).
+    Surface {
+        #[arg(value_enum)]
+        surface: CliUnlockedSurface,
+        #[arg(value_enum)]
+        state: OnOff,
+    },
+    /// Inspect and explicitly arbitrate active layouts per surface (`list`, `use`).
+    Layout {
+        #[command(subcommand)]
+        action: LayoutAction,
+    },
+    /// Manage microkernel plugins (`list`, `enable`, `disable`, `restart`, `dir`).
+    Plugin {
+        #[command(subcommand)]
+        action: PluginAction,
+    },
+    /// Publish or remove entries on custom Bus channels (`custom/<namespace>/<key>`).
+    Channel {
+        #[command(subcommand)]
+        action: ChannelAction,
+    },
+    /// Query live daemon status, active surfaces, plugins, and OS capabilities.
     Status {
         #[arg(long)]
         json: bool,
     },
-    /// Report or update an AI agent task card on the lock screen.
+    /// Report or update an AI agent task card on `std/agents`.
     Report(ReportArgs),
     /// Manage agent cards (`remove`, `clear`).
     Agent {
         #[command(subcommand)]
         action: AgentAction,
     },
-    /// Manage custom telemetry widgets (`set`, `remove`).
+    /// Manage custom telemetry widgets (`set`, `remove`) on `std/widgets`.
     Widget {
         #[command(subcommand)]
         action: WidgetAction,
     },
-    /// Push a log entry or clear the live activity log stream.
+    /// Push a log entry or clear the live activity log stream (`std/logs`).
     Log {
         #[command(subcommand)]
         action: Option<LogAction>,
@@ -113,7 +136,7 @@ enum Commands {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// Push sample Agent cards, widgets, and logs to preview the dashboard.
+    /// Push sample Agent cards, widgets, custom channels, and logs to preview surfaces.
     Demo,
     /// Run environment, multi-monitor, Ghost Overlay, and Watchdog diagnostics.
     Doctor {
@@ -148,6 +171,43 @@ struct ReportArgs {
 }
 
 #[derive(Subcommand, Debug)]
+enum LayoutAction {
+    List,
+    Use {
+        #[arg(value_enum)]
+        surface: CliSurfaceKind,
+        layout_id: String,
+        #[arg(long, value_enum, default_value_t = CliMonitorRole::Primary)]
+        role: CliMonitorRole,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum PluginAction {
+    List,
+    Enable { id: String },
+    Disable { id: String },
+    Restart { id: String },
+    Dir,
+}
+
+#[derive(Subcommand, Debug)]
+enum ChannelAction {
+    Publish {
+        namespace: String,
+        key: String,
+        /// JSON literal or plain string value.
+        value: String,
+        #[arg(long)]
+        ttl: Option<u64>,
+    },
+    Remove {
+        namespace: String,
+        key: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum AgentAction {
     Remove { id: String },
     Clear,
@@ -173,9 +233,7 @@ enum WidgetAction {
         #[arg(long)]
         ttl: Option<u64>,
     },
-    Remove {
-        id: String,
-    },
+    Remove { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -211,6 +269,55 @@ impl From<CliLockMode> for LockMode {
         match v {
             CliLockMode::Ghost => LockMode::Ghost,
             CliLockMode::Strict => LockMode::Strict,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum CliUnlockedSurface {
+    Hud,
+    Desktop,
+}
+
+impl From<CliUnlockedSurface> for SurfaceKind {
+    fn from(v: CliUnlockedSurface) -> Self {
+        match v {
+            CliUnlockedSurface::Hud => SurfaceKind::Hud,
+            CliUnlockedSurface::Desktop => SurfaceKind::Desktop,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum CliSurfaceKind {
+    Lock,
+    Hud,
+    Desktop,
+}
+
+impl From<CliSurfaceKind> for SurfaceKind {
+    fn from(v: CliSurfaceKind) -> Self {
+        match v {
+            CliSurfaceKind::Lock => SurfaceKind::Lock,
+            CliSurfaceKind::Hud => SurfaceKind::Hud,
+            CliSurfaceKind::Desktop => SurfaceKind::Desktop,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug)]
+enum CliMonitorRole {
+    Primary,
+    Secondary,
+    All,
+}
+
+impl From<CliMonitorRole> for MonitorRole {
+    fn from(v: CliMonitorRole) -> Self {
+        match v {
+            CliMonitorRole::Primary => MonitorRole::Primary,
+            CliMonitorRole::Secondary => MonitorRole::Secondary,
+            CliMonitorRole::All => MonitorRole::All,
         }
     }
 }
@@ -281,7 +388,6 @@ impl From<CliLogLevel> for LogLevel {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
-    // Fast path: internal Watchdog child process (no logging noise, no UI runtime).
     if cli.watchdog {
         let parent_pid = cli.parent_pid.unwrap_or(0);
         let backend = default_backend();
@@ -324,6 +430,31 @@ fn init_logging() {
         .try_init();
 }
 
+fn collect_plugin_dirs(config_path: &Path, cfg: &VeilConfig) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(cfg_dir) = config_path.parent() {
+        let user_plugins = cfg_dir.join("plugins");
+        let _ = std::fs::create_dir_all(&user_plugins);
+        dirs.push(user_plugins);
+    }
+    if let Ok(env_dir) = std::env::var("VEIL_PLUGINS_DIR") {
+        dirs.push(PathBuf::from(env_dir));
+    }
+    for extra in &cfg.plugins.extra_dirs {
+        dirs.push(PathBuf::from(extra));
+    }
+    // Also discover sibling `plugins/` folder next to executable or repo root for dev convenience.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join("plugins");
+        if sibling.is_dir() {
+            dirs.push(sibling);
+        }
+    }
+    dirs
+}
+
 fn start_daemon(
     config_path: PathBuf,
     theme_path: PathBuf,
@@ -349,7 +480,7 @@ fn start_daemon(
         source: "veil".into(),
         level: LogLevel::Info,
         message: format!(
-            "Veil daemon started · IPC={} · HTTP={}",
+            "Veil microkernel started · IPC={} · HTTP={}",
             endpoint_path(&cfg.ipc.pipe_name),
             if cfg.ipc.http_enabled {
                 cfg.ipc.http_bind.as_str()
@@ -363,7 +494,10 @@ fn start_daemon(
         warn!("no lock password configured yet — run `veil passwd` before locking");
     }
 
-    // Spawn dedicated Tokio runtime for Named Pipe IPC + optional Loopback HTTP telemetry server.
+    let plugin_dirs = collect_plugin_dirs(&config_path, &cfg);
+    let plugins_enabled = cfg.plugins.enabled;
+    let disabled_plugins = cfg.plugins.disabled.clone();
+
     let ipc_hub = hub.clone();
     let pipe_name = cfg.ipc.pipe_name.clone();
     let http_enabled = cfg.ipc.http_enabled;
@@ -372,7 +506,7 @@ fn start_daemon(
     let default_mode = cfg.general.default_lock_mode;
 
     std::thread::Builder::new()
-        .name("veil-ipc-runtime".into())
+        .name("veil-runtime".into())
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(2)
@@ -381,6 +515,17 @@ fn start_daemon(
                 .expect("tokio runtime");
 
             rt.block_on(async move {
+                // Start unified microkernel PluginHost if enabled.
+                if plugins_enabled {
+                    let host = PluginHost::new(
+                        ipc_hub.clone(),
+                        default_mode,
+                        plugin_dirs,
+                        &disabled_plugins,
+                    );
+                    host.start_all().await;
+                }
+
                 let ipc_task = {
                     let hub = ipc_hub.clone();
                     let token = auth_token.clone();
@@ -413,7 +558,7 @@ fn start_daemon(
     info!(
         config = %config_path.display(),
         monitors = monitors.len(),
-        "launching Veil Iced daemon"
+        "launching Veil 3-surface Iced daemon"
     );
 
     run_daemon(DaemonRuntime {
@@ -463,6 +608,199 @@ async fn run_cli_command(
             let resp = send_request(&pipe, IpcRequest::SetKeepAwake { enabled }, token).await?;
             print_response(resp)?;
         }
+        Commands::Surface { surface, state } => {
+            let surface: SurfaceKind = surface.into();
+            let enabled = matches!(state, OnOff::On);
+            match surface {
+                SurfaceKind::Hud => cfg.surfaces.hud_enabled = enabled,
+                SurfaceKind::Desktop => cfg.surfaces.desktop_enabled = enabled,
+                SurfaceKind::Lock => {}
+            }
+            cfg.save(config_path)?;
+            if let Ok(resp) = send_request(
+                &pipe,
+                IpcRequest::SetSurfaceEnabled { surface, enabled },
+                token,
+            )
+            .await
+            {
+                print_response(resp)?;
+            } else {
+                println!(
+                    "Saved surface `{}` = {} in {}",
+                    surface.as_str(),
+                    enabled,
+                    config_path.display()
+                );
+            }
+        }
+        Commands::Layout { action } => match action {
+            LayoutAction::List => {
+                let resp = send_request(&pipe, IpcRequest::ListLayouts, token).await?;
+                if let IpcResponse::Layouts { layouts, active } = resp {
+                    println!("Active Layout Bindings:");
+                    println!("  lock (primary):   {}", active.lock_primary);
+                    println!("  lock (secondary): {}", active.lock_secondary);
+                    println!("  hud:              {}", active.hud);
+                    println!("  desktop:          {}", active.desktop);
+                    println!("\nRegistered Layouts ({}):", layouts.len());
+                    for l in layouts {
+                        println!(
+                            "  {:<28} [{:<7} / {:?}]  {} (by {})",
+                            l.id,
+                            l.surface.as_str(),
+                            l.monitor_role,
+                            l.name,
+                            l.provider
+                        );
+                    }
+                } else {
+                    print_response(resp)?;
+                }
+            }
+            LayoutAction::Use {
+                surface,
+                layout_id,
+                role,
+            } => {
+                let surface: SurfaceKind = surface.into();
+                let monitor_role: MonitorRole = role.into();
+                match (surface, monitor_role) {
+                    (SurfaceKind::Lock, MonitorRole::Primary) => {
+                        cfg.surfaces.lock_primary_layout = layout_id.clone();
+                    }
+                    (SurfaceKind::Lock, MonitorRole::Secondary) => {
+                        cfg.surfaces.lock_secondary_layout = layout_id.clone();
+                    }
+                    (SurfaceKind::Lock, MonitorRole::All) => {
+                        cfg.surfaces.lock_primary_layout = layout_id.clone();
+                        cfg.surfaces.lock_secondary_layout = layout_id.clone();
+                    }
+                    (SurfaceKind::Hud, _) => cfg.surfaces.hud_layout = layout_id.clone(),
+                    (SurfaceKind::Desktop, _) => cfg.surfaces.desktop_layout = layout_id.clone(),
+                }
+                cfg.save(config_path)?;
+                if let Ok(resp) = send_request(
+                    &pipe,
+                    IpcRequest::SetActiveLayout {
+                        surface,
+                        monitor_role,
+                        layout_id: layout_id.clone(),
+                    },
+                    token,
+                )
+                .await
+                {
+                    print_response(resp)?;
+                } else {
+                    println!("Bound {surface:?}/{monitor_role:?} -> `{layout_id}` in config.");
+                }
+            }
+        },
+        Commands::Plugin { action } => match action {
+            PluginAction::Dir => {
+                let dir = config_path
+                    .parent()
+                    .map(|d| d.join("plugins"))
+                    .unwrap_or_else(|| PathBuf::from("plugins"));
+                let _ = std::fs::create_dir_all(&dir);
+                println!("{}", dir.display());
+            }
+            PluginAction::List => {
+                let resp = send_request(&pipe, IpcRequest::ListPlugins, token).await?;
+                if let IpcResponse::Plugins { plugins } = resp {
+                    if plugins.is_empty() {
+                        println!("No plugins discovered.");
+                    } else {
+                        for p in plugins {
+                            println!(
+                                "{:<18} [{:?}] v{} · perms={:?} · layouts={:?}",
+                                p.id, p.state, p.version, p.permissions, p.provided_layouts
+                            );
+                            if let Some(err) = p.last_error {
+                                println!("  last_error: {err}");
+                            }
+                        }
+                    }
+                } else {
+                    print_response(resp)?;
+                }
+            }
+            PluginAction::Enable { id } => {
+                cfg.plugins.disabled.retain(|x| x != &id);
+                cfg.save(config_path)?;
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::PluginAction {
+                        id,
+                        action: PluginActionKind::Enable,
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+            PluginAction::Disable { id } => {
+                if !cfg.plugins.disabled.contains(&id) {
+                    cfg.plugins.disabled.push(id.clone());
+                    cfg.save(config_path)?;
+                }
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::PluginAction {
+                        id,
+                        action: PluginActionKind::Disable,
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+            PluginAction::Restart { id } => {
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::PluginAction {
+                        id,
+                        action: PluginActionKind::Restart,
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+        },
+        Commands::Channel { action } => match action {
+            ChannelAction::Publish {
+                namespace,
+                key,
+                value,
+                ttl,
+            } => {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value));
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::PublishChannel {
+                        entry: ChannelEntry {
+                            namespace,
+                            key,
+                            value: parsed,
+                            ttl_secs: ttl,
+                            updated_at: Utc::now(),
+                        },
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+            ChannelAction::Remove { namespace, key } => {
+                let resp =
+                    send_request(&pipe, IpcRequest::RemoveChannel { namespace, key }, token)
+                        .await?;
+                print_response(resp)?;
+            }
+        },
         Commands::Status { json } => {
             let resp = send_request(&pipe, IpcRequest::GetStatus, token).await?;
             if json {
@@ -472,26 +810,38 @@ async fn run_cli_command(
                     "Veil v{} (protocol v{})",
                     status.version, status.protocol_version
                 );
+                println!("  Locked:           {} ({:?})", status.locked, status.lock_mode);
+                println!("  Keep-Awake:       {}", status.keep_awake);
+                println!("  Watchdog Armed:   {}", status.watchdog_armed);
                 println!(
-                    "  Locked:          {} ({:?})",
-                    status.locked, status.lock_mode
+                    "  Unlocked Surface: HUD={} · Desktop={}",
+                    status.hud_enabled, status.desktop_enabled
                 );
-                println!("  Keep-Awake:      {}", status.keep_awake);
-                println!("  Watchdog Armed:  {}", status.watchdog_armed);
-                println!("  Monitors:        {}", status.monitors);
+                println!("  Monitors:         {}", status.monitors);
                 println!(
-                    "  Agents:          {} active ({} needing attention)",
-                    status.active_agents, status.attention_count
-                );
-                println!("  Widgets:         {}", status.widget_count);
-                println!("  Platform:        {}", status.capabilities.platform);
-                println!(
-                    "  Ghost Capture:   {}",
-                    status.capabilities.ghost_capture_exclusion
+                    "  Bus:              {} active agent(s) ({} alert) · {} widget(s) · {} custom channel(s)",
+                    status.active_agents,
+                    status.attention_count,
+                    status.widget_count,
+                    status.channel_namespaces
                 );
                 println!(
-                    "  CUA Input Split: {}",
-                    status.capabilities.human_vs_agent_input_split
+                    "  Microkernel:      {} active plugin(s) · {} registered layout(s)",
+                    status.active_plugins, status.registered_layouts
+                );
+                println!(
+                    "  Active Layouts:   lock={} | hud={} | desktop={}",
+                    status.active_layouts.lock_primary,
+                    status.active_layouts.hud,
+                    status.active_layouts.desktop
+                );
+                println!(
+                    "  Capabilities:     {} (ghost_capture={}, cua_split={}, hud={}, desktop={})",
+                    status.capabilities.platform,
+                    status.capabilities.ghost_capture_exclusion,
+                    status.capabilities.human_vs_agent_input_split,
+                    status.capabilities.hud_surface,
+                    status.capabilities.desktop_bottom_surface
                 );
             } else {
                 print_response(resp)?;
@@ -610,7 +960,7 @@ async fn run_cli_command(
         },
         Commands::Demo => {
             push_demo_data(&pipe, token).await?;
-            println!("Demo agents, widgets, and logs pushed to Veil.");
+            println!("Demo agents, widgets, custom channels, and logs pushed to Veil.");
         }
         Commands::Doctor { verify_watchdog } => {
             run_doctor(&cfg, config_path, verify_watchdog).await?;
@@ -702,6 +1052,21 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
 
     let _ = send_request(
         pipe,
+        IpcRequest::PublishChannel {
+            entry: ChannelEntry {
+                namespace: "agent-radar".into(),
+                key: "host_cpu".into(),
+                value: serde_json::json!("24%"),
+                ttl_secs: Some(300),
+                updated_at: Utc::now(),
+            },
+        },
+        token.clone(),
+    )
+    .await?;
+
+    let _ = send_request(
+        pipe,
         IpcRequest::PushLog {
             entry: LogEntry {
                 timestamp: Utc::now(),
@@ -785,6 +1150,11 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
         "  Dual-Process Watchdog:     {}",
         caps.dual_process_watchdog
     );
+    println!("  Floating Ghost HUD:        {}", caps.hud_surface);
+    println!(
+        "  Desktop Bottom Surface:    {}",
+        caps.desktop_bottom_surface
+    );
 
     println!("\nDetected Monitors ({}):", monitors.len());
     for m in &monitors {
@@ -800,7 +1170,6 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
         );
     }
 
-    // Verify keep-awake toggle call succeeds cleanly.
     backend.set_keep_awake(false, false)?;
     println!("\nKeep-Awake API probe:      OK");
     println!(
@@ -809,8 +1178,7 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
     );
 
     if verify_watchdog {
-        let marker =
-            std::env::temp_dir().join(format!("veil-doctor-wd-{}.tmp", std::process::id()));
+        let marker = std::env::temp_dir().join(format!("veil-doctor-wd-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let wd = ArmedWatchdog::arm(Arc::clone(&backend), Some(&marker))?;
         wd.disarm();
