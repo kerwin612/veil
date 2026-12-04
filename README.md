@@ -15,10 +15,10 @@ All three surfaces share the **exact same telemetry Bus, `LayoutDocument` GPU re
   - Visual invisibility to screen capture (`WDA_EXCLUDEFROMCAPTURE`) so Computer-Use agents keep seeing your real desktop behind the veil.
   - Click-through + non-activating (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) paired with `WH_KEYBOARD_LL` / `WH_MOUSE_LL` **`INJECTED` flag splitting**: physical human input is blocked/captured for Argon2id password unlock while agent-simulated input passes straight through.
   - **Dual-Process Watchdog**: killing either process via Task Manager or crashing triggers an OS-level hard lock (`LockWorkStation()`) in `< 1 ms`. Optional `Ctrl+Alt+Del` Secure Desktop escalation included.
-- **`Hud` Surface (Floating Ghost HUD while Unlocked)**
-  - Compact always-on-top corner overlay (`veil surface hud on`) with click-through + capture exclusion so it never blocks your mouse, never leaks into Zoom/Teams/OBS screen sharing, and never interferes with Computer-Use screenshots.
+- **`Hud` Surface (Floating HUD while Unlocked)**
+  - Always-on-top floating overlay (`veil surface hud on`) with click-through (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`), live glass opacity slider (`LWA_ALPHA`), and **Unlock & Drag / Resize Edit Mode** (unlock to freely drag and resize anywhere across monitors, then Pin & Lock to persist `(x, y, width, height)` and restore click-through). Visible over Remote Desktop by default; optional screen-capture exclusion (`WDA_EXCLUDEFROMCAPTURE`) can be toggled per surface.
 - **`Desktop` Surface (Bottom-Most Ambient Board while Unlocked)**
-  - Pinned behind normal windows (`HWND_BOTTOM`, `veil surface desktop on`) for ambient desktop telemetry without fragile Explorer `WorkerW` hacks.
+  - Pinned behind normal windows (`HWND_BOTTOM`, `veil surface desktop on`) for ambient desktop telemetry without fragile Explorer `WorkerW` hacks — also supports **Unlock & Drag / Resize Edit Mode + Pin Lock** and live glass opacity.
 
 ### 2. Microkernel Unified Plugin System (Zero Artificial Categories)
 - Veil's kernel does **not** hardcode "collector" vs "reactor" buckets — every plugin is simply a plugin declaring least-privilege permissions in `plugin.toml` (`bus.publish`, `bus.subscribe`, `layout.provide`, `theme.provide`, `session.lock`, `session.keep_awake`).
@@ -27,9 +27,14 @@ All three surfaces share the **exact same telemetry Bus, `LayoutDocument` GPU re
 - **Explicit User Arbitration**: Plugins only register candidate layouts; only the user selects which layout owns each surface.
 - **Hard Security Red Lines**: No plugin can ever read raw physical keystrokes, access password plaintext, silently unlock, or disarm the Watchdog. Even if a third-party Lock layout omits `SlotUnlockHud`, Veil's kernel automatically overlays a safety Unlock bar.
 
-### 3. Official Template Plugins (100% Dogfooding)
-- **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — An ordinary `bus.publish` plugin (zero internal Veil imports) that auto-discovers running Claude Code, OpenCode, Codex CLI, Gemini CLI, Antigravity, Cursor, Computer-Use workers, and local Ollama models, publishing live telemetry to `std/agents`, `std/widgets`, and `custom/agent-radar`.
-- **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — A zero-code declarative TOML layout plugin (`layout.provide`) that completely replaces both `Lock` and `Hud` surfaces while rendering live data from `agent-radar` and CLI reports.
+### 3. Official Template Plugins (100% Dogfooding, Single-Responsibility)
+- **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — An ordinary `bus.publish` plugin (zero internal Veil imports) focused purely on auto-discovering running Claude Code, OpenCode, Codex CLI, Gemini CLI, Antigravity, Cursor, Computer-Use workers, and local Ollama models, publishing live telemetry to `std/agents`, `std/widgets`, and `custom/agent-radar`.
+- **[`plugins/system-metrics/`](plugins/system-metrics/README.md)** — A standalone `bus.publish` plugin publishing host CPU, Memory, and per-volume Disk space (`C:\`, `D:\`, etc.) to `std/widgets` and `custom/system-metrics`.
+- **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — A zero-code declarative TOML layout plugin (`layout.provide`) that completely replaces both `Lock` and `Hud` surfaces while rendering live data from `agent-radar`, `system-metrics`, and CLI reports.
+
+### 4. Control Center GUI & Ergonomics
+- **Segmented Surface Controls**: Dedicated `Lock Screen`, `Floating HUD`, and `Desktop Board` sub-tabs plus a separate `Appearance` tab, live hot-reloadable global hotkeys with Active/Conflict status badges, Windows Startup toggle, and Safe Lock Preview.
+- **Single-Instance Guard**: Launching `veil.exe` while already running brings the existing Control Center window straight to the foreground.
 
 ---
 
@@ -40,8 +45,9 @@ All three surfaces share the **exact same telemetry Bus, `LayoutDocument` GPU re
 cargo build --release --workspace
 ```
 Produces:
-- `target/release/veil.exe` (unified tray daemon, Watchdog, GPU renderer, and CLI)
-- `target/release/veil-plugin-agent-radar.exe` (official agent discovery plugin)
+- `target/release/veil.exe` (unified tray daemon, Watchdog, Control Center, GPU renderer, and CLI)
+- `target/release/veil-plugin-agent-radar.exe` (official AI agent & Ollama discovery plugin)
+- `target/release/veil-plugin-system-metrics.exe` (official host CPU, Memory & Disk telemetry plugin)
 
 ### 2. Set Lock Password & Run Self-Check
 ```powershell
