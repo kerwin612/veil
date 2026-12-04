@@ -330,8 +330,11 @@ impl VeilDaemon {
                         SurfaceKind::Lock => {}
                     }
                     let _ = self.config.save(&self.config_path);
-                    self.manager_form.notice =
-                        Some((format!("Pinned {surface:?} at {w}×{h} ({x}, {y})"), false));
+                    let surface_name = surface_display_name(surface);
+                    self.manager_form.notice = Some((
+                        format!("Pinned {surface_name} at {w}×{h} ({x}, {y})"),
+                        false,
+                    ));
                 }
                 self.reapply_surface_policy(surface)
             }
@@ -401,6 +404,7 @@ impl VeilDaemon {
                 hotkey_status: &self.hotkey_status,
                 hud_editing: self.hud_editing,
                 desktop_editing: self.desktop_editing,
+                has_demo_data: has_demo_data(&self.snapshot),
                 config_path: &self.config_path_display,
             })
             .map(Message::Manager),
@@ -427,18 +431,23 @@ impl VeilDaemon {
                             .size(13)
                             .color(Color::from_rgb(0.98, 0.75, 0.14)),
                         space().width(Length::Fill),
-                        button(text("Exit Preview").size(13).color(Color::WHITE))
-                            .padding(Padding::from([6, 14]))
-                            .style(|_, _| button::Style {
-                                background: Some(Color::from_rgb(0.82, 0.25, 0.25).into()),
-                                text_color: Color::WHITE,
-                                border: Border {
-                                    radius: 8.0.into(),
-                                    ..Default::default()
-                                },
+                        button(
+                            text("Exit Preview")
+                                .size(13)
+                                .color(Color::WHITE)
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding(Padding::from([6, 14]))
+                        .style(|_, _| button::Style {
+                            background: Some(Color::from_rgb(0.82, 0.25, 0.25).into()),
+                            text_color: Color::WHITE,
+                            border: Border {
+                                radius: 8.0.into(),
                                 ..Default::default()
-                            })
-                            .on_press(Message::ClosePreview),
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(Message::ClosePreview),
                     ]
                     .align_y(Alignment::Center)
                     .width(Length::Fill),
@@ -493,16 +502,18 @@ impl VeilDaemon {
                         container(
                             row![
                                 status_dot(pal.accent, 6.0),
-                                text("DRAG TO MOVE · RESIZE EDGES")
+                                text("DRAG · RESIZE EDGES")
                                     .size(10)
                                     .font(FONT_SEMIBOLD)
-                                    .color(pal.accent),
+                                    .color(pal.accent)
+                                    .wrapping(text::Wrapping::None),
                                 space().width(Length::Fill),
                                 button(
                                     text("Pin & Lock")
                                         .size(11)
                                         .font(FONT_SEMIBOLD)
                                         .color(Color::from_rgb(0.04, 0.06, 0.10))
+                                        .wrapping(text::Wrapping::None),
                                 )
                                 .padding(Padding::from([3, 10]))
                                 .style(move |_, _| button::Style {
@@ -598,8 +609,9 @@ impl VeilDaemon {
                     SurfaceKind::Lock => return Task::none(),
                 }
                 let _ = self.config.save(&self.config_path);
+                let surface_name = surface_display_name(surface);
                 self.manager_form.notice = Some((
-                    format!("Reset {surface:?} position & size to default"),
+                    format!("Reset {surface_name} position & size to default"),
                     false,
                 ));
                 if !self.locked {
@@ -700,10 +712,9 @@ impl VeilDaemon {
                 }
                 let _ = self.config.save(&self.config_path);
                 self.refresh_cached_state();
-                self.manager_form.notice = Some((
-                    format!("Bound {:?} surface to `{layout_id}`", surface),
-                    false,
-                ));
+                let surface_name = surface_display_name(surface);
+                self.manager_form.notice =
+                    Some((format!("Bound {surface_name} to `{layout_id}`"), false));
                 Task::none()
             }
             ManagerAction::PluginAction { id, action } => {
@@ -724,7 +735,12 @@ impl VeilDaemon {
                     id: id.clone(),
                     action,
                 });
-                self.manager_form.notice = Some((format!("Plugin `{id}`: {action:?}"), false));
+                let verb = match action {
+                    PluginActionKind::Enable => "Enabled",
+                    PluginActionKind::Disable => "Disabled",
+                    PluginActionKind::Restart => "Restarted",
+                };
+                self.manager_form.notice = Some((format!("{verb} plugin `{id}`"), false));
                 Task::none()
             }
             ManagerAction::OpenPluginsDir => {
@@ -849,14 +865,52 @@ impl VeilDaemon {
             ManagerAction::EngageRealLock(mode) => self.enter_lock(mode),
             ManagerAction::PushDemoData => {
                 seed_demo_data(&self.hub);
+                self.refresh_cached_state();
                 self.manager_form.notice = Some((
-                    "Pushed demo agents, GPU/token widgets, custom channel, and logs".into(),
+                    "Loaded demo agents, widgets, and logs — click Clear Demo Data anytime to remove them."
+                        .into(),
+                    false,
+                ));
+                Task::none()
+            }
+            ManagerAction::ClearDemoData => {
+                let removed = clear_demo_data(&self.hub);
+                self.refresh_cached_state();
+                self.manager_form.notice = Some((
+                    format!("Cleared {removed} demo entries (live plugin telemetry untouched)"),
+                    false,
+                ));
+                Task::none()
+            }
+            ManagerAction::ClearCompletedAgents => {
+                let mut removed = self.hub.clear_completed_agents();
+                let stale_ids: Vec<String> = self
+                    .hub
+                    .snapshot()
+                    .agents
+                    .into_iter()
+                    .filter(|a| a.status == AgentStatus::Stale)
+                    .map(|a| a.id)
+                    .collect();
+                for id in stale_ids {
+                    if self.hub.remove_agent(&id) {
+                        removed += 1;
+                    }
+                }
+                self.refresh_cached_state();
+                self.manager_form.notice = Some((
+                    format!("Cleared {removed} finished/stale agent entries"),
                     false,
                 ));
                 Task::none()
             }
             ManagerAction::ClearLogs => {
                 self.hub.clear_logs();
+                self.refresh_cached_state();
+                Task::none()
+            }
+            ManagerAction::DismissNotice => {
+                self.manager_form.notice = None;
                 Task::none()
             }
         }
@@ -1543,6 +1597,52 @@ impl VeilDaemon {
         }
         Task::none()
     }
+}
+
+const DEMO_AGENT_IDS: &[&str] = &["claude-code-1", "cua-browser-1", "index-sync"];
+const DEMO_WIDGET_IDS: &[&str] = &["gpu-vram", "tokens"];
+const DEMO_CHANNEL_NS: &str = "agent-radar";
+const DEMO_CHANNEL_KEY: &str = "demo_status";
+
+fn surface_display_name(surface: SurfaceKind) -> &'static str {
+    match surface {
+        SurfaceKind::Lock => "Lock Screen",
+        SurfaceKind::Hud => "Floating HUD",
+        SurfaceKind::Desktop => "Desktop Board",
+    }
+}
+
+fn has_demo_data(snapshot: &DashboardSnapshot) -> bool {
+    snapshot
+        .agents
+        .iter()
+        .any(|a| DEMO_AGENT_IDS.contains(&a.id.as_str()))
+        || snapshot
+            .widgets
+            .iter()
+            .any(|w| DEMO_WIDGET_IDS.contains(&w.id.as_str()))
+        || snapshot
+            .channels
+            .get(DEMO_CHANNEL_NS)
+            .is_some_and(|m| m.contains_key(DEMO_CHANNEL_KEY))
+}
+
+fn clear_demo_data(hub: &StateHub) -> usize {
+    let mut removed = 0;
+    for id in DEMO_AGENT_IDS {
+        if hub.remove_agent(id) {
+            removed += 1;
+        }
+    }
+    for id in DEMO_WIDGET_IDS {
+        if hub.remove_widget(id) {
+            removed += 1;
+        }
+    }
+    if hub.remove_channel(DEMO_CHANNEL_NS, DEMO_CHANNEL_KEY) {
+        removed += 1;
+    }
+    removed
 }
 
 fn seed_demo_data(hub: &StateHub) {

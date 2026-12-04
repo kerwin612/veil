@@ -202,18 +202,24 @@ pub fn status_dot<'a, M: 'a>(color: Color, size: f32) -> Element<'a, M> {
 pub fn badge<'a, M: 'a>(label: impl Into<String>, color: Color) -> Element<'a, M> {
     let bg = with_alpha(color, 0.13);
     let border = with_alpha(color, 0.38);
-    container(text(label.into()).size(11).font(FONT_SEMIBOLD).color(color))
-        .padding(Padding::from([3, 9]))
-        .style(move |_| container::Style {
-            background: Some(bg.into()),
-            border: Border {
-                color: border,
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..Default::default()
-        })
-        .into()
+    container(
+        text(label.into())
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(color)
+            .wrapping(text::Wrapping::None),
+    )
+    .padding(Padding::from([3, 9]))
+    .style(move |_| container::Style {
+        background: Some(bg.into()),
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 999.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
 }
 
 /// Neutral subtle chip for tags, permissions, or metadata.
@@ -222,7 +228,8 @@ pub fn chip<'a, M: 'a>(label: impl Into<String>, pal: Palette) -> Element<'a, M>
         text(label.into())
             .size(11)
             .font(FONT_MONO)
-            .color(pal.text_secondary),
+            .color(pal.text_secondary)
+            .wrapping(text::Wrapping::None),
     )
     .padding(Padding::from([3, 8]))
     .style(move |_| container::Style {
@@ -245,7 +252,8 @@ pub fn hotkey_keycaps<'a, M: 'a>(spec: &str, pal: Palette) -> Element<'a, M> {
             text(part.to_string())
                 .size(11)
                 .font(FONT_MONO_SEMIBOLD)
-                .color(pal.text),
+                .color(pal.text)
+                .wrapping(text::Wrapping::None),
         )
         .padding(Padding::from([2, 7]))
         .style(move |_| container::Style {
@@ -352,7 +360,8 @@ pub fn styled_button<'a, M: Clone + 'a>(
         text(label.into())
             .size(13)
             .font(FONT_SEMIBOLD)
-            .color(text_col),
+            .color(text_col)
+            .wrapping(text::Wrapping::None),
     )
     .padding(Padding::from([8, 14]))
     .style(move |_theme, status| button_style(&tone, pal, status))

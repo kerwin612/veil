@@ -80,7 +80,10 @@ pub enum ManagerAction {
     OpenLockPreview,
     EngageRealLock(LockMode),
     PushDemoData,
+    ClearDemoData,
+    ClearCompletedAgents,
     ClearLogs,
+    DismissNotice,
 }
 
 pub struct ManagerFormState {
@@ -124,6 +127,7 @@ pub struct ManagerViewData<'a> {
     pub hotkey_status: &'a HotkeyStatusDto,
     pub hud_editing: bool,
     pub desktop_editing: bool,
+    pub has_demo_data: bool,
     pub config_path: &'a str,
 }
 
@@ -152,12 +156,42 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
             container(
                 row![
                     status_dot(tone, 7.0),
-                    text(msg.as_str()).size(13).font(FONT_SEMIBOLD).color(tone),
+                    text(msg.as_str())
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(tone)
+                        .width(Length::Fill),
+                    button(
+                        text("×")
+                            .size(15)
+                            .font(FONT_BOLD)
+                            .color(tone)
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding(Padding::from([2, 8]))
+                    .style(move |_, status| button::Style {
+                        background: Some(
+                            if matches!(status, button::Status::Hovered) {
+                                with_alpha(tone, 0.18)
+                            } else {
+                                Color::TRANSPARENT
+                            }
+                            .into(),
+                        ),
+                        text_color: tone,
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .on_press(ManagerAction::DismissNotice),
                 ]
                 .spacing(10)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             )
-            .padding(Padding::from([10, 14]))
+            .padding(Padding::from([9, 14]))
             .width(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(bg.into()),
@@ -310,52 +344,84 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
     }
 
     let awake_on = data.snapshot.status.keep_awake;
-    let footer_card = container(
-        column![
-            row![
-                status_dot(
-                    if awake_on {
-                        pal.success
-                    } else {
-                        pal.text_muted
-                    },
-                    7.0
-                ),
-                text(if awake_on {
-                    "Keep-Awake Active"
+    let keep_awake_btn = button(
+        row![
+            status_dot(
+                if awake_on {
+                    pal.success
                 } else {
-                    "Keep-Awake Paused"
-                })
+                    pal.text_muted
+                },
+                7.0
+            ),
+            text("Keep-Awake")
                 .size(12)
                 .font(FONT_SEMIBOLD)
-                .color(pal.text),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            text(format!(
-                "{} display · theme: {}",
-                data.snapshot.status.monitors, data.theme.name
-            ))
-            .size(11)
-            .color(pal.text_muted),
-            space().height(4),
-            text("Closing hides to system tray")
+                .color(pal.text)
+                .wrapping(text::Wrapping::None),
+            space().width(Length::Fill),
+            badge(
+                if awake_on { "ON" } else { "OFF" },
+                if awake_on {
+                    pal.success
+                } else {
+                    pal.text_muted
+                },
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding(Padding::from([9, 10]))
+    .style(move |_theme, status| {
+        let bg = if matches!(status, button::Status::Hovered) {
+            with_alpha(pal.elevated, 0.9)
+        } else {
+            with_alpha(pal.elevated, 0.45)
+        };
+        let border_col = if matches!(status, button::Status::Hovered) {
+            pal.border
+        } else {
+            pal.border_subtle
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color: pal.text,
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(ManagerAction::ToggleKeepAwake(!awake_on));
+
+    let mon_count = data.snapshot.status.monitors;
+    let display_unit = if mon_count == 1 {
+        "display"
+    } else {
+        "displays"
+    };
+    let footer_meta = container(
+        column![
+            text(format!("{mon_count} {display_unit} · {}", data.theme.name))
                 .size(11)
                 .color(pal.text_muted),
+            text("Closing hides to system tray")
+                .size(11)
+                .color(with_alpha(pal.text_muted, 0.78)),
         ]
-        .spacing(4),
+        .spacing(2),
     )
-    .padding(12)
-    .width(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(with_alpha(pal.canvas, 0.65).into()),
-        border: Border {
-            color: pal.border_subtle,
-            width: 1.0,
-            radius: 10.0.into(),
-        },
-        ..Default::default()
-    });
+    .padding(Padding::from([2, 10]))
+    .width(Length::Fill);
+
+    let footer = column![keep_awake_btn, hairline(pal), footer_meta]
+        .spacing(10)
+        .width(Length::Fill);
 
     let col = column![
         brand,
@@ -364,7 +430,7 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
         space().height(14),
         nav,
         space().height(Length::Fill),
-        footer_card,
+        footer,
     ]
     .padding(18)
     .width(Length::Fixed(248.0))
@@ -388,21 +454,45 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     let status = &data.snapshot.status;
     let password_set = data.config.security.password_hash.is_some();
 
+    let demo_btn = if data.has_demo_data {
+        styled_button(
+            "Clear Demo Data",
+            ButtonTone::Tinted(pal.warn),
+            pal,
+            ManagerAction::ClearDemoData,
+        )
+    } else {
+        styled_button(
+            "Push Demo Data",
+            ButtonTone::Secondary,
+            pal,
+            ManagerAction::PushDemoData,
+        )
+    };
+
     let header = row![
         column![
             text("Overview").size(24).font(FONT_BOLD).color(pal.text),
-            text("Manage live desktop surfaces, monitor AI agents & hardware telemetry, and preview lock layouts.")
-                .size(13)
-                .color(pal.text_muted),
+            text(
+                "Control desktop surfaces, monitor AI agents & hardware, and preview lock layouts."
+            )
+            .size(13)
+            .color(pal.text_muted),
         ]
-        .spacing(4),
-        space().width(Length::Fill),
+        .spacing(4)
+        .width(Length::Fill),
         row![
-            styled_button("Push Demo Data", ButtonTone::Secondary, pal, ManagerAction::PushDemoData),
-            styled_button("Safe Preview Lock", ButtonTone::Primary, pal, ManagerAction::OpenLockPreview),
+            demo_btn,
+            styled_button(
+                "Safe Preview Lock",
+                ButtonTone::Primary,
+                pal,
+                ManagerAction::OpenLockPreview
+            ),
         ]
         .spacing(10),
     ]
+    .spacing(16)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
@@ -437,9 +527,9 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     let hud_card = surface_hero_card(
         "Floating HUD",
         if data.hud_editing {
-            "Unlocked · Drag / Resize"
+            "Editing · Drag / Resize"
         } else if status.hud_enabled {
-            "Pinned on Desktop"
+            "Pinned · Always on Top"
         } else {
             "Hidden"
         },
@@ -482,9 +572,9 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     let desktop_card = surface_hero_card(
         "Desktop Board",
         if data.desktop_editing {
-            "Unlocked · Drag / Resize"
+            "Editing · Drag / Resize"
         } else if status.desktop_enabled {
-            "Pinned to Bottom"
+            "Pinned · Behind Windows"
         } else {
             "Hidden"
         },
@@ -652,21 +742,34 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         }
     }
 
+    let has_clearable = data
+        .snapshot
+        .agents
+        .iter()
+        .any(|a| a.status.is_terminal() || a.status == AgentStatus::Stale);
+
+    let mut feed_header = row![
+        text("LIVE AGENT TELEMETRY")
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text_muted),
+        space().width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if has_clearable {
+        feed_header = feed_header.push(styled_button(
+            "Clear Finished",
+            ButtonTone::Ghost,
+            pal,
+            ManagerAction::ClearCompletedAgents,
+        ));
+    }
+    feed_header = feed_header.push(chip("std/agents", pal));
+
     let feed_card = card(
-        column![
-            row![
-                text("LIVE AGENT TELEMETRY")
-                    .size(11)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text_muted),
-                space().width(Length::Fill),
-                chip("std/agents", pal),
-            ]
-            .align_y(Alignment::Center),
-            space().height(12),
-            agent_rows,
-        ]
-        .into(),
+        column![feed_header, space().height(12), agent_rows].into(),
         pal,
         18.0,
     );
@@ -704,7 +807,8 @@ fn render_surfaces<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                     } else {
                         iced::Font::DEFAULT
                     })
-                    .color(if active { pal.text } else { pal.text_secondary }),
+                    .color(if active { pal.text } else { pal.text_secondary })
+                    .wrapping(text::Wrapping::None),
             )
             .padding(Padding::from([8, 18]))
             .style(move |_t, status| {
@@ -811,14 +915,22 @@ fn render_surface_lock_tab<'a>(
                 .width(Length::Fixed(140.0)),
                 text("Set 0 to disable automatic idle locking")
                     .size(12)
-                    .color(pal.text_muted),
-                space().width(Length::Fill),
+                    .color(pal.text_muted)
+                    .width(Length::Fill),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+            row![
                 styled_button(
                     "Save Lock Settings",
                     ButtonTone::Secondary,
                     pal,
                     ManagerAction::SaveLockBehavior,
                 ),
+                text("Applies immediately to the next lock screen or preview.")
+                    .size(12)
+                    .color(pal.text_muted)
+                    .width(Length::Fill),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -945,6 +1057,7 @@ fn render_surface_hud_tab<'a>(
                 ]
                 .spacing(8),
             ]
+            .spacing(16)
             .align_y(Alignment::Center)
             .width(Length::Fill),
             hairline(pal),
@@ -982,8 +1095,8 @@ fn render_surface_hud_tab<'a>(
             ),
             hairline(pal),
             setting_row(
-                "Hide HUD from Screen Capture / Sharing",
-                "Applies WDA_EXCLUDEFROMCAPTURE (keep OFF if you want to see HUD in Remote Desktop).",
+                "Hide HUD from Screen Capture & Sharing",
+                "Excludes HUD from screenshots, OBS, and screen sharing (keep OFF to see it in Remote Desktop).",
                 styled_toggler(
                     data.config.surfaces.hud_capture_excluded,
                     pal,
@@ -1036,7 +1149,7 @@ fn render_surface_desktop_tab<'a>(
         column![
             setting_row(
                 "Show Desktop Ambient Board",
-                "Bottom-most HWND_BOTTOM panel pinned behind regular application windows.",
+                "Ambient telemetry panel pinned behind normal windows (above your desktop wallpaper).",
                 styled_toggler(
                     data.snapshot.status.desktop_enabled,
                     pal,
@@ -1052,9 +1165,9 @@ fn render_surface_desktop_tab<'a>(
                         .font(FONT_SEMIBOLD)
                         .color(pal.text),
                     text(if data.desktop_editing {
-                        "UNLOCKED: Temporarily raised so you can move & resize edges, then click Pin to return to bottom."
+                        "UNLOCKED: Temporarily brought to front so you can move & resize edges, then click Pin to return behind windows."
                     } else {
-                        "PINNED AT BOTTOM: Sits quietly behind windows and passes clicks through."
+                        "PINNED: Sits quietly behind normal windows and lets mouse clicks pass through."
                     })
                     .size(12)
                     .color(if data.desktop_editing { pal.warn } else { pal.text_muted }),
@@ -1065,7 +1178,7 @@ fn render_surface_desktop_tab<'a>(
                 row![
                     styled_button(
                         if data.desktop_editing {
-                            "Pin to Bottom & Save"
+                            "Pin & Save Position"
                         } else {
                             "Unlock to Drag / Resize"
                         },
@@ -1086,6 +1199,7 @@ fn render_surface_desktop_tab<'a>(
                 ]
                 .spacing(8),
             ]
+            .spacing(16)
             .align_y(Alignment::Center)
             .width(Length::Fill),
             hairline(pal),
@@ -1113,7 +1227,7 @@ fn render_surface_desktop_tab<'a>(
             hairline(pal),
             setting_row(
                 "Hide Desktop Board from Screen Capture",
-                "Optional WDA_EXCLUDEFROMCAPTURE toggle for screen-sharing privacy.",
+                "Excludes Desktop Board from screenshots and screen sharing (keep OFF for Remote Desktop).",
                 styled_toggler(
                     data.config.surfaces.desktop_capture_excluded,
                     pal,
@@ -1291,12 +1405,12 @@ fn render_plugins<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
                 .size(24)
                 .font(FONT_BOLD)
                 .color(pal.text),
-            text("Decoupled out-of-process and declarative plugins running with strict least-privilege permissions.")
+            text("Out-of-process and declarative plugins running under strict least-privilege permissions.")
                 .size(13)
                 .color(pal.text_muted),
         ]
-        .spacing(4),
-        space().width(Length::Fill),
+        .spacing(4)
+        .width(Length::Fill),
         styled_button(
             "Open Plugins Folder",
             ButtonTone::Secondary,
@@ -1304,6 +1418,7 @@ fn render_plugins<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
             ManagerAction::OpenPluginsDir,
         ),
     ]
+    .spacing(16)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
@@ -1460,7 +1575,8 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 ),
                 text("Stored locally as an Argon2id salted hash. Plugins can never read it.")
                     .size(12)
-                    .color(pal.text_muted),
+                    .color(pal.text_muted)
+                    .width(Length::Fill),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -1480,7 +1596,7 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
             space().height(10),
             setting_row(
                 "Launch on Windows Startup",
-                "Starts Veil silently in the tray on sign-in (HKCU Run, no admin rights needed).",
+                "Starts Veil silently in the tray on sign-in (current user, no admin rights needed).",
                 styled_toggler(
                     data.config.general.launch_at_startup,
                     pal,
@@ -1584,7 +1700,8 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 ),
                 text("Re-registers OS global shortcuts live without restarting Veil.")
                     .size(12)
-                    .color(pal.text_muted),
+                    .color(pal.text_muted)
+                    .width(Length::Fill),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -1645,8 +1762,8 @@ fn render_logs<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, Mana
                 .size(13)
                 .color(pal.text_muted),
         ]
-        .spacing(4),
-        space().width(Length::Fill),
+        .spacing(4)
+        .width(Length::Fill),
         styled_button(
             "Clear Logs",
             ButtonTone::Danger,
@@ -1654,7 +1771,9 @@ fn render_logs<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, Mana
             ManagerAction::ClearLogs
         ),
     ]
-    .align_y(Alignment::Center);
+    .spacing(16)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
 
     let mut lines = Column::new().spacing(8).width(Length::Fill);
     if data.snapshot.logs.is_empty() {
@@ -1679,12 +1798,20 @@ fn render_logs<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, Mana
             lines = lines.push(
                 row![
                     status_dot(col, 6.0),
-                    text(ts).size(12).font(FONT_MONO).color(pal.text_muted),
+                    text(ts)
+                        .size(12)
+                        .font(FONT_MONO)
+                        .color(pal.text_muted)
+                        .wrapping(text::Wrapping::None),
                     chip(entry.source.as_str(), pal),
-                    text(entry.message.as_str()).size(13).color(col),
+                    text(entry.message.as_str())
+                        .size(13)
+                        .color(col)
+                        .width(Length::Fill),
                 ]
                 .spacing(10)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             );
         }
     }
@@ -1707,17 +1834,34 @@ fn surface_hero_card<'a>(
     let body = column![
         row![
             status_dot(status_color, 8.0),
-            text(title).size(15).font(FONT_BOLD).color(pal.text),
-            space().width(Length::Fill),
-            hotkey_keycaps(hotkey, pal),
+            text(title)
+                .size(15)
+                .font(FONT_BOLD)
+                .color(pal.text)
+                .wrapping(text::Wrapping::None),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
-        text(status_text).size(12).color(status_color),
+        text(status_text)
+            .size(12)
+            .font(FONT_SEMIBOLD)
+            .color(status_color),
         space().height(4),
         row![
-            text("Layout:").size(11).color(pal.text_muted),
+            text("Layout")
+                .size(11)
+                .color(pal.text_muted)
+                .width(Length::Fixed(48.0)),
             chip(layout_id, pal),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        row![
+            text("Hotkey")
+                .size(11)
+                .color(pal.text_muted)
+                .width(Length::Fixed(48.0)),
+            hotkey_keycaps(hotkey, pal),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
