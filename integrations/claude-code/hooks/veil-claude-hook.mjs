@@ -1,0 +1,179 @@
+#!/usr/bin/env node
+/**
+ * Official Veil Agent-Side Hook Reporter for Claude Code.
+ * Zero dependencies (Node.js 18+), fail-open, <800ms timeout.
+ *
+ * Reads Claude Code's native hook JSON payload from stdin and pushes rich
+ * session progress (`running`, `waiting_attention`, `done`, `failed`) to Veil.
+ */
+
+import path from "node:path";
+
+const VEIL_URL = (process.env.VEIL_HTTP_URL || "http://127.0.0.1:17420").replace(/\/$/, "");
+const VEIL_TOKEN = process.env.VEIL_AUTH_TOKEN || "";
+
+function truncate(str, max = 110) {
+  if (!str) return "";
+  const clean = String(str).replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function summarizeTool(toolName, toolInput) {
+  const name = toolName || "Tool";
+  if (!toolInput || typeof toolInput !== "object") return name;
+  if (toolInput.command) return `${name}: ${truncate(toolInput.command, 72)}`;
+  if (toolInput.file_path) return `${name}: ${path.basename(String(toolInput.file_path))}`;
+  if (toolInput.path) return `${name}: ${path.basename(String(toolInput.path))}`;
+  if (toolInput.pattern) return `${name}: ${truncate(toolInput.pattern, 60)}`;
+  if (toolInput.url) return `${name}: ${truncate(toolInput.url, 60)}`;
+  if (toolInput.description) return `${name}: ${truncate(toolInput.description, 72)}`;
+  return name;
+}
+
+async function postJson(endpoint, body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 800);
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (VEIL_TOKEN) headers["Authorization"] = `Bearer ${VEIL_TOKEN}`;
+    await fetch(`${VEIL_URL}${endpoint}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch {
+    // Fail-open: never block or fail Claude Code if Veil is not running.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8").trim();
+}
+
+async function main() {
+  const raw = await readStdin();
+  if (!raw) return;
+
+  let ev;
+  try {
+    ev = JSON.parse(raw);
+  } catch {
+    return;
+  }
+
+  const sessionId = String(ev.session_id || "default").slice(0, 24);
+  const agentId = `claude-${sessionId}`;
+  const project = ev.cwd ? path.basename(String(ev.cwd)) : "session";
+  const title = `Claude Code · ${project}`;
+  const eventName = String(ev.hook_event_name || "");
+  const toolSummary = summarizeTool(ev.tool_name, ev.tool_input);
+
+  if (eventName === "SessionEnd") {
+    await postJson("/api/v1/rpc", { type: "remove_agent", id: agentId });
+    return;
+  }
+
+  let status = "running";
+  let step = "Working...";
+  let progress = null;
+  let pinned = false;
+  let logLevel = null;
+  let logMessage = null;
+
+  switch (eventName) {
+    case "SessionStart":
+      status = "running";
+      step = "Session initialized · ready";
+      break;
+    case "UserPromptSubmit":
+      status = "running";
+      step = ev.prompt ? `Prompt: ${truncate(ev.prompt, 84)}` : "Reasoning on user prompt...";
+      break;
+    case "PreToolUse":
+      if (ev.tool_name === "AskUserQuestion") {
+        status = "waiting_attention";
+        step = "Waiting for your answer (AskUserQuestion)";
+        pinned = true;
+        logLevel = "warn";
+        logMessage = `${title} is waiting for your input`;
+      } else {
+        status = "running";
+        step = `Running ${toolSummary}`;
+      }
+      break;
+    case "PostToolUse":
+      status = "running";
+      step = `Finished ${toolSummary} · analyzing`;
+      break;
+    case "PostToolUseFailure":
+      status = "running";
+      step = `Tool error (${ev.tool_name || "tool"}): ${truncate(ev.error || "failed", 72)}`;
+      logLevel = "warn";
+      logMessage = `${title} hit tool error in ${ev.tool_name || "tool"}`;
+      break;
+    case "PermissionRequest":
+      status = "waiting_attention";
+      step = `Awaiting approval: ${toolSummary}`;
+      pinned = true;
+      logLevel = "warn";
+      logMessage = `${title} needs approval for ${toolSummary}`;
+      break;
+    case "Notification": {
+      const ntype = String(ev.notification_type || "");
+      const msg = truncate(ev.message || ev.title || "Needs your attention", 90);
+      if (
+        ntype === "permission_prompt" ||
+        ntype === "idle_prompt" ||
+        ntype === "elicitation_dialog" ||
+        /permission|approv|waiting|input/i.test(msg)
+      ) {
+        status = "waiting_attention";
+        pinned = true;
+        logLevel = "warn";
+        logMessage = `${title}: ${msg}`;
+      }
+      step = msg;
+      break;
+    }
+    case "Stop":
+    case "SubagentStop":
+      status = "done";
+      progress = 100.0;
+      step = eventName === "SubagentStop" ? "Subagent task finished" : "Turn complete · awaiting next prompt";
+      logLevel = "success";
+      logMessage = `${title} finished turn`;
+      break;
+    default:
+      step = eventName ? `Event: ${eventName}` : "Active";
+      break;
+  }
+
+  const payload = {
+    id: agentId,
+    title,
+    source: "claude-code",
+    status,
+    step,
+    tags: ["claude-code", project].filter(Boolean),
+    ttl_secs: status === "running" ? 300 : null,
+    pinned,
+  };
+  if (progress !== null) payload.progress = progress;
+
+  await postJson("/api/v1/agents", payload);
+
+  if (logLevel && logMessage) {
+    await postJson("/api/v1/logs", {
+      source: "claude-code",
+      level: logLevel,
+      message: logMessage,
+    });
+  }
+}
+
+main().catch(() => {});

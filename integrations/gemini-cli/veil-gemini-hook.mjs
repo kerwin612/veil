@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+/**
+ * Official Veil Agent-Side Hook Reporter for Gemini CLI.
+ * Zero dependencies (Node.js 18+), fail-open, always prints `{}` to stdout as required by Gemini CLI.
+ */
+
+import path from "node:path";
+
+const VEIL_URL = (process.env.VEIL_HTTP_URL || "http://127.0.0.1:17420").replace(/\/$/, "");
+const VEIL_TOKEN = process.env.VEIL_AUTH_TOKEN || "";
+
+function truncate(str, max = 100) {
+  if (!str) return "";
+  const clean = String(str).replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+async function postJson(endpoint, body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 800);
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (VEIL_TOKEN) headers["Authorization"] = `Bearer ${VEIL_TOKEN}`;
+    await fetch(`${VEIL_URL}${endpoint}`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch {
+    // Fail-open
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8").trim();
+}
+
+async function main() {
+  const raw = await readStdin();
+  if (!raw) {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  let ev;
+  try {
+    ev = JSON.parse(raw);
+  } catch {
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  const sessionId = String(ev.session_id || "default").slice(0, 24);
+  const agentId = `gemini-${sessionId}`;
+  const project = ev.cwd ? path.basename(String(ev.cwd)) : "session";
+  const title = `Gemini CLI · ${project}`;
+  const eventName = String(ev.hook_event_name || "");
+
+  if (eventName === "SessionEnd") {
+    await postJson("/api/v1/rpc", { type: "remove_agent", id: agentId });
+    process.stdout.write("{}\n");
+    return;
+  }
+
+  let status = "running";
+  let step = "Working...";
+  let progress = null;
+  let pinned = false;
+  let logLevel = null;
+  let logMessage = null;
+
+  switch (eventName) {
+    case "SessionStart":
+      step = "Session ready";
+      break;
+    case "BeforeAgent":
+      step = ev.prompt ? `Prompt: ${truncate(ev.prompt, 84)}` : "Thinking on prompt...";
+      break;
+    case "BeforeTool":
+      step = `Running ${ev.tool_name || "tool"}`;
+      break;
+    case "AfterTool":
+      step = `Completed ${ev.tool_name || "tool"} · continuing`;
+      break;
+    case "Notification":
+      status = "waiting_attention";
+      pinned = true;
+      step = truncate(ev.message || "Awaiting user approval", 90);
+      logLevel = "warn";
+      logMessage = `${title}: ${step}`;
+      break;
+    case "AfterAgent":
+      status = "done";
+      progress = 100.0;
+      step = "Turn complete";
+      logLevel = "success";
+      logMessage = `${title} finished turn`;
+      break;
+    default:
+      step = eventName ? `Event: ${eventName}` : "Active";
+      break;
+  }
+
+  const payload = {
+    id: agentId,
+    title,
+    source: "gemini-cli",
+    status,
+    step,
+    tags: ["gemini-cli", project].filter(Boolean),
+    ttl_secs: status === "running" ? 300 : null,
+    pinned,
+  };
+  if (progress !== null) payload.progress = progress;
+
+  await postJson("/api/v1/agents", payload);
+  if (logLevel && logMessage) {
+    await postJson("/api/v1/logs", {
+      source: "gemini-cli",
+      level: logLevel,
+      message: logMessage,
+    });
+  }
+
+  // Gemini CLI requires valid JSON on stdout.
+  process.stdout.write("{}\n");
+}
+
+main().catch(() => {
+  process.stdout.write("{}\n");
+});

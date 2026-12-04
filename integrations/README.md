@@ -1,0 +1,57 @@
+# Official AI Agent Integrations (`integrations/`)
+
+> **Important Distinction**
+> - **`plugins/`** are **Veil-side plugins** that run *inside* Veil (e.g. `agent-radar`, `system-metrics`, `busy-coder`).
+> - **`integrations/`** are **Agent-side hooks & plugins** installed *inside your AI coding agent* (Claude Code, Gemini CLI, Cursor, OpenCode, Codex CLI). They **push** exact, real-time session events back into Veil's loopback HTTP API (`http://127.0.0.1:17420/api/v1/agents`).
+
+Why use Agent-side integrations instead of passive process sniffing alone?
+- Passive sniffing (`agent-radar`) only knows that a `claude` or `cursor` process is alive.
+- **Agent-side integrations** push the **exact tool call**, **current prompt/step**, **instant `WaitingAttention` alerts** when your agent pauses for permission/approval (lighting up Veil Lock/HUD and making `busy-coder` jump with a red `!`), and **`Done` completions** the moment a turn finishes.
+
+---
+
+## Supported AI Coding Agents
+
+| Agent | Integration Path | Native Mechanism | Events Streamed to Veil |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** | [`claude-code/`](claude-code/) | `.claude-plugin` & `~/.claude/settings.json` Hooks | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd` |
+| **Gemini CLI** | [`gemini-cli/`](gemini-cli/) | `~/.gemini/settings.json` Hooks | `SessionStart`, `BeforeAgent`, `BeforeTool`, `AfterTool`, `Notification`, `AfterAgent`, `SessionEnd` |
+| **Cursor** | [`cursor/`](cursor/) | `~/.cursor/hooks.json` Agent Hooks | `beforeSubmitPrompt`, `preToolUse`, `postToolUse`, `beforeShellExecution`, `stop` |
+| **OpenCode** | [`opencode/`](opencode/) | `~/.config/opencode/plugins/` Plugin | `session.status`, `session.idle`, `session.error`, `permission.updated`, `tool.execute.before/after` |
+| **Codex CLI** | [`codex-cli/`](codex-cli/) | `~/.codex/config.toml` `notify` | `agent-turn-complete`, approval/error notifications |
+
+---
+
+## Fastest Setup: One-Line Self-Install Prompts
+
+Just paste a single prompt directly into Claude Code, Gemini CLI, Cursor, OpenCode, or Codex CLI — the agent will download Veil from GitHub Releases, install its own official hook integration safely, launch Veil, and verify live telemetry automatically:
+
+👉 **[See all One-Line Self-Install Prompts (`INSTALL_PROMPTS.md`)](INSTALL_PROMPTS.md)**
+
+---
+
+## Manual Setup (One Command)
+
+All integrations are **zero-dependency** (Node.js 18+ built-in `fetch`), **fail-open** (`<800ms` timeout — never blocks or breaks your agent if Veil is closed), and automatically back up existing config files (`*.veil.bak`) before merging:
+
+```powershell
+# Install for a specific coding agent:
+node integrations/install.mjs --agent claude-code
+node integrations/install.mjs --agent gemini-cli
+node integrations/install.mjs --agent cursor
+node integrations/install.mjs --agent opencode
+node integrations/install.mjs --agent codex-cli
+
+# Or auto-detect and install for every supported agent on this machine:
+node integrations/install.mjs --agent all
+```
+
+### Claude Code Native Plugin Mode (Alternative)
+`integrations/claude-code/` is also packaged as a standard Claude Code plugin (`.claude-plugin/plugin.json` + `hooks/hooks.json`), so you can test or load it directly via:
+```bash
+claude --plugin-dir /path/to/veil/integrations/claude-code
+```
+
+### Environment Variables (Optional)
+- `VEIL_HTTP_URL`: Override Veil's loopback HTTP API address (default: `http://127.0.0.1:17420`).
+- `VEIL_AUTH_TOKEN`: Bearer token if you configured `ipc.auth_token` in Veil's `config.toml`.

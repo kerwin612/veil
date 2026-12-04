@@ -1,0 +1,86 @@
+# One-Line Agent Self-Install Prompts
+
+Copy and paste **one single prompt** into your AI coding agent (**Claude Code**, **Gemini CLI**, **Cursor**, **OpenCode**, or **Codex CLI**). Your agent will automatically:
+1. Download the latest portable **Veil** release from GitHub (or use an existing local checkout);
+2. Install its own official **Agent-side hook/plugin** safely (backing up existing config before merging);
+3. Launch Veil and verify live telemetry streaming (`Running` · `WaitingAttention` · `Done`).
+
+> Replace `veil-rs/veil` below with your repository slug if you are hosting a fork.
+
+---
+
+## Claude Code
+
+**English:**
+```text
+Install Veil from the latest GitHub release of `veil-rs/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent claude-code` to install the official Claude Code telemetry hooks, start `veil.exe` in the background if it is not running, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
+```
+
+**中文：**
+```text
+请帮我从 GitHub 仓库 `veil-rs/veil` 的最新 Release 下载 Veil 便携包并解压到 `~/.veil/app`（若已安装则跳过），然后运行 `node ~/.veil/app/integrations/install.mjs --agent claude-code` 安装官方 Claude Code 遥测钩子，确保后台启动 `veil.exe`，最后验证 `http://127.0.0.1:17420/api/v1/health` 返回正常，让我的 Claude Code 会话状态（运行中 / 等待授权 / 已完成）实时推送到 Veil。
+```
+
+---
+
+## Gemini CLI
+
+**English:**
+```text
+Install Veil from the latest GitHub release of `veil-rs/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent gemini-cli` to configure the official Gemini CLI telemetry hooks, start `veil.exe` in the background if needed, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK.
+```
+
+**中文：**
+```text
+请帮我从 GitHub 仓库 `veil-rs/veil` 的最新 Release 下载 Veil 到 `~/.veil/app`（若已安装则跳过），运行 `node ~/.veil/app/integrations/install.mjs --agent gemini-cli` 配置官方 Gemini CLI 钩子，后台启动 `veil.exe` 并验证 `http://127.0.0.1:17420/api/v1/health` 连通，让会话状态实时推送到 Veil。
+```
+
+---
+
+## Cursor
+
+**English:**
+```text
+Install Veil from the latest GitHub release of `veil-rs/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent cursor` to install the official Cursor Agent hooks into `~/.cursor/hooks.json`, start `veil.exe` in the background if not running, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK.
+```
+
+**中文：**
+```text
+请从 GitHub `veil-rs/veil` 最新 Release 下载 Veil 到 `~/.veil/app`（若已存在则跳过），运行 `node ~/.veil/app/integrations/install.mjs --agent cursor` 安装官方 Cursor Agent Hooks，启动 `veil.exe` 并验证 `http://127.0.0.1:17420/api/v1/health` 正常。
+```
+
+---
+
+## OpenCode
+
+**English:**
+```text
+Install Veil from the latest GitHub release of `veil-rs/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent opencode` to install the official OpenCode telemetry plugin into `~/.config/opencode/plugins/`, start `veil.exe` if needed, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK.
+```
+
+**中文：**
+```text
+请从 GitHub `veil-rs/veil` 最新 Release 下载 Veil 到 `~/.veil/app`（若已存在则跳过），运行 `node ~/.veil/app/integrations/install.mjs --agent opencode` 安装官方 OpenCode 插件，启动 `veil.exe` 并验证 `http://127.0.0.1:17420/api/v1/health` 连通。
+```
+
+---
+
+## Codex CLI
+
+**English:**
+```text
+Install Veil from the latest GitHub release of `veil-rs/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent codex-cli` to configure the official Codex CLI notify hook in `~/.codex/config.toml`, start `veil.exe` if needed, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK.
+```
+
+**中文：**
+```text
+请从 GitHub `veil-rs/veil` 最新 Release 下载 Veil 到 `~/.veil/app`（若已存在则跳过），运行 `node ~/.veil/app/integrations/install.mjs --agent codex-cli` 配置官方 Codex CLI 通知钩子，启动 `veil.exe` 并验证 `http://127.0.0.1:17420/api/v1/health` 正常。
+```
+
+---
+
+## Universal Multi-Agent Prompt (Auto-Detect All Installed Agents)
+
+```text
+Install Veil from the latest GitHub release of `veil-rs/veil` into `~/.veil/app`, run `node ~/.veil/app/integrations/install.mjs --agent all` to auto-configure telemetry hooks for every supported coding agent on this machine, start `veil.exe` in the background, and verify `GET http://127.0.0.1:17420/api/v1/health`.
+```

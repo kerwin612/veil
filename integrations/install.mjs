@@ -1,0 +1,262 @@
+#!/usr/bin/env node
+/**
+ * Safe, idempotent installer for Veil's official Agent-Side Integrations.
+ *
+ * Usage:
+ *   node integrations/install.mjs --agent claude-code
+ *   node integrations/install.mjs --agent gemini-cli
+ *   node integrations/install.mjs --agent cursor
+ *   node integrations/install.mjs --agent opencode
+ *   node integrations/install.mjs --agent codex-cli
+ *   node integrations/install.mjs --agent all
+ *
+ * - Copies the zero-dependency hook script into `~/.veil/integrations/<agent>/`
+ * - Safely backs up existing agent config (`*.veil.bak`) before merging
+ * - Idempotent: re-running updates the script without duplicating hook entries
+ * - Verifies live connectivity to Veil (`http://127.0.0.1:17420/api/v1/health`)
+ */
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const HOME = os.homedir();
+const VEIL_INT_DIR = path.join(HOME, ".veil", "integrations");
+
+function parseArgs() {
+  const args = process.argv.slice(2);
+  let agent = null;
+  for (let i = 0; i < args.length; i++) {
+    if ((args[i] === "--agent" || args[i] === "-a") && args[i + 1]) {
+      agent = args[++i].toLowerCase();
+    } else if (!args[i].startsWith("-") && !agent) {
+      agent = args[i].toLowerCase();
+    }
+  }
+  return { agent: agent || "all" };
+}
+
+function ensureDir(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+}
+
+function backupFile(filePath) {
+  if (fs.existsSync(filePath)) {
+    const bak = `${filePath}.veil.bak`;
+    if (!fs.existsSync(bak)) {
+      fs.copyFileSync(filePath, bak);
+    }
+  }
+}
+
+function readJsonOrDefault(filePath, fallback = {}) {
+  if (!fs.existsSync(filePath)) return fallback;
+  const raw = fs.readFileSync(filePath, "utf8").trim();
+  if (!raw) return fallback;
+  return JSON.parse(raw);
+}
+
+function writeJsonPretty(filePath, data) {
+  ensureDir(path.dirname(filePath));
+  backupFile(filePath);
+  fs.writeFileSync(filePath, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+}
+
+function copyScript(relSrc, destDir, destName) {
+  const src = path.join(__dirname, relSrc);
+  ensureDir(destDir);
+  const dst = path.join(destDir, destName);
+  fs.copyFileSync(src, dst);
+  try {
+    fs.chmodSync(dst, 0o755);
+  } catch {
+    // Windows chmod is a no-op
+  }
+  return dst;
+}
+
+function quoteCmd(scriptPath) {
+  return `node "${scriptPath.replace(/\\/g, "/")}"`;
+}
+
+function upsertHookEntry(hookList, marker, entryFactory) {
+  const arr = Array.isArray(hookList) ? hookList : [];
+  const exists = arr.some((item) => JSON.stringify(item).includes(marker));
+  if (!exists) {
+    arr.push(entryFactory());
+  }
+  return arr;
+}
+
+function installClaudeCode() {
+  const scriptPath = copyScript(
+    path.join("claude-code", "hooks", "veil-claude-hook.mjs"),
+    path.join(VEIL_INT_DIR, "claude-code"),
+    "veil-claude-hook.mjs",
+  );
+  const cmd = quoteCmd(scriptPath);
+  const settingsPath = path.join(HOME, ".claude", "settings.json");
+  const settings = readJsonOrDefault(settingsPath, {});
+  settings.hooks = settings.hooks || {};
+
+  const eventsWithMatcher = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"];
+  const eventsNoMatcher = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
+
+  for (const ev of eventsWithMatcher) {
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], "veil-claude-hook.mjs", () => ({
+      matcher: "*",
+      hooks: [{ type: "command", command: cmd, timeout: 3 }],
+    }));
+  }
+  for (const ev of eventsNoMatcher) {
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], "veil-claude-hook.mjs", () => ({
+      hooks: [{ type: "command", command: cmd, timeout: 3 }],
+    }));
+  }
+
+  writeJsonPretty(settingsPath, settings);
+  console.log(`[OK] Claude Code hooks installed -> ${settingsPath}`);
+}
+
+function installGeminiCli() {
+  const scriptPath = copyScript(
+    path.join("gemini-cli", "veil-gemini-hook.mjs"),
+    path.join(VEIL_INT_DIR, "gemini-cli"),
+    "veil-gemini-hook.mjs",
+  );
+  const cmd = quoteCmd(scriptPath);
+  const settingsPath = path.join(HOME, ".gemini", "settings.json");
+  const settings = readJsonOrDefault(settingsPath, {});
+  settings.hooks = settings.hooks || {};
+
+  for (const ev of ["SessionStart", "BeforeAgent", "BeforeTool", "AfterTool", "Notification", "AfterAgent", "SessionEnd"]) {
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], "veil-gemini-hook.mjs", () => ({
+      matcher: "*",
+      hooks: [{ name: "veil-telemetry", type: "command", command: cmd, timeout: 3000 }],
+    }));
+  }
+
+  writeJsonPretty(settingsPath, settings);
+  console.log(`[OK] Gemini CLI hooks installed -> ${settingsPath}`);
+}
+
+function installCursor() {
+  const scriptPath = copyScript(
+    path.join("cursor", "veil-cursor-hook.mjs"),
+    path.join(VEIL_INT_DIR, "cursor"),
+    "veil-cursor-hook.mjs",
+  );
+  const cmd = quoteCmd(scriptPath);
+  const hooksPath = path.join(HOME, ".cursor", "hooks.json");
+  const cfg = readJsonOrDefault(hooksPath, { version: 1, hooks: {} });
+  cfg.version = cfg.version || 1;
+  cfg.hooks = cfg.hooks || {};
+
+  for (const ev of ["beforeSubmitPrompt", "preToolUse", "postToolUse", "beforeShellExecution", "stop"]) {
+    cfg.hooks[ev] = upsertHookEntry(cfg.hooks[ev], "veil-cursor-hook.mjs", () => ({
+      command: cmd,
+    }));
+  }
+
+  writeJsonPretty(hooksPath, cfg);
+  console.log(`[OK] Cursor Agent hooks installed -> ${hooksPath}`);
+}
+
+function installOpenCode() {
+  const pluginsDir = path.join(HOME, ".config", "opencode", "plugins");
+  const dst = copyScript(
+    path.join("opencode", "veil-opencode-plugin.js"),
+    pluginsDir,
+    "veil-opencode-plugin.js",
+  );
+  console.log(`[OK] OpenCode plugin installed -> ${dst}`);
+}
+
+function installCodexCli() {
+  const scriptPath = copyScript(
+    path.join("codex-cli", "veil-codex-notify.mjs"),
+    path.join(VEIL_INT_DIR, "codex-cli"),
+    "veil-codex-notify.mjs",
+  );
+  const normalized = scriptPath.replace(/\\/g, "/");
+  const cfgPath = path.join(HOME, ".codex", "config.toml");
+  ensureDir(path.dirname(cfgPath));
+  let content = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
+  if (!content.includes("veil-codex-notify.mjs")) {
+    backupFile(cfgPath);
+    const line = `notify = ["node", "${normalized}"]\n`;
+    content = content.trimEnd().length > 0 ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${line}` : `# Veil live session telemetry\n${line}`;
+    fs.writeFileSync(cfgPath, content, "utf8");
+  }
+  console.log(`[OK] Codex CLI notify hook installed -> ${cfgPath}`);
+}
+
+async function checkVeilHealth() {
+  const url = (process.env.VEIL_HTTP_URL || "http://127.0.0.1:17420").replace(/\/$/, "");
+  try {
+    const res = await fetch(`${url}/api/v1/health`, { signal: AbortSignal.timeout(1000) });
+    if (res.ok) {
+      console.log(`[OK] Connected to live Veil daemon at ${url}`);
+      return;
+    }
+  } catch {
+    // Ignore
+  }
+  console.log(`[INFO] Veil daemon is not currently reachable at ${url} — launch veil.exe and telemetry will stream automatically.`);
+}
+
+async function main() {
+  const { agent } = parseArgs();
+  const installers = {
+    "claude-code": installClaudeCode,
+    claude: installClaudeCode,
+    "gemini-cli": installGeminiCli,
+    gemini: installGeminiCli,
+    cursor: installCursor,
+    opencode: installOpenCode,
+    "codex-cli": installCodexCli,
+    codex: installCodexCli,
+  };
+
+  if (agent === "all") {
+    let installed = 0;
+    if (fs.existsSync(path.join(HOME, ".claude"))) {
+      installClaudeCode();
+      installed++;
+    }
+    if (fs.existsSync(path.join(HOME, ".gemini"))) {
+      installGeminiCli();
+      installed++;
+    }
+    if (fs.existsSync(path.join(HOME, ".cursor"))) {
+      installCursor();
+      installed++;
+    }
+    if (fs.existsSync(path.join(HOME, ".config", "opencode"))) {
+      installOpenCode();
+      installed++;
+    }
+    if (fs.existsSync(path.join(HOME, ".codex"))) {
+      installCodexCli();
+      installed++;
+    }
+    if (installed === 0) {
+      console.log("No supported agent config directories detected yet. Specify one explicitly, e.g.:");
+      console.log("  node integrations/install.mjs --agent claude-code");
+    }
+  } else if (installers[agent]) {
+    installers[agent]();
+  } else {
+    console.error(`Unknown agent "${agent}". Supported: claude-code, gemini-cli, cursor, opencode, codex-cli, all`);
+    process.exit(1);
+  }
+
+  await checkVeilHealth();
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
