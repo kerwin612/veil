@@ -2,7 +2,9 @@
 //! `INJECTED` human-vs-agent input splitting, persistent Keep-Awake thread,
 //! multi-monitor enumeration, and Secure Desktop (`Ctrl+Alt+Del`) detection.
 
-use crate::traits::{InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError};
+use crate::traits::{
+    InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
+};
 use raw_window_handle::RawWindowHandle;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
@@ -13,9 +15,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use veil_protocol::{LockMode, PlatformCapabilitiesDto};
-use windows_sys::Win32::Foundation::{
-    GetLastError, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
-};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
     EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, HDC, HMONITOR, MONITORINFOEXW,
@@ -36,14 +36,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetMessageW,
-    GetWindowLongPtrW, HHOOK, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-    LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetMessageW, GetWindowLongPtrW, HHOOK,
+    HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG,
+    MSLLHOOKSTRUCT, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT,
 };
 
@@ -298,7 +297,12 @@ impl PlatformBackend for WindowsBackend {
             .spawn(move || {
                 let tid = unsafe { GetCurrentThreadId() };
                 let kb_hook: HHOOK = unsafe {
-                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), std::ptr::null_mut(), 0)
+                    SetWindowsHookExW(
+                        WH_KEYBOARD_LL,
+                        Some(low_level_keyboard_proc),
+                        std::ptr::null_mut(),
+                        0,
+                    )
                 };
                 if kb_hook.is_null() {
                     let err = unsafe { GetLastError() };
@@ -308,7 +312,12 @@ impl PlatformBackend for WindowsBackend {
                 }
 
                 let ms_hook: HHOOK = unsafe {
-                    SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), std::ptr::null_mut(), 0)
+                    SetWindowsHookExW(
+                        WH_MOUSE_LL,
+                        Some(low_level_mouse_proc),
+                        std::ptr::null_mut(),
+                        0,
+                    )
                 };
                 if ms_hook.is_null() {
                     let err = unsafe { GetLastError() };
@@ -405,7 +414,11 @@ impl PlatformBackend for WindowsBackend {
             let bmp = CreateCompatibleBitmap(screen_dc, 1, 1);
             let old = SelectObject(mem_dc, bmp);
             let ok = BitBlt(mem_dc, 0, 0, 1, 1, screen_dc, x, y, SRCCOPY);
-            let color = if ok != 0 { GetPixel(mem_dc, 0, 0) } else { u32::MAX };
+            let color = if ok != 0 {
+                GetPixel(mem_dc, 0, 0)
+            } else {
+                u32::MAX
+            };
 
             SelectObject(mem_dc, old);
             DeleteObject(bmp);
@@ -565,9 +578,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 let shift = ctx.shift_down.load(Ordering::Relaxed);
 
                 if vk == VK_LWIN || vk == VK_RWIN {
-                    let _ = ctx
-                        .tx
-                        .send(PhysicalKeyEvent::BlockedShortcut("Win".into()));
+                    let _ = ctx.tx.send(PhysicalKeyEvent::BlockedShortcut("Win".into()));
                     return 1;
                 }
                 if alt && vk == VK_TAB {

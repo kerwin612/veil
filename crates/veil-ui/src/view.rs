@@ -524,18 +524,16 @@ fn render_widget_card<'a, M: 'a>(w: &'a WidgetItem, theme: &'a VeilTheme) -> Ele
 
     if let Some(pct) = w.progress {
         let bar_bg = c(theme.bg_elevated_rgba());
-        content = content.push(
-            progress_bar(0.0..=100.0, pct)
-                .girth(6)
-                .style(move |_| progress_bar::Style {
-                    background: bar_bg.into(),
-                    bar: tone_color.into(),
-                    border: Border {
-                        radius: 3.0.into(),
-                        ..Default::default()
-                    },
-                }),
-        );
+        content = content.push(progress_bar(0.0..=100.0, pct).girth(6).style(move |_| {
+            progress_bar::Style {
+                background: bar_bg.into(),
+                bar: tone_color.into(),
+                border: Border {
+                    radius: 3.0.into(),
+                    ..Default::default()
+                },
+            }
+        }));
     }
 
     let border = c(theme.border_rgba());
@@ -604,7 +602,9 @@ fn render_log_line<'a, M: 'a>(entry: &'a LogEntry, theme: &'a VeilTheme) -> Elem
 
     row![
         text(ts).size(11).color(muted),
-        text(format!("[{}]", entry.source)).size(11).color(lvl_color),
+        text(format!("[{}]", entry.source))
+            .size(11)
+            .color(lvl_color),
         text(entry.message.as_str()).size(12).color(lvl_color),
     ]
     .spacing(8)
@@ -638,11 +638,7 @@ fn render_unlock_hud<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
         c(ctx.theme.text_primary_rgba())
     };
 
-    let feedback_color = if ctx.feedback_is_error {
-        danger
-    } else {
-        muted
-    };
+    let feedback_color = if ctx.feedback_is_error { danger } else { muted };
 
     let bar = row![
         text("UNLOCK").size(12).color(accent),

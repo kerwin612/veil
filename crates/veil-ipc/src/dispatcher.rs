@@ -1,9 +1,7 @@
 //! Request dispatcher shared by both Named Pipe/Unix Socket IPC and loopback HTTP API.
 
 use veil_core::{HubEvent, StateHub};
-use veil_protocol::{
-    IpcRequest, IpcResponse, LockMode, PROTOCOL_VERSION, RequestEnvelope,
-};
+use veil_protocol::{IpcRequest, IpcResponse, LockMode, PROTOCOL_VERSION, RequestEnvelope};
 
 /// Validate version + optional auth token, apply the request to `StateHub`, and return a response.
 pub fn dispatch_envelope(

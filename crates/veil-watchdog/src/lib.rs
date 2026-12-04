@@ -116,7 +116,10 @@ impl ArmedWatchdog {
             .spawn(move || {
                 let status = child.wait();
                 if !disarmed_clone.load(Ordering::SeqCst) {
-                    warn!(?status, "watchdog terminated unexpectedly while locked — triggering hard lock!");
+                    warn!(
+                        ?status,
+                        "watchdog terminated unexpectedly while locked — triggering hard lock!"
+                    );
                     trigger_fallback(backend.as_ref(), marker_clone.as_deref());
                 }
             })

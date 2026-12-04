@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -173,7 +173,9 @@ enum WidgetAction {
         #[arg(long)]
         ttl: Option<u64>,
     },
-    Remove { id: String },
+    Remove {
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -428,8 +430,8 @@ fn start_daemon(
 
 async fn run_cli_command(
     cmd: Commands,
-    config_path: &PathBuf,
-    theme_path: &PathBuf,
+    config_path: &Path,
+    theme_path: &Path,
     mut cfg: VeilConfig,
 ) -> Result<()> {
     let pipe = cfg.ipc.pipe_name.clone();
@@ -466,8 +468,14 @@ async fn run_cli_command(
             if json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else if let IpcResponse::Status { status } = resp {
-                println!("Veil v{} (protocol v{})", status.version, status.protocol_version);
-                println!("  Locked:          {} ({:?})", status.locked, status.lock_mode);
+                println!(
+                    "Veil v{} (protocol v{})",
+                    status.version, status.protocol_version
+                );
+                println!(
+                    "  Locked:          {} ({:?})",
+                    status.locked, status.lock_mode
+                );
                 println!("  Keep-Awake:      {}", status.keep_awake);
                 println!("  Watchdog Armed:  {}", status.watchdog_armed);
                 println!("  Monitors:        {}", status.monitors);
@@ -709,7 +717,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
     Ok(())
 }
 
-async fn run_doctor(cfg: &VeilConfig, config_path: &PathBuf, verify_watchdog: bool) -> Result<()> {
+async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool) -> Result<()> {
     let backend = default_backend();
     let caps = backend.capabilities();
     let monitors = backend.list_monitors();
@@ -735,22 +743,48 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &PathBuf, verify_watchdog: bo
         }
     );
 
-    let daemon_live = send_request(&cfg.ipc.pipe_name, IpcRequest::Ping, cfg.ipc.auth_token.clone())
-        .await
-        .is_ok();
+    let daemon_live = send_request(
+        &cfg.ipc.pipe_name,
+        IpcRequest::Ping,
+        cfg.ipc.auth_token.clone(),
+    )
+    .await
+    .is_ok();
     println!(
         "Daemon running:   {}",
-        if daemon_live { "YES" } else { "NO (run `veil` to start)" }
+        if daemon_live {
+            "YES"
+        } else {
+            "NO (run `veil` to start)"
+        }
     );
 
     println!("\nPlatform Capabilities ({}):", caps.platform);
     println!("  Keep-Awake:                {}", caps.keep_awake);
-    println!("  Ghost Capture Exclusion:   {}", caps.ghost_capture_exclusion);
-    println!("  Ghost Input Passthrough:   {}", caps.ghost_input_passthrough);
-    println!("  Human vs Agent Split:      {}", caps.human_vs_agent_input_split);
-    println!("  Secure Desktop Detection:  {}", caps.secure_desktop_detection);
-    println!("  OS Hard-Lock Fallback:     {}", caps.system_hard_lock_fallback);
-    println!("  Dual-Process Watchdog:     {}", caps.dual_process_watchdog);
+    println!(
+        "  Ghost Capture Exclusion:   {}",
+        caps.ghost_capture_exclusion
+    );
+    println!(
+        "  Ghost Input Passthrough:   {}",
+        caps.ghost_input_passthrough
+    );
+    println!(
+        "  Human vs Agent Split:      {}",
+        caps.human_vs_agent_input_split
+    );
+    println!(
+        "  Secure Desktop Detection:  {}",
+        caps.secure_desktop_detection
+    );
+    println!(
+        "  OS Hard-Lock Fallback:     {}",
+        caps.system_hard_lock_fallback
+    );
+    println!(
+        "  Dual-Process Watchdog:     {}",
+        caps.dual_process_watchdog
+    );
 
     println!("\nDetected Monitors ({}):", monitors.len());
     for m in &monitors {
@@ -775,7 +809,8 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &PathBuf, verify_watchdog: bo
     );
 
     if verify_watchdog {
-        let marker = std::env::temp_dir().join(format!("veil-doctor-wd-{}.tmp", std::process::id()));
+        let marker =
+            std::env::temp_dir().join(format!("veil-doctor-wd-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let wd = ArmedWatchdog::arm(Arc::clone(&backend), Some(&marker))?;
         wd.disarm();

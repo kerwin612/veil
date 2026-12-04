@@ -129,7 +129,10 @@ async fn handle_http_connection(
     }
 
     let (status_code, resp) = match (method.as_str(), path.as_str()) {
-        ("GET", "/api/v1/health") => (200, dispatch_request(IpcRequest::Ping, hub, default_lock_mode)),
+        ("GET", "/api/v1/health") => (
+            200,
+            dispatch_request(IpcRequest::Ping, hub, default_lock_mode),
+        ),
         ("GET", "/api/v1/status") => (
             200,
             dispatch_request(IpcRequest::GetStatus, hub, default_lock_mode),
@@ -149,7 +152,10 @@ async fn handle_http_connection(
             } else {
                 (
                     400,
-                    IpcResponse::error("invalid_json", "expected RequestEnvelope or IpcRequest JSON"),
+                    IpcResponse::error(
+                        "invalid_json",
+                        "expected RequestEnvelope or IpcRequest JSON",
+                    ),
                 )
             }
         }

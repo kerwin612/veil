@@ -91,11 +91,9 @@ fn run_tray_thread(hub: StateHub, hotkey_spec: &str, default_mode: LockMode) {
                 hub.set_keep_awake(!current);
             } else if ev.id == item_reload.id() {
                 hub.emit(HubEvent::ConfigReloadRequested);
-            } else if ev.id == item_quit.id() {
-                if !hub.is_locked() {
-                    hub.emit(HubEvent::ShutdownRequested);
-                    return;
-                }
+            } else if ev.id == item_quit.id() && !hub.is_locked() {
+                hub.emit(HubEvent::ShutdownRequested);
+                return;
             }
         }
 
@@ -179,7 +177,10 @@ pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
     }
 
     let key = code?;
-    Some(HotKey::new(if mods.is_empty() { None } else { Some(mods) }, key))
+    Some(HotKey::new(
+        if mods.is_empty() { None } else { Some(mods) },
+        key,
+    ))
 }
 
 /// Programmatically draw a crisp 32x32 Veil emblem RGBA icon (no external asset files needed).

@@ -182,7 +182,10 @@ impl VeilTheme {
     }
 
     pub fn bg_elevated_rgba(&self) -> Rgba {
-        self.color(&self.bg_surface_elevated, Rgba::new(0.094, 0.125, 0.196, 1.0))
+        self.color(
+            &self.bg_surface_elevated,
+            Rgba::new(0.094, 0.125, 0.196, 1.0),
+        )
     }
 
     pub fn border_rgba(&self) -> Rgba {

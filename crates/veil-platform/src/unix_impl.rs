@@ -2,7 +2,9 @@
 //! Implements keep-awake, hard-lock fallback, and honest capability reporting so the
 //! workspace compiles and extends cleanly on Unix platforms.
 
-use crate::traits::{InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError};
+use crate::traits::{
+    InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
+};
 use raw_window_handle::RawWindowHandle;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -131,7 +133,9 @@ impl PlatformBackend for UnixBackend {
                 api: "system-lock",
                 code: s.code().unwrap_or(1) as u32,
             }),
-            Err(_) => Err(PlatformError::Unsupported("system hard lock command missing")),
+            Err(_) => Err(PlatformError::Unsupported(
+                "system hard lock command missing",
+            )),
         }
     }
 

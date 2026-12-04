@@ -302,7 +302,9 @@ impl VeilDaemon {
                 if self.backend.is_secure_desktop_active() {
                     if !self.secure_desktop_seen {
                         self.secure_desktop_seen = true;
-                        warn!("Secure Desktop (Ctrl+Alt+Del) detected while locked — escalating to OS hard lock!");
+                        warn!(
+                            "Secure Desktop (Ctrl+Alt+Del) detected while locked — escalating to OS hard lock!"
+                        );
                         let _ = self.backend.trigger_system_hard_lock();
                     }
                 } else {
@@ -469,15 +471,16 @@ impl VeilDaemon {
                 Task::none()
             }
             UnlockVerdict::TriggerHardLock { attempts } => {
-                warn!(attempts, "max failed password attempts reached — triggering OS hard lock");
+                warn!(
+                    attempts,
+                    "max failed password attempts reached — triggering OS hard lock"
+                );
                 self.feedback = "Max attempts reached · engaging OS lock".into();
                 self.feedback_is_error = true;
                 let _ = self.backend.trigger_system_hard_lock();
                 Task::none()
             }
-            UnlockVerdict::NotConfigured => {
-                self.exit_lock()
-            }
+            UnlockVerdict::NotConfigured => self.exit_lock(),
         }
     }
 
@@ -523,9 +526,10 @@ impl VeilDaemon {
                     cfg.security.max_failed_attempts_before_hard_lock,
                 );
                 if !self.locked {
-                    let _ = self
-                        .backend
-                        .set_keep_awake(cfg.general.keep_awake_always, cfg.general.keep_awake_display);
+                    let _ = self.backend.set_keep_awake(
+                        cfg.general.keep_awake_always,
+                        cfg.general.keep_awake_display,
+                    );
                 }
                 self.config = cfg;
                 info!(theme = %self.theme.name, "reloaded Veil config and theme");
