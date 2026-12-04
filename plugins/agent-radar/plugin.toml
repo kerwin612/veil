@@ -1,0 +1,9 @@
+id = "agent-radar"
+name = "Official Agent Radar"
+version = "0.2.0"
+description = "Auto-discovers local AI coding agents (Claude Code, OpenCode, Codex, Antigravity, Cursor, Gemini), Computer-Use workers, and Ollama models, publishing telemetry to Veil's unified Bus."
+author = "Veil Contributors"
+permissions = ["bus.publish"]
+entry = "veil-plugin-agent-radar"
+args = ["--interval-secs", "4"]
+auto_restart = true

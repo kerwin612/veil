@@ -5,9 +5,11 @@ members = [
     "crates/veil-core",
     "crates/veil-platform",
     "crates/veil-watchdog",
+    "crates/veil-plugin",
     "crates/veil-ipc",
     "crates/veil-ui",
     "crates/veil",
+    "plugins/agent-radar",
 ]
 
 [workspace.package]
@@ -32,6 +34,7 @@ veil-protocol = { path = "crates/veil-protocol" }
 veil-core = { path = "crates/veil-core" }
 veil-platform = { path = "crates/veil-platform" }
 veil-watchdog = { path = "crates/veil-watchdog" }
+veil-plugin = { path = "crates/veil-plugin" }
 veil-ipc = { path = "crates/veil-ipc" }
 veil-ui = { path = "crates/veil-ui" }
 

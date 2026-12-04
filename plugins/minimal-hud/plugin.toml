@@ -1,0 +1,20 @@
+id = "minimal-hud"
+name = "Minimal Zen & Compact HUD Layouts"
+version = "0.2.0"
+description = "Official zero-code declarative layout plugin demonstrating full Lock and HUD surface replacement without touching any telemetry plugins."
+author = "Veil Contributors"
+permissions = ["layout.provide"]
+
+[[layouts]]
+id = "lock"
+name = "Minimal Zen Lock Screen"
+surface = "lock"
+monitor_role = "primary"
+file = "lock-layout.toml"
+
+[[layouts]]
+id = "hud"
+name = "Ultra-Slim Corner Pill HUD"
+surface = "hud"
+monitor_role = "primary"
+file = "hud-layout.toml"

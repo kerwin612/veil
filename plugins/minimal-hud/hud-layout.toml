@@ -1,0 +1,51 @@
+background = "transparent"
+opacity = 0.0
+padding = [6.0, 6.0]
+
+[root]
+type = "card"
+padding = 12.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+background = { hex = "#0A0F1AF0" }
+border = "accent"
+radius = 12.0
+
+[root.child]
+type = "column"
+spacing = 8.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[[root.child.children]]
+type = "row"
+spacing = 8.0
+width = { kind = "fill" }
+align = "center"
+
+[[root.child.children.children]]
+type = "badge"
+label = "AGENTS {{status.active_agents}}"
+color = "accent"
+
+[[root.child.children.children]]
+type = "badge"
+label = "ALERTS {{status.attention_count}}"
+color = "warn"
+
+[[root.child.children.children]]
+type = "spacer"
+width = { kind = "fill" }
+
+[[root.child.children.children]]
+type = "text"
+content = "{{now.time}}"
+size = 13.0
+color = "text_primary"
+
+[[root.child.children]]
+type = "slot_agent_list"
+compact = true
+max_items = 3
+only_active = true
+show_empty_hint = false

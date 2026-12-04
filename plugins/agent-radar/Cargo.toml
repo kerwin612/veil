@@ -1,0 +1,22 @@
+[package]
+name = "veil-plugin-agent-radar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Official Veil template plugin: auto-discovers running AI coding agents, Computer-Use workers, and local LLM servers over public Veil JSON-RPC."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "veil-plugin-agent-radar"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo = "0.33"
+veil-protocol.workspace = true

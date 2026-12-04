@@ -1,0 +1,62 @@
+background = "bg_primary"
+padding = [40.0, 64.0]
+
+[root]
+type = "column"
+spacing = 24.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+align = "center"
+
+[[root.children]]
+type = "slot_status_bar"
+
+[[root.children]]
+type = "spacer"
+height = { kind = "fill" }
+
+[[root.children]]
+type = "slot_clock"
+size = 92.0
+show_date = true
+show_seconds = true
+align = "center"
+
+[[root.children]]
+type = "text"
+content = "{{headline}} · CPU {{channel.agent-radar.host_cpu}} · MEM {{channel.agent-radar.host_memory}}"
+size = 14.0
+color = "accent"
+
+[[root.children]]
+type = "row"
+spacing = 20.0
+width = { kind = "fill" }
+height = { kind = "fixed", value = 260.0 }
+align = "start"
+
+[[root.children.children]]
+type = "card"
+title = "ACTIVE AGENTS (COMPACT)"
+padding = 16.0
+width = { kind = "fill_portion", value = 65 }
+height = { kind = "fill" }
+
+[root.children.children.child]
+type = "slot_agent_list"
+compact = true
+max_items = 5
+show_empty_hint = false
+
+[[root.children.children]]
+type = "slot_channel_view"
+namespace = "agent-radar"
+title = "RADAR CHANNEL (custom/agent-radar)"
+max_items = 8
+
+[[root.children]]
+type = "spacer"
+height = { kind = "fill" }
+
+[[root.children]]
+type = "slot_unlock_hud"
