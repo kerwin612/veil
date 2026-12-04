@@ -1,26 +1,25 @@
-//! Official Veil Template Plugin: `agent-radar`
+//! Official Veil Plugin: `agent-radar` (built on `veil-sdk`)
 //!
-//! Single-responsibility plugin focused purely on AI Agent & Local LLM discovery
-//! (Claude Code, OpenCode, Codex, Gemini CLI, Antigravity, Cursor, Computer-Use workers, Ollama).
-//! Hardware telemetry (CPU, RAM, Disk space) lives in its own decoupled `system-metrics` plugin.
+//! Single-responsibility passive radar for local AI coding agents & Ollama models.
+//! Uses Veil's unified Bus (`get_snapshot`) to automatically yield whenever an official
+//! Agent-side push integration (e.g. `claude-code`, `gemini-cli`, `cursor`, `opencode`,
+//! `codex-cli`) is already reporting richer session telemetry — zero duplicate cards!
 
 use chrono::Utc;
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead, Write};
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use sysinfo::{ProcessesToUpdate, System};
-use veil_protocol::{
-    AgentReport, AgentStatus, ChannelEntry, HostToPluginMessage, IpcRequest, PROTOCOL_VERSION,
-    PluginToHostMessage, WidgetItem, WidgetTone,
-};
+use veil_sdk::veil_protocol::{AgentReport, AgentStatus, WidgetItem, WidgetTone};
+use veil_sdk::{PluginEvent, VeilPluginClient};
 
 struct AgentSignature {
     key: &'static str,
     title: &'static str,
     source: &'static str,
+    /// Active push-integration `source` names that supersede this passive PID signature.
+    push_sources: &'static [&'static str],
     tags: &'static [&'static str],
     process_names: &'static [&'static str],
     cmd_keywords: &'static [&'static str],
@@ -31,6 +30,7 @@ const SIGNATURES: &[AgentSignature] = &[
         key: "claude-code",
         title: "Claude Code",
         source: "agent-radar",
+        push_sources: &["claude-code"],
         tags: &["cli", "coding-agent"],
         process_names: &["claude", "claude.exe"],
         cmd_keywords: &["@anthropic-ai/claude-code", "claude-code"],
@@ -39,6 +39,7 @@ const SIGNATURES: &[AgentSignature] = &[
         key: "opencode",
         title: "OpenCode",
         source: "agent-radar",
+        push_sources: &["opencode"],
         tags: &["cli", "coding-agent"],
         process_names: &["opencode", "opencode.exe"],
         cmd_keywords: &["opencode"],
@@ -47,6 +48,7 @@ const SIGNATURES: &[AgentSignature] = &[
         key: "codex",
         title: "Codex CLI",
         source: "agent-radar",
+        push_sources: &["codex-cli", "codex"],
         tags: &["cli", "coding-agent"],
         process_names: &["codex", "codex.exe"],
         cmd_keywords: &["@openai/codex"],
@@ -55,6 +57,7 @@ const SIGNATURES: &[AgentSignature] = &[
         key: "gemini-cli",
         title: "Gemini CLI",
         source: "agent-radar",
+        push_sources: &["gemini-cli"],
         tags: &["cli", "coding-agent"],
         process_names: &["gemini", "gemini.exe"],
         cmd_keywords: &["@google/gemini-cli", "gemini-cli"],
@@ -63,6 +66,7 @@ const SIGNATURES: &[AgentSignature] = &[
         key: "antigravity",
         title: "Antigravity Agent",
         source: "agent-radar",
+        push_sources: &["antigravity"],
         tags: &["ide", "agent"],
         process_names: &["antigravity", "antigravity.exe"],
         cmd_keywords: &["antigravity"],
@@ -71,6 +75,7 @@ const SIGNATURES: &[AgentSignature] = &[
         key: "cursor",
         title: "Cursor IDE",
         source: "agent-radar",
+        push_sources: &["cursor"],
         tags: &["ide", "coding-agent"],
         process_names: &["cursor", "cursor.exe"],
         cmd_keywords: &[],
@@ -79,6 +84,7 @@ const SIGNATURES: &[AgentSignature] = &[
         key: "cua-worker",
         title: "Computer-Use Worker",
         source: "agent-radar",
+        push_sources: &["computer-use"],
         tags: &["computer-use", "gui"],
         process_names: &[],
         cmd_keywords: &[
@@ -94,6 +100,7 @@ const SIGNATURES: &[AgentSignature] = &[
         key: "local-llm",
         title: "Local LLM Server",
         source: "agent-radar",
+        push_sources: &[],
         tags: &["llm", "inference"],
         process_names: &[
             "ollama",
@@ -109,95 +116,98 @@ const SIGNATURES: &[AgentSignature] = &[
 
 fn main() {
     let interval_secs = parse_interval_arg().unwrap_or(4).max(1);
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_reader = Arc::clone(&stop);
-
-    std::thread::spawn(move || {
-        let stdin = io::stdin();
-        let mut reader = stdin.lock();
-        let mut line = String::new();
-        loop {
-            line.clear();
-            match reader.read_line(&mut line) {
-                Ok(0) | Err(_) => {
-                    stop_reader.store(true, Ordering::SeqCst);
-                    break;
-                }
-                Ok(_) => {
-                    if let Ok(HostToPluginMessage::Shutdown) =
-                        serde_json::from_str::<HostToPluginMessage>(line.trim())
-                    {
-                        stop_reader.store(true, Ordering::SeqCst);
-                        break;
-                    }
-                }
-            }
-        }
-    });
-
-    let _ = emit(&PluginToHostMessage::Hello {
-        protocol_version: PROTOCOL_VERSION,
-    });
+    let Ok(client) = VeilPluginClient::connect("agent-radar") else {
+        return;
+    };
 
     let mut sys = System::new();
     let mut prev_agent_ids: HashSet<String> = HashSet::new();
 
-    while !stop.load(Ordering::SeqCst) {
-        sys.refresh_processes(ProcessesToUpdate::All, true);
+    loop {
+        while let Some(ev) = client.try_recv_event() {
+            if matches!(ev, PluginEvent::Shutdown) {
+                return;
+            }
+        }
 
-        let discovered = scan_processes(&sys);
+        // Query Bus to see which coding agents already have live push-reported telemetry.
+        let active_push_sources = active_push_agent_sources(&client);
+
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        let discovered = scan_processes(&sys, &active_push_sources);
         let ollama_models = probe_ollama_models();
 
         let mut current_ids = HashSet::new();
         for (id, report) in discovered {
             current_ids.insert(id);
-            let _ = send_request(IpcRequest::UpsertAgent { agent: report });
+            if client.upsert_agent(report).is_err() {
+                return;
+            }
         }
 
         for stale_id in prev_agent_ids.difference(&current_ids) {
-            let _ = send_request(IpcRequest::RemoveAgent {
-                id: stale_id.clone(),
-            });
+            let _ = client.remove_agent(stale_id);
         }
         prev_agent_ids = current_ids;
 
         if !ollama_models.is_empty() {
-            let _ = send_request(IpcRequest::UpsertWidget {
-                widget: WidgetItem {
-                    id: "radar-ollama".into(),
-                    label: "OLLAMA MODELS".into(),
-                    value: format!("{} loaded", ollama_models.len()),
-                    subtext: Some(ollama_models.join(", ")),
-                    progress: None,
-                    tone: WidgetTone::Info,
-                    priority: 60,
-                    ttl_secs: Some(interval_secs * 4),
-                    updated_at: Utc::now(),
-                },
+            let _ = client.upsert_widget(WidgetItem {
+                id: "radar-ollama".into(),
+                label: "OLLAMA MODELS".into(),
+                value: format!("{} loaded", ollama_models.len()),
+                subtext: Some(ollama_models.join(", ")),
+                progress: None,
+                tone: WidgetTone::Info,
+                priority: 60,
+                ttl_secs: Some(interval_secs * 4),
+                updated_at: Utc::now(),
             });
-            publish_channel(
+            let _ = client.publish_channel(
+                "agent-radar",
                 "ollama_models",
                 serde_json::json!(ollama_models.join(", ")),
-                interval_secs * 4,
+                Some(interval_secs * 4),
             );
         }
 
-        publish_channel(
+        let _ = client.publish_channel(
+            "agent-radar",
             "detected_agents",
             serde_json::json!(prev_agent_ids.len()),
-            interval_secs * 4,
+            Some(interval_secs * 4),
         );
 
         for _ in 0..(interval_secs * 5) {
-            if stop.load(Ordering::SeqCst) {
-                break;
+            if let Some(PluginEvent::Shutdown) = client.try_recv_event() {
+                return;
             }
             std::thread::sleep(Duration::from_millis(200));
         }
     }
 }
 
-fn scan_processes(sys: &System) -> HashMap<String, AgentReport> {
+/// Collect `source` identifiers of non-radar agents actively reporting onto `std/agents`
+/// so passive PID scanning automatically yields to richer Agent-side hook integrations.
+fn active_push_agent_sources(client: &VeilPluginClient) -> HashSet<String> {
+    let mut sources = HashSet::new();
+    let Ok(snap) = client.get_snapshot(Duration::from_millis(300)) else {
+        return sources;
+    };
+    for agent in snap.agents {
+        if agent.id.starts_with("radar:") || agent.status == AgentStatus::Stale {
+            continue;
+        }
+        if let Some(src) = agent.source {
+            sources.insert(src.to_ascii_lowercase());
+        }
+    }
+    sources
+}
+
+fn scan_processes(
+    sys: &System,
+    active_push_sources: &HashSet<String>,
+) -> HashMap<String, AgentReport> {
     let mut grouped: HashMap<&'static str, (&'static AgentSignature, usize, u64, f32)> =
         HashMap::new();
     let self_pid = std::process::id();
@@ -215,6 +225,15 @@ fn scan_processes(sys: &System) -> HashMap<String, AgentReport> {
             .join(" ");
 
         for sig in SIGNATURES {
+            // Auto-yield when a richer push hook is already reporting for this agent.
+            if sig
+                .push_sources
+                .iter()
+                .any(|&src| active_push_sources.contains(src))
+            {
+                continue;
+            }
+
             let name_match = sig.process_names.iter().any(|&p| name == p);
             let cmd_match = !sig.cmd_keywords.is_empty()
                 && sig.cmd_keywords.iter().any(|&kw| cmd_joined.contains(kw));
@@ -260,66 +279,37 @@ fn probe_ollama_models() -> Vec<String> {
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(120)) else {
         return Vec::new();
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(150)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+
     let req = "GET /api/ps HTTP/1.1\r\nHost: 127.0.0.1:11434\r\nConnection: close\r\n\r\n";
     if stream.write_all(req.as_bytes()).is_err() {
         return Vec::new();
     }
-    let mut raw = String::new();
-    let _ = io::Read::read_to_string(&mut stream, &mut raw);
-    let Some((_, body)) = raw.split_once("\r\n\r\n") else {
+
+    let mut resp = String::new();
+    let _ = stream.read_to_string(&mut resp);
+    let Some((_, body)) = resp.split_once("\r\n\r\n") else {
         return Vec::new();
     };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
         return Vec::new();
     };
-    json.get("models")
+    val.get("models")
         .and_then(|m| m.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|item| {
-                    item.get("name")
-                        .and_then(|n| n.as_str())
-                        .map(str::to_string)
-                })
+                .filter_map(|item| item.get("name").and_then(|n| n.as_str()).map(String::from))
                 .collect()
         })
         .unwrap_or_default()
-}
-
-fn publish_channel(key: &str, value: serde_json::Value, ttl_secs: u64) {
-    let _ = send_request(IpcRequest::PublishChannel {
-        entry: ChannelEntry {
-            namespace: "agent-radar".into(),
-            key: key.into(),
-            value,
-            ttl_secs: Some(ttl_secs),
-            updated_at: Utc::now(),
-        },
-    });
-}
-
-fn send_request(request: IpcRequest) -> io::Result<()> {
-    emit(&PluginToHostMessage::Request {
-        correlation_id: None,
-        request: Box::new(request),
-    })
-}
-
-fn emit(msg: &PluginToHostMessage) -> io::Result<()> {
-    let mut stdout = io::stdout().lock();
-    let line =
-        serde_json::to_string(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    writeln!(stdout, "{line}")?;
-    stdout.flush()
 }
 
 fn parse_interval_arg() -> Option<u64> {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--interval-secs" {
-            return args.next().and_then(|v| v.parse().ok());
+            return args.next()?.parse().ok();
         }
     }
     None

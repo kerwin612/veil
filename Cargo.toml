@@ -13,6 +13,7 @@ members = [
     "plugins/agent-radar",
     "plugins/system-metrics",
     "plugins/busy-coder",
+    "plugins/http-gateway",
 ]
 
 [workspace.package]

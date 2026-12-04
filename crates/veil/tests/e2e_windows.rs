@@ -1,15 +1,14 @@
-//! End-to-end verification tests for Veil v0.3:
+//! End-to-end verification tests for Veil:
 //! 1. Dual-process Watchdog clean disarm & crash/kill fallback
-//! 2. Loopback HTTP telemetry API (auth + agent/channel ingestion)
+//! 2. Official `http-gateway` plugin (least-privilege auth + agent ingestion + kernel red-line blocking)
 //! 3. Windows Ghost Overlay (`Lock`), Floating `Hud`, and bottom-most `Desktop` HWND policies (including Editable Drag/Resize mode)
-//! 4. Microkernel PluginHost: `minimal-hud` layouts orthogonal to `agent-radar` and `system-metrics` live Bus publishing
+//! 4. Microkernel PluginHost: `minimal-hud`, `agent-radar`, `system-metrics`, and `busy-coder` orthogonality
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use veil_core::StateHub;
-use veil_ipc::serve_http;
 use veil_platform::{SurfaceWindowPolicy, default_backend};
 use veil_plugin::PluginHost;
 use veil_protocol::{LockMode, MonitorRole, PlatformCapabilitiesDto, PluginState, SurfaceKind};
@@ -72,9 +71,31 @@ fn watchdog_unclean_drop_triggers_hard_lock_within_500ms() {
 }
 
 #[tokio::test]
-async fn http_telemetry_api_enforces_token_and_ingests_agents() {
+async fn http_gateway_plugin_enforces_token_ingests_agents_and_blocks_privileged_rpcs() {
     let port = 17900 + (std::process::id() % 1000) as u16;
     let addr = format!("127.0.0.1:{port}");
+
+    // Stage an isolated temporary `http-gateway` plugin manifest bound to an ephemeral port + token.
+    let tmp_root = std::env::temp_dir().join(format!("veil-http-gw-test-{}", std::process::id()));
+    let gw_dir = tmp_root.join("http-gateway");
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    std::fs::create_dir_all(&gw_dir).expect("create temp plugin dir");
+
+    let manifest = format!(
+        r#"id = "http-gateway"
+name = "Test HTTP Gateway"
+version = "0.1.0"
+permissions = ["bus.publish"]
+entry = "veil-plugin-http-gateway"
+auto_restart = false
+
+[env]
+VEIL_HTTP_BIND = "{addr}"
+VEIL_HTTP_TOKEN = "secret-tok"
+"#
+    );
+    std::fs::write(gw_dir.join("plugin.toml"), manifest).expect("write manifest");
+
     let hub = StateHub::new(
         "0.2.0",
         LockMode::Ghost,
@@ -84,24 +105,31 @@ async fn http_telemetry_api_enforces_token_and_ingests_agents() {
         PlatformCapabilitiesDto::default(),
     );
 
-    let srv_hub = hub.clone();
-    let srv_addr = addr.clone();
-    let server = tokio::spawn(async move {
-        let _ = serve_http(
-            srv_addr,
-            srv_hub,
-            LockMode::Ghost,
-            Some("secret-tok".into()),
-        )
-        .await;
-    });
+    let host = PluginHost::new(hub.clone(), LockMode::Ghost, vec![tmp_root.clone()], &[]);
+    host.start_all().await;
 
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // Wait for `http-gateway` plugin to start accepting connections on ephemeral port.
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut ready = false;
+    while Instant::now() < deadline {
+        if TcpStream::connect(&addr).await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(ready, "http-gateway plugin must bind and serve on {addr}");
+
+    let health = http_request(&addr, "GET", "/api/v1/health", None, None).await;
+    assert!(
+        health.starts_with("HTTP/1.1 200"),
+        "expected 200 on health, got: {health}"
+    );
 
     let unauth = http_request(&addr, "GET", "/api/v1/status", None, None).await;
     assert!(
         unauth.starts_with("HTTP/1.1 401"),
-        "expected 401, got: {unauth}"
+        "expected 401 without token, got: {unauth}"
     );
 
     let body = r#"{"id":"agent-http","title":"HTTP Agent","status":"running","progress":80.0,"step":"Deploying"}"#;
@@ -115,7 +143,7 @@ async fn http_telemetry_api_enforces_token_and_ingests_agents() {
     .await;
     assert!(
         resp.starts_with("HTTP/1.1 200"),
-        "expected 200, got: {resp}"
+        "expected 200 on agent upsert, got: {resp}"
     );
 
     let snap = hub.snapshot();
@@ -123,7 +151,36 @@ async fn http_telemetry_api_enforces_token_and_ingests_agents() {
     assert_eq!(snap.agents[0].id, "agent-http");
     assert_eq!(snap.agents[0].progress, Some(80.0));
 
-    server.abort();
+    // Security red line proof: `http-gateway` only has `bus.publish`, so privileged RPCs over HTTP
+    // MUST be rejected by Veil's microkernel with 403 Forbidden!
+    let forbidden_shutdown = http_request(
+        &addr,
+        "POST",
+        "/api/v1/rpc",
+        Some("secret-tok"),
+        Some(r#"{"type":"shutdown"}"#),
+    )
+    .await;
+    assert!(
+        forbidden_shutdown.starts_with("HTTP/1.1 403"),
+        "expected 403 on shutdown RPC via http-gateway, got: {forbidden_shutdown}"
+    );
+
+    let forbidden_lock = http_request(
+        &addr,
+        "POST",
+        "/api/v1/rpc",
+        Some("secret-tok"),
+        Some(r#"{"type":"lock"}"#),
+    )
+    .await;
+    assert!(
+        forbidden_lock.starts_with("HTTP/1.1 403"),
+        "expected 403 on lock RPC without session.lock, got: {forbidden_lock}"
+    );
+
+    host.stop_all().await;
+    let _ = std::fs::remove_dir_all(&tmp_root);
 }
 
 /// Proves full orthogonality:

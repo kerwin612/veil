@@ -19,4 +19,4 @@ chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sysinfo = "0.33"
-veil-protocol.workspace = true
+veil-sdk.workspace = true
