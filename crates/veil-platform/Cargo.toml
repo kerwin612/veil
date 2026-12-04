@@ -1,0 +1,21 @@
+[package]
+name = "veil-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-platform OS guard abstraction and Windows Ghost Overlay implementation for Veil."
+
+[lints]
+workspace = true
+
+[dependencies]
+raw-window-handle.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+veil-protocol.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

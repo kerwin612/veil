@@ -1,0 +1,655 @@
+//! Windows implementation of `PlatformBackend` featuring Ghost Overlay,
+//! `INJECTED` human-vs-agent input splitting, persistent Keep-Awake thread,
+//! multi-monitor enumeration, and Secure Desktop (`Ctrl+Alt+Del`) detection.
+
+use crate::traits::{InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError};
+use raw_window_handle::RawWindowHandle;
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tracing::{debug, info, warn};
+use veil_protocol::{LockMode, PlatformCapabilitiesDto};
+use windows_sys::Win32::Foundation::{
+    GetLastError, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
+};
+use windows_sys::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, HDC, HMONITOR, MONITORINFOEXW,
+    ReleaseDC, SRCCOPY, SelectObject,
+};
+use windows_sys::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
+use windows_sys::Win32::System::Shutdown::LockWorkStation;
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, GetKeyboardLayout, GetLastInputInfo, LASTINPUTINFO, MAPVK_VK_TO_VSC,
+    MapVirtualKeyW, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_F4, VK_LCONTROL,
+    VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN,
+    VK_SHIFT, VK_TAB,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, DESKTOP_READOBJECTS, DispatchMessageW, GWL_EXSTYLE, GetMessageW,
+    GetWindowLongPtrW, HHOOK, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_KEYBOARD_LL,
+    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
+};
+
+const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+const LLMHF_INJECTED_FLAG: u32 = 0x0000_0001;
+const LLMHF_LOWER_IL_INJECTED_FLAG: u32 = 0x0000_0002;
+/// `ToUnicodeEx` flag (Win10 1607+): do not alter keyboard dead-key state.
+const TO_UNICODE_NO_STATE_CHANGE: u32 = 0x0000_0004;
+
+// ---- Global hook state (Win32 LL hooks require extern "system" callbacks) ----
+
+struct ActiveHookContext {
+    mode: LockMode,
+    tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
+    shift_down: AtomicBool,
+    ctrl_down: AtomicBool,
+    alt_down: AtomicBool,
+}
+
+static ACTIVE_HOOK: OnceLock<Mutex<Option<Arc<ActiveHookContext>>>> = OnceLock::new();
+
+fn hook_slot() -> &'static Mutex<Option<Arc<ActiveHookContext>>> {
+    ACTIVE_HOOK.get_or_init(|| Mutex::new(None))
+}
+
+struct KeepAwakeState {
+    /// 0 = disabled, 1 = system only, 2 = system + display
+    level: AtomicU8,
+}
+
+/// Full Windows backend implementing Ghost Overlay, Input Gate, and Keep-Awake.
+pub struct WindowsBackend {
+    keep_awake: Arc<KeepAwakeState>,
+}
+
+impl Default for WindowsBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WindowsBackend {
+    pub fn new() -> Self {
+        let keep_awake = Arc::new(KeepAwakeState {
+            level: AtomicU8::new(0),
+        });
+
+        // Dedicated persistent OS thread for SetThreadExecutionState because Windows
+        // scopes execution state flags to the calling thread's lifetime.
+        let state_ref = Arc::clone(&keep_awake);
+        let _ = thread::Builder::new()
+            .name("veil-keep-awake".into())
+            .spawn(move || {
+                let mut last_applied = 255u8;
+                loop {
+                    let desired = state_ref.level.load(Ordering::Relaxed);
+                    if desired != last_applied || desired != 0 {
+                        let flags = match desired {
+                            1 => ES_CONTINUOUS | ES_SYSTEM_REQUIRED,
+                            2 => ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+                            _ => ES_CONTINUOUS,
+                        };
+                        unsafe {
+                            SetThreadExecutionState(flags);
+                        }
+                        last_applied = desired;
+                    }
+                    thread::sleep(Duration::from_secs(20));
+                }
+            });
+
+        Self { keep_awake }
+    }
+}
+
+impl PlatformBackend for WindowsBackend {
+    fn capabilities(&self) -> PlatformCapabilitiesDto {
+        PlatformCapabilitiesDto {
+            platform: "windows".into(),
+            keep_awake: true,
+            ghost_capture_exclusion: true,
+            ghost_input_passthrough: true,
+            human_vs_agent_input_split: true,
+            secure_desktop_detection: true,
+            system_hard_lock_fallback: true,
+            dual_process_watchdog: true,
+            notes: vec![
+                "Ghost mode uses WDA_EXCLUDEFROMCAPTURE + WS_EX_TRANSPARENT + WH_*_LL INJECTED split."
+                    .into(),
+                "Ctrl+Alt+Del Secure Desktop cannot be blocked in user mode; Veil detects it and can trigger LockWorkStation()."
+                    .into(),
+            ],
+        }
+    }
+
+    fn list_monitors(&self) -> Vec<MonitorRect> {
+        let mut results: Vec<MonitorRect> = Vec::new();
+        let ptr = &mut results as *mut Vec<MonitorRect> as LPARAM;
+
+        unsafe {
+            EnumDisplayMonitors(
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                Some(enum_monitors_proc),
+                ptr,
+            );
+        }
+
+        // Put primary monitor first for deterministic index 0.
+        results.sort_by_key(|m| (!m.is_primary, m.x, m.y));
+        for (idx, m) in results.iter_mut().enumerate() {
+            m.index = idx;
+        }
+
+        if results.is_empty() {
+            results.push(MonitorRect {
+                index: 0,
+                name: "DISPLAY1".into(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                is_primary: true,
+                scale_factor: 1.0,
+            });
+        }
+        results
+    }
+
+    fn set_keep_awake(&self, enabled: bool, keep_display_on: bool) -> Result<(), PlatformError> {
+        let level = if !enabled {
+            0
+        } else if keep_display_on {
+            2
+        } else {
+            1
+        };
+        self.keep_awake.level.store(level, Ordering::Relaxed);
+
+        // Apply immediately on current thread as well for zero latency.
+        let flags = match level {
+            1 => ES_CONTINUOUS | ES_SYSTEM_REQUIRED,
+            2 => ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+            _ => ES_CONTINUOUS,
+        };
+        unsafe {
+            SetThreadExecutionState(flags);
+        }
+        debug!(enabled, keep_display_on, "updated Windows keep-awake state");
+        Ok(())
+    }
+
+    fn configure_overlay_window(
+        &self,
+        handle: RawWindowHandle,
+        mode: LockMode,
+    ) -> Result<(), PlatformError> {
+        let hwnd = extract_hwnd(handle)?;
+
+        unsafe {
+            // 1. Visual invisibility to screen capture in Ghost mode.
+            let affinity = match mode {
+                LockMode::Ghost => WDA_EXCLUDEFROMCAPTURE,
+                LockMode::Strict => WDA_NONE,
+            };
+            if SetWindowDisplayAffinity(hwnd, affinity) == 0 {
+                let code = GetLastError();
+                warn!(code, ?mode, "SetWindowDisplayAffinity returned error");
+            }
+
+            // 2. Extended window styles: topmost + hidden from Alt-Tab/Taskbar.
+            let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            ex_style |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+
+            let uses_direct_comp = (ex_style & WS_EX_NOREDIRECTIONBITMAP) != 0;
+
+            match mode {
+                LockMode::Ghost => {
+                    ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+                    if !uses_direct_comp {
+                        ex_style |= WS_EX_LAYERED;
+                    }
+                }
+                LockMode::Strict => {
+                    ex_style &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+                }
+            }
+
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
+
+            if mode == LockMode::Ghost && !uses_direct_comp {
+                // Ensure newly layered non-DirectComposition windows remain fully visible.
+                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+            }
+
+            // 3. Apply frame & Z-order without stealing OS focus.
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+
+        info!(?mode, "configured Windows overlay HWND");
+        Ok(())
+    }
+
+    fn reassert_topmost(&self, handle: RawWindowHandle) -> Result<(), PlatformError> {
+        let hwnd = extract_hwnd(handle)?;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        Ok(())
+    }
+
+    fn start_input_gate(
+        &self,
+        mode: LockMode,
+        tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
+    ) -> Result<Box<dyn InputGateGuard>, PlatformError> {
+        let ctx = Arc::new(ActiveHookContext {
+            mode,
+            tx,
+            shift_down: AtomicBool::new(false),
+            ctrl_down: AtomicBool::new(false),
+            alt_down: AtomicBool::new(false),
+        });
+
+        {
+            let mut slot = hook_slot().lock().expect("hook mutex");
+            *slot = Some(Arc::clone(&ctx));
+        }
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
+        let active_flag = Arc::new(AtomicBool::new(true));
+        let active_clone = Arc::clone(&active_flag);
+
+        let join = thread::Builder::new()
+            .name("veil-input-gate".into())
+            .spawn(move || {
+                let tid = unsafe { GetCurrentThreadId() };
+                let kb_hook: HHOOK = unsafe {
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), std::ptr::null_mut(), 0)
+                };
+                if kb_hook.is_null() {
+                    let err = unsafe { GetLastError() };
+                    active_clone.store(false, Ordering::SeqCst);
+                    let _ = ready_tx.send(Err(format!("SetWindowsHookExW(KB) failed: {err}")));
+                    return;
+                }
+
+                let ms_hook: HHOOK = unsafe {
+                    SetWindowsHookExW(WH_MOUSE_LL, Some(low_level_mouse_proc), std::ptr::null_mut(), 0)
+                };
+                if ms_hook.is_null() {
+                    let err = unsafe { GetLastError() };
+                    unsafe { UnhookWindowsHookEx(kb_hook) };
+                    active_clone.store(false, Ordering::SeqCst);
+                    let _ = ready_tx.send(Err(format!("SetWindowsHookExW(MOUSE) failed: {err}")));
+                    return;
+                }
+
+                let _ = ready_tx.send(Ok(tid));
+                info!(?mode, tid, "Windows LL input gate hooks installed");
+
+                let mut msg: MSG = unsafe { zeroed() };
+                while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+                    unsafe {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+
+                unsafe {
+                    UnhookWindowsHookEx(ms_hook);
+                    UnhookWindowsHookEx(kb_hook);
+                }
+                active_clone.store(false, Ordering::SeqCst);
+                info!("Windows LL input gate hooks uninstalled");
+            })
+            .map_err(|e| PlatformError::HookInitFailed(e.to_string()))?;
+
+        let thread_id = ready_rx
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|_| PlatformError::HookInitFailed("hook thread timed out".into()))?
+            .map_err(PlatformError::HookInitFailed)?;
+
+        Ok(Box::new(WindowsInputGateGuard {
+            thread_id,
+            active: active_flag,
+            join: Mutex::new(Some(join)),
+        }))
+    }
+
+    fn is_secure_desktop_active(&self) -> bool {
+        unsafe {
+            let desktop = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+            if desktop.is_null() {
+                // Access denied / null when Winlogon Secure Desktop (Ctrl+Alt+Del / UAC) is active.
+                true
+            } else {
+                CloseDesktop(desktop);
+                false
+            }
+        }
+    }
+
+    fn idle_duration_secs(&self) -> u64 {
+        unsafe {
+            let mut info = LASTINPUTINFO {
+                cbSize: size_of::<LASTINPUTINFO>() as u32,
+                dwTime: 0,
+            };
+            if GetLastInputInfo(&mut info) == 0 {
+                return 0;
+            }
+            let now_ms = GetTickCount64();
+            let last_ms = info.dwTime as u64;
+            let now32 = (now_ms & 0xFFFF_FFFF) as u32;
+            let elapsed_ms = now32.wrapping_sub(last_ms as u32) as u64;
+            elapsed_ms / 1000
+        }
+    }
+
+    fn trigger_system_hard_lock(&self) -> Result<(), PlatformError> {
+        unsafe {
+            if LockWorkStation() == 0 {
+                return Err(PlatformError::OsError {
+                    api: "LockWorkStation",
+                    code: GetLastError(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn capture_screen_pixel(&self, x: i32, y: i32) -> Result<(u8, u8, u8), PlatformError> {
+        unsafe {
+            let screen_dc = GetDC(std::ptr::null_mut());
+            if screen_dc.is_null() {
+                return Err(PlatformError::OsError {
+                    api: "GetDC",
+                    code: GetLastError(),
+                });
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            let bmp = CreateCompatibleBitmap(screen_dc, 1, 1);
+            let old = SelectObject(mem_dc, bmp);
+            let ok = BitBlt(mem_dc, 0, 0, 1, 1, screen_dc, x, y, SRCCOPY);
+            let color = if ok != 0 { GetPixel(mem_dc, 0, 0) } else { u32::MAX };
+
+            SelectObject(mem_dc, old);
+            DeleteObject(bmp);
+            DeleteDC(mem_dc);
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+
+            if ok == 0 || color == u32::MAX {
+                return Err(PlatformError::OsError {
+                    api: "BitBlt/GetPixel",
+                    code: GetLastError(),
+                });
+            }
+
+            let r = (color & 0xFF) as u8;
+            let g = ((color >> 8) & 0xFF) as u8;
+            let b = ((color >> 16) & 0xFF) as u8;
+            Ok((r, g, b))
+        }
+    }
+}
+
+struct WindowsInputGateGuard {
+    thread_id: u32,
+    active: Arc<AtomicBool>,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl InputGateGuard for WindowsInputGateGuard {
+    fn is_active(&self) -> bool {
+        self.active.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for WindowsInputGateGuard {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = hook_slot().lock() {
+            *slot = None;
+        }
+        unsafe {
+            PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+        }
+        if let Ok(mut j) = self.join.lock() {
+            if let Some(handle) = j.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+fn extract_hwnd(handle: RawWindowHandle) -> Result<HWND, PlatformError> {
+    match handle {
+        RawWindowHandle::Win32(win32) => Ok(win32.hwnd.get() as *mut c_void),
+        _ => Err(PlatformError::InvalidWindowHandle),
+    }
+}
+
+unsafe extern "system" fn enum_monitors_proc(
+    hmonitor: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> i32 {
+    let list = unsafe { &mut *(lparam as *mut Vec<MonitorRect>) };
+    let mut info: MONITORINFOEXW = unsafe { zeroed() };
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+
+    if unsafe { GetMonitorInfoW(hmonitor, &mut info.monitorInfo) } != 0 {
+        let rc = info.monitorInfo.rcMonitor;
+        let width = (rc.right - rc.left).max(1) as u32;
+        let height = (rc.bottom - rc.top).max(1) as u32;
+        let is_primary = (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0;
+        let name_len = info
+            .szDevice
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(info.szDevice.len());
+        let name = String::from_utf16_lossy(&info.szDevice[..name_len]);
+
+        list.push(MonitorRect {
+            index: list.len(),
+            name,
+            x: rc.left,
+            y: rc.top,
+            width,
+            height,
+            is_primary,
+            scale_factor: 1.0,
+        });
+    }
+    TRUE
+}
+
+unsafe extern "system" fn low_level_mouse_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code >= 0 {
+        let maybe_ctx = hook_slot().lock().ok().and_then(|g| g.clone());
+        if let Some(ctx) = maybe_ctx {
+            let ms = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
+            let is_injected =
+                (ms.flags & (LLMHF_INJECTED_FLAG | LLMHF_LOWER_IL_INJECTED_FLAG)) != 0;
+
+            if ctx.mode == LockMode::Ghost && is_injected {
+                // Computer-Use Agent simulated mouse input passes cleanly through!
+                return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+            }
+            // Swallow physical mouse events (and all mouse events in Strict mode).
+            return 1;
+        }
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+unsafe extern "system" fn low_level_keyboard_proc(
+    code: i32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if code >= 0 {
+        let maybe_ctx = hook_slot().lock().ok().and_then(|g| g.clone());
+        if let Some(ctx) = maybe_ctx {
+            let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+            let is_injected = (kb.flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
+
+            if ctx.mode == LockMode::Ghost && is_injected {
+                // Computer-Use Agent simulated keyboard input passes cleanly through!
+                return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+            }
+
+            let vk = kb.vkCode as u16;
+            let msg = wparam as u32;
+            let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+
+            // Track physical modifier keys in our isolated context.
+            match vk {
+                VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
+                    ctx.shift_down.store(is_down, Ordering::Relaxed);
+                    return 1;
+                }
+                VK_CONTROL | VK_LCONTROL | VK_RCONTROL => {
+                    ctx.ctrl_down.store(is_down, Ordering::Relaxed);
+                    return 1;
+                }
+                VK_MENU | VK_LMENU | VK_RMENU => {
+                    ctx.alt_down.store(is_down, Ordering::Relaxed);
+                    return 1;
+                }
+                _ => {}
+            }
+
+            if is_down && !is_up {
+                let alt = ctx.alt_down.load(Ordering::Relaxed);
+                let ctrl = ctx.ctrl_down.load(Ordering::Relaxed);
+                let shift = ctx.shift_down.load(Ordering::Relaxed);
+
+                if vk == VK_LWIN || vk == VK_RWIN {
+                    let _ = ctx
+                        .tx
+                        .send(PhysicalKeyEvent::BlockedShortcut("Win".into()));
+                    return 1;
+                }
+                if alt && vk == VK_TAB {
+                    let _ = ctx
+                        .tx
+                        .send(PhysicalKeyEvent::BlockedShortcut("Alt+Tab".into()));
+                    return 1;
+                }
+                if alt && vk == VK_F4 {
+                    let _ = ctx
+                        .tx
+                        .send(PhysicalKeyEvent::BlockedShortcut("Alt+F4".into()));
+                    return 1;
+                }
+                if ctrl && vk == VK_ESCAPE {
+                    let _ = ctx
+                        .tx
+                        .send(PhysicalKeyEvent::BlockedShortcut("Ctrl+Esc".into()));
+                    return 1;
+                }
+
+                match vk {
+                    VK_RETURN => {
+                        let _ = ctx.tx.send(PhysicalKeyEvent::Enter);
+                    }
+                    VK_BACK => {
+                        let _ = ctx.tx.send(PhysicalKeyEvent::Backspace);
+                    }
+                    VK_ESCAPE => {
+                        let _ = ctx.tx.send(PhysicalKeyEvent::Clear);
+                    }
+                    _ if !ctrl && !alt => {
+                        if let Some(ch) = translate_physical_key(vk, kb.scanCode, shift) {
+                            let _ = ctx.tx.send(PhysicalKeyEvent::Char(ch));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            // Swallow ALL physical keyboard events so nothing leaks to underlying apps.
+            return 1;
+        }
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+fn translate_physical_key(vk: u16, scan_code: u32, shift_down: bool) -> Option<char> {
+    let mut key_state = [0u8; 256];
+    if shift_down {
+        key_state[VK_SHIFT as usize] = 0x80;
+    }
+    let caps_on = unsafe { (GetKeyState(VK_CAPITAL as i32) & 1) != 0 };
+    if caps_on {
+        key_state[VK_CAPITAL as usize] = 0x01;
+    }
+
+    let mut buf = [0u16; 8];
+    let sc = if scan_code != 0 {
+        scan_code
+    } else {
+        unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) }
+    };
+
+    let len = unsafe {
+        let layout = GetKeyboardLayout(0);
+        ToUnicodeEx(
+            vk as u32,
+            sc,
+            key_state.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len() as i32,
+            TO_UNICODE_NO_STATE_CHANGE,
+            layout,
+        )
+    };
+
+    if len > 0 {
+        let s = String::from_utf16_lossy(&buf[..len as usize]);
+        let ch = s.chars().next()?;
+        if !ch.is_control() {
+            return Some(ch);
+        }
+    }
+    None
+}
