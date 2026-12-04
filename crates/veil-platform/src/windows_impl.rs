@@ -47,11 +47,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, HHOOK, HWND_BOTTOM, HWND_TOP, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
     LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
-    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-    TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_THICKFRAME,
+    SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN,
+    WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_THICKFRAME,
 };
 
 const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
@@ -358,7 +357,9 @@ impl PlatformBackend for WindowsBackend {
         let status = if enabled {
             let val = format!("\"{}\" daemon --minimized", exe_path.display());
             Command::new("reg.exe")
-                .args(["add", RUN_KEY, "/v", "Veil", "/t", "REG_SZ", "/d", &val, "/f"])
+                .args([
+                    "add", RUN_KEY, "/v", "Veil", "/t", "REG_SZ", "/d", &val, "/f",
+                ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .status()
         } else {

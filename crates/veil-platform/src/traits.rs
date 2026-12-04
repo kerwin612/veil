@@ -124,11 +124,7 @@ pub fn clamp_bounds_to_monitors(
     let cx = x + (w as i32) / 2;
     let cy = y + (h as i32) / 2;
     for m in monitors {
-        if cx >= m.x
-            && cx < m.x + m.width as i32
-            && cy >= m.y
-            && cy < m.y + m.height as i32
-        {
+        if cx >= m.x && cx < m.x + m.width as i32 && cy >= m.y && cy < m.y + m.height as i32 {
             let clamped_x = x.clamp(m.x, m.x + (m.width as i32 - w as i32).max(0));
             let clamped_y = y.clamp(m.y, m.y + (m.height as i32 - h as i32).max(0));
             return (clamped_x, clamped_y, w, h);
@@ -136,7 +132,10 @@ pub fn clamp_bounds_to_monitors(
     }
 
     // Otherwise snap safely onto the primary monitor.
-    let primary = monitors.iter().find(|m| m.is_primary).unwrap_or(&monitors[0]);
+    let primary = monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .unwrap_or(&monitors[0]);
     let px = primary.x + (primary.width as i32 - w as i32 - 24).max(0);
     let py = primary.y + 24;
     (px, py, w, h)
