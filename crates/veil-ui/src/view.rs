@@ -89,9 +89,7 @@ pub fn render_surface<'a, M: 'a>(
     // by omitting `SlotUnlockHud` on the primary monitor.
     if ctx.surface == SurfaceKind::Lock && ctx.is_primary && !document.contains_unlock_hud() {
         content = column![
-            container(content)
-                .width(Length::Fill)
-                .height(Length::Fill),
+            container(content).width(Length::Fill).height(Length::Fill),
             space().height(12),
             render_unlock_hud(ctx),
         ]

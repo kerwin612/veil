@@ -8,40 +8,41 @@ pub fn authorize_plugin_request(
     plugin_id: &str,
     granted: &[PluginPermission],
     mut req: IpcRequest,
-) -> Result<IpcRequest, IpcResponse> {
+) -> Result<IpcRequest, Box<IpcResponse>> {
+    let deny = |code: &str, msg: String| Err(Box::new(IpcResponse::error(code, msg)));
     let has = |p: PluginPermission| granted.contains(&p);
 
     match &mut req {
         // ---- Hard security red lines: NEVER grantable to any plugin ----
         IpcRequest::Unlock { .. } => {
-            return Err(IpcResponse::error(
+            return deny(
                 "forbidden",
-                "security policy: plugins cannot unlock or access authentication",
-            ));
+                "security policy: plugins cannot unlock or access authentication".into(),
+            );
         }
         IpcRequest::Shutdown => {
-            return Err(IpcResponse::error(
+            return deny(
                 "forbidden",
-                "security policy: plugins cannot shut down Veil daemon",
-            ));
+                "security policy: plugins cannot shut down Veil daemon".into(),
+            );
         }
         IpcRequest::SetActiveLayout { .. } => {
-            return Err(IpcResponse::error(
+            return deny(
                 "forbidden",
-                "arbitration policy: plugins register candidate layouts; only the user selects active layouts",
-            ));
+                "arbitration policy: plugins register candidate layouts; only the user selects active layouts".into(),
+            );
         }
         IpcRequest::SetSurfaceEnabled { .. } | IpcRequest::PluginAction { .. } => {
-            return Err(IpcResponse::error(
+            return deny(
                 "forbidden",
-                "security policy: plugins cannot toggle surfaces or control other plugins",
-            ));
+                "security policy: plugins cannot toggle surfaces or control other plugins".into(),
+            );
         }
         IpcRequest::ReloadConfig => {
-            return Err(IpcResponse::error(
+            return deny(
                 "forbidden",
-                "security policy: plugins cannot reload daemon configuration",
-            ));
+                "security policy: plugins cannot reload daemon configuration".into(),
+            );
         }
 
         // ---- Read-only queries (desensitized; never expose password data) ----
@@ -62,26 +63,26 @@ pub fn authorize_plugin_request(
         | IpcRequest::PublishChannel { .. }
         | IpcRequest::RemoveChannel { .. } => {
             if !has(PluginPermission::BusPublish) {
-                return Err(IpcResponse::error(
+                return deny(
                     "permission_denied",
                     format!("plugin `{plugin_id}` lacks `bus.publish` permission"),
-                ));
+                );
             }
         }
 
         // ---- Layout registration (`layout.provide`) ----
         IpcRequest::RegisterLayout { layout } => {
             if !has(PluginPermission::LayoutProvide) {
-                return Err(IpcResponse::error(
+                return deny(
                     "permission_denied",
                     format!("plugin `{plugin_id}` lacks `layout.provide` permission"),
-                ));
+                );
             }
             if layout.id.starts_with("builtin:") {
-                return Err(IpcResponse::error(
+                return deny(
                     "forbidden",
-                    "plugins cannot overwrite `builtin:*` layout IDs",
-                ));
+                    "plugins cannot overwrite `builtin:*` layout IDs".into(),
+                );
             }
             // Enforce canonical namespace ownership so Plugin A cannot overwrite Plugin C.
             layout.provider = plugin_id.to_string();
@@ -91,34 +92,34 @@ pub fn authorize_plugin_request(
         }
         IpcRequest::UnregisterLayout { id } => {
             if !has(PluginPermission::LayoutProvide) {
-                return Err(IpcResponse::error(
+                return deny(
                     "permission_denied",
                     format!("plugin `{plugin_id}` lacks `layout.provide` permission"),
-                ));
+                );
             }
             if !id.starts_with(&format!("{plugin_id}:")) {
-                return Err(IpcResponse::error(
+                return deny(
                     "forbidden",
                     format!("plugin `{plugin_id}` may only unregister its own layouts"),
-                ));
+                );
             }
         }
 
         // ---- Session control (`session.lock` / `session.keep_awake`) ----
         IpcRequest::Lock { .. } => {
             if !has(PluginPermission::SessionLock) {
-                return Err(IpcResponse::error(
+                return deny(
                     "permission_denied",
                     format!("plugin `{plugin_id}` lacks `session.lock` permission"),
-                ));
+                );
             }
         }
         IpcRequest::SetKeepAwake { .. } => {
             if !has(PluginPermission::KeepAwake) {
-                return Err(IpcResponse::error(
+                return deny(
                     "permission_denied",
                     format!("plugin `{plugin_id}` lacks `session.keep_awake` permission"),
-                ));
+                );
             }
         }
     }

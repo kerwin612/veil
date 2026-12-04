@@ -233,7 +233,9 @@ enum WidgetAction {
         #[arg(long)]
         ttl: Option<u64>,
     },
-    Remove { id: String },
+    Remove {
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -795,9 +797,8 @@ async fn run_cli_command(
                 print_response(resp)?;
             }
             ChannelAction::Remove { namespace, key } => {
-                let resp =
-                    send_request(&pipe, IpcRequest::RemoveChannel { namespace, key }, token)
-                        .await?;
+                let resp = send_request(&pipe, IpcRequest::RemoveChannel { namespace, key }, token)
+                    .await?;
                 print_response(resp)?;
             }
         },
@@ -810,7 +811,10 @@ async fn run_cli_command(
                     "Veil v{} (protocol v{})",
                     status.version, status.protocol_version
                 );
-                println!("  Locked:           {} ({:?})", status.locked, status.lock_mode);
+                println!(
+                    "  Locked:           {} ({:?})",
+                    status.locked, status.lock_mode
+                );
                 println!("  Keep-Awake:       {}", status.keep_awake);
                 println!("  Watchdog Armed:   {}", status.watchdog_armed);
                 println!(
@@ -1178,7 +1182,8 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
     );
 
     if verify_watchdog {
-        let marker = std::env::temp_dir().join(format!("veil-doctor-wd-{}.tmp", std::process::id()));
+        let marker =
+            std::env::temp_dir().join(format!("veil-doctor-wd-{}.tmp", std::process::id()));
         let _ = std::fs::remove_file(&marker);
         let wd = ArmedWatchdog::arm(Arc::clone(&backend), Some(&marker))?;
         wd.disarm();

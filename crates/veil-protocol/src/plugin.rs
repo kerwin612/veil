@@ -78,7 +78,7 @@ pub enum PluginToHostMessage {
     Request {
         #[serde(default)]
         correlation_id: Option<String>,
-        request: IpcRequest,
+        request: Box<IpcRequest>,
     },
 }
 
@@ -94,7 +94,7 @@ pub enum HostToPluginMessage {
     Response {
         #[serde(default)]
         correlation_id: Option<String>,
-        response: IpcResponse,
+        response: Box<IpcResponse>,
     },
     Event {
         event: String,

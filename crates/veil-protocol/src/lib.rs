@@ -435,12 +435,15 @@ mod tests {
                 width: LayoutLength::Fill,
                 height: LayoutLength::Fill,
                 align: LayoutAlign::Start,
-                children: vec![LayoutNode::SlotClock {
-                    size: 48.0,
-                    show_date: true,
-                    show_seconds: true,
-                    align: LayoutAlign::Center,
-                }, LayoutNode::SlotUnlockHud],
+                children: vec![
+                    LayoutNode::SlotClock {
+                        size: 48.0,
+                        show_date: true,
+                        show_seconds: true,
+                        align: LayoutAlign::Center,
+                    },
+                    LayoutNode::SlotUnlockHud,
+                ],
             },
         };
         assert!(doc_with_hud.contains_unlock_hud());

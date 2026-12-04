@@ -15,9 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
-use veil_core::{
-    AuthGate, HubEvent, HudAnchor, StateHub, UnlockVerdict, VeilConfig, VeilTheme,
-};
+use veil_core::{AuthGate, HubEvent, HudAnchor, StateHub, UnlockVerdict, VeilConfig, VeilTheme};
 use veil_platform::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, SurfaceWindowPolicy,
 };

@@ -199,7 +199,11 @@ async fn handle_http_connection(
         ("POST", "/api/v1/layouts") => match serde_json::from_slice::<LayoutRegistration>(body) {
             Ok(layout) => (
                 200,
-                dispatch_request(IpcRequest::RegisterLayout { layout }, hub, default_lock_mode),
+                dispatch_request(
+                    IpcRequest::RegisterLayout { layout },
+                    hub,
+                    default_lock_mode,
+                ),
             ),
             Err(e) => (400, IpcResponse::error("invalid_json", e.to_string())),
         },

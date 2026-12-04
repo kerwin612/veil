@@ -1,124 +1,104 @@
 # Veil
 
-**A pure-Rust Ghost-Overlay lock screen and AI Agent telemetry dashboard.**
+**A pure-Rust Ghost-Surface runtime and AI Agent telemetry dashboard for Windows (with cross-platform microkernel architecture for macOS & Linux).**
 
-Keep your desktop visually shielded from passersby while **CLI agents, background clients, AND visual Computer-Use Agents (CUA)** continue running uninterrupted behind the veil — with a dual-process Watchdog that falls back to a true OS lock (`Win + L`) if anything crashes or tries to tamper with it.
+Veil started as a Ghost-Overlay lock screen that keeps CLI, client, and Computer-Use AI agents running while hiding your desktop — and evolved into a clean **Microkernel + 3-Surface Runtime (`Lock`, `Hud`, `Desktop`)** with a unified, least-privilege plugin architecture.
 
 ---
 
-## Why Veil?
+## Core Capabilities
 
-Locking Windows (`Win + L`) suspends or disrupts many local AI workflows (CLI coding agents, headless/headed browsers, local LLM workers, and GUI Computer-Use agents). Tools like PowerToys Awake keep the machine awake, but leave your workspace wide open on screen when you step away from your desk.
+### 1. Three Composable Desktop Surfaces (`SurfaceKind`)
+All three surfaces share the **exact same telemetry Bus, `LayoutDocument` GPU renderer (`iced` + `wgpu`), themes, and plugins**:
 
-**Veil** solves both problems in one lightweight, zero-Chromium Rust binary:
+- **`Lock` Surface (Ghost Overlay Lock Screen)**
+  - Visual invisibility to screen capture (`WDA_EXCLUDEFROMCAPTURE`) so Computer-Use agents keep seeing your real desktop behind the veil.
+  - Click-through + non-activating (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) paired with `WH_KEYBOARD_LL` / `WH_MOUSE_LL` **`INJECTED` flag splitting**: physical human input is blocked/captured for Argon2id password unlock while agent-simulated input passes straight through.
+  - **Dual-Process Watchdog**: killing either process via Task Manager or crashing triggers an OS-level hard lock (`LockWorkStation()`) in `< 1 ms`. Optional `Ctrl+Alt+Del` Secure Desktop escalation included.
+- **`Hud` Surface (Floating Ghost HUD while Unlocked)**
+  - Compact always-on-top corner overlay (`veil surface hud on`) with click-through + capture exclusion so it never blocks your mouse, never leaks into Zoom/Teams/OBS screen sharing, and never interferes with Computer-Use screenshots.
+- **`Desktop` Surface (Bottom-Most Ambient Board while Unlocked)**
+  - Pinned behind normal windows (`HWND_BOTTOM`, `veil surface desktop on`) for ambient desktop telemetry without fragile Explorer `WorkerW` hacks.
 
-- **Ghost Overlay Mode (Computer-Use Friendly)**
-  - Uses `WDA_EXCLUDEFROMCAPTURE` so the lock screen is **opaque to human eyes** on your monitor, yet **invisible to screen-capture APIs** used by Computer-Use agents.
-  - Uses `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` + low-level `WH_KEYBOARD_LL` / `WH_MOUSE_LL` **`INJECTED` flag splitting**: physical human mouse/keyboard events are blocked/captured for password entry, while software-injected agent input (`SendInput`, PyAutoGUI, UIA) passes straight through to underlying windows without stealing focus.
-- **Built-in Keep-Awake** — Replaces PowerToys Awake with a persistent `SetThreadExecutionState` thread.
-- **Dual-Process Watchdog Fallback** — Spawns a symmetric watchdog child connected over an anonymous OS pipe. Normal password unlock disarms cleanly; killing either process via Task Manager or crashing triggers an OS-level hard lock (`LockWorkStation()`) in `< 1 ms`. Optional `Ctrl+Alt+Del` Secure Desktop detection escalates immediately too.
-- **Live Agent Telemetry Dashboard** — Native GPU-rendered (`iced` + `wgpu`) multi-monitor lock screen displaying real-time Agent task cards, progress bars, attention alerts, custom widgets, and activity logs pushed over Named Pipe IPC or loopback HTTP (`127.0.0.1:17420`).
-- **Extensible & Cross-Platform by Design** — Clean Cargo Workspace with a `PlatformBackend` trait and `PlatformCapabilities` discovery, ready for macOS and Linux backends.
+### 2. Microkernel Unified Plugin System (Zero Artificial Categories)
+- Veil's kernel does **not** hardcode "collector" vs "reactor" buckets — every plugin is simply a plugin declaring least-privilege permissions in `plugin.toml` (`bus.publish`, `bus.subscribe`, `layout.provide`, `theme.provide`, `session.lock`, `session.keep_awake`).
+- **100% Capability Parity**: Even Veil's own default `Lock`, `Hud`, and `Desktop` layouts are rendered from the exact same `LayoutDocument` AST available to third-party Layout plugins.
+- **Full Orthogonality**: Replacing the Lock or HUD layout via a Layout plugin (`veil layout use lock minimal-hud:lock`) has **zero impact** on any other plugin, CLI, or HTTP client publishing to `std/agents`, `std/widgets`, `std/logs`, or `custom/<namespace>`.
+- **Explicit User Arbitration**: Plugins only register candidate layouts; only the user selects which layout owns each surface.
+- **Hard Security Red Lines**: No plugin can ever read raw physical keystrokes, access password plaintext, silently unlock, or disarm the Watchdog. Even if a third-party Lock layout omits `SlotUnlockHud`, Veil's kernel automatically overlays a safety Unlock bar.
+
+### 3. Official Template Plugins (100% Dogfooding)
+- **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — An ordinary `bus.publish` plugin (zero internal Veil imports) that auto-discovers running Claude Code, OpenCode, Codex CLI, Gemini CLI, Antigravity, Cursor, Computer-Use workers, and local Ollama models, publishing live telemetry to `std/agents`, `std/widgets`, and `custom/agent-radar`.
+- **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — A zero-code declarative TOML layout plugin (`layout.provide`) that completely replaces both `Lock` and `Hud` surfaces while rendering live data from `agent-radar` and CLI reports.
 
 ---
 
 ## Quick Start
 
-### 1. Build
+### 1. Build Workspace (Daemon + Official Plugins)
 ```powershell
-cargo build --release
+cargo build --release --workspace
 ```
-The single binary is produced at `target/release/veil.exe`.
+Produces:
+- `target/release/veil.exe` (unified tray daemon, Watchdog, GPU renderer, and CLI)
+- `target/release/veil-plugin-agent-radar.exe` (official agent discovery plugin)
 
-### 2. Set Your Lock Password (Argon2id)
+### 2. Set Lock Password & Run Self-Check
 ```powershell
 veil passwd
-```
-
-### 3. Run Diagnostics
-```powershell
 veil doctor --verify-watchdog
 ```
 
-### 4. Start the Tray Daemon
+### 3. Start Veil (with Official Plugins Enabled)
 ```powershell
-veil
+$env:VEIL_PLUGINS_DIR = "C:\path\to\veil\plugins"
+Start-Process .\target\release\veil.exe
 ```
-Veil sits silently in your system tray (with 0 windows open until locked) and listens on:
-- Global hotkey: `Ctrl+Alt+L` (configurable in `config.toml`)
-- Local IPC: `\\.\pipe\veil-daemon-v1` (Windows) / `/tmp/veil-daemon-v1.sock` (Unix)
-- Loopback HTTP API: `http://127.0.0.1:17420`
 
-### 5. Preview the Dashboard & Lock
+### 4. Try All 3 Surfaces & Plugin Orthogonality
 ```powershell
+# Inspect loaded plugins and available layouts
+veil plugin list
+veil layout list
+
+# Push demo telemetry & custom channel data
 veil demo
+veil channel publish my-app status '"healthy"'
+
+# Turn on the click-through, capture-excluded floating Ghost HUD
+veil surface hud on
+
+# Swap Lock & HUD layouts completely to the official minimal-hud template plugin
+veil layout use lock minimal-hud:lock
+veil layout use hud minimal-hud:hud
+
+# Engage Ghost Lock Screen (or press Ctrl+Alt+L)
 veil lock
 ```
-Type your password directly on your physical keyboard and press `Enter` to unlock (`Esc` clears input).
 
 ---
 
-## Reporting Agent Progress (CLI & HTTP)
+## Reporting Telemetry (CLI & Loopback HTTP API)
 
-Any CLI tool, Python/Node script, Coding Agent, Computer-Use Agent, or MCP server can push live status to the lock screen:
-
-### Via `veil` CLI
 ```powershell
-# Update an agent task card
-veil report --id "claude-1" --title "Claude Code" --source cli --status running --progress 65 --step "Running unit tests..."
-
-# Highlight an agent needing human approval
-veil report --id "cua-qa" --title "Computer-Use QA" --source computer-use --status waiting --progress 90 --step "Ready to submit order"
-
-# Push custom metrics/widgets
+# Standard semantic channels (`std/agents`, `std/widgets`, `std/logs`)
+veil report --id "claude-1" --title "Claude Code" --source cli --status running --progress 65 --step "Running tests..."
 veil widget set --id "gpu" --label "GPU VRAM" --value "14.2 / 24 GB" --progress 59.2 --tone info
+veil log --source "claude-1" --level success "All tests passed"
 
-# Stream an activity log line
-veil log --source "claude-1" --level success "All 48 tests passed"
+# Generic custom Bus channel (`custom/<namespace>/<key>`)
+veil channel publish trading pnl '"+$420.50"'
 ```
 
-### Via Loopback HTTP API (`127.0.0.1:17420`)
-```bash
-curl -X POST http://127.0.0.1:17420/api/v1/agents \
-  -H "Content-Type: application/json" \
-  -d '{
-    "id": "agent-1",
-    "title": "Nightly Refactor",
-    "source": "python",
-    "status": "running",
-    "progress": 42.0,
-    "step": "Applying AST transforms"
-  }'
-```
-
-Endpoints:
-- `GET /api/v1/health`
-- `GET /api/v1/status`
-- `GET /api/v1/snapshot`
-- `POST /api/v1/agents`
-- `POST /api/v1/widgets`
-- `POST /api/v1/logs`
-- `POST /api/v1/lock`
-- `POST /api/v1/rpc`
+Loopback HTTP API (`127.0.0.1:17420`):
+- `GET /api/v1/health` · `GET /api/v1/status` · `GET /api/v1/snapshot`
+- `GET /api/v1/layouts` · `GET /api/v1/plugins`
+- `POST /api/v1/agents` · `POST /api/v1/widgets` · `POST /api/v1/logs` · `POST /api/v1/channels` · `POST /api/v1/layouts` · `POST /api/v1/lock` · `POST /api/v1/rpc`
 
 ---
 
-## Customization & Themes
+## Documentation & License
 
-View your config path and export a theme to customize:
-```powershell
-veil config path
-veil config export-theme obsidian   # presets: obsidian, aurora, amber
-```
-Editing `config.toml` or `theme.toml` hot-reloads automatically while Veil is running.
-Secondary monitor modes (`config.toml -> [display] secondary_mode`): `clock`, `logs`, `blackout`, `mirror`.
-
----
-
-## Security & Threat Model
-
-Please read [SECURITY.md](SECURITY.md) for the exact threat model, Ghost Overlay caveats, and Watchdog guarantees.
-
-## License
-
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Microkernel, 3-surface engine, and plugin protocol details
+- [SECURITY.md](SECURITY.md) — Threat model, Ghost Overlay caveats, and plugin security red lines
+- Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

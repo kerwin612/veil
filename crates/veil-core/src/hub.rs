@@ -591,7 +591,12 @@ impl StateHub {
         let active_agents = g
             .agents
             .values()
-            .filter(|a| matches!(a.status, AgentStatus::Running | AgentStatus::WaitingAttention))
+            .filter(|a| {
+                matches!(
+                    a.status,
+                    AgentStatus::Running | AgentStatus::WaitingAttention
+                )
+            })
             .count();
         let attention_count = g
             .agents

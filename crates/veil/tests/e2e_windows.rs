@@ -12,9 +12,7 @@ use veil_core::StateHub;
 use veil_ipc::serve_http;
 use veil_platform::{SurfaceWindowPolicy, default_backend};
 use veil_plugin::PluginHost;
-use veil_protocol::{
-    LockMode, MonitorRole, PlatformCapabilitiesDto, PluginState, SurfaceKind,
-};
+use veil_protocol::{LockMode, MonitorRole, PlatformCapabilitiesDto, PluginState, SurfaceKind};
 use veil_watchdog::ArmedWatchdog;
 
 fn veil_exe() -> PathBuf {
@@ -33,10 +31,12 @@ fn workspace_plugins_dir() -> PathBuf {
 #[test]
 fn watchdog_clean_disarm_does_not_trigger_lock() {
     let backend = default_backend();
-    let marker = std::env::temp_dir().join(format!("veil-test-clean-{}.marker", std::process::id()));
+    let marker =
+        std::env::temp_dir().join(format!("veil-test-clean-{}.marker", std::process::id()));
     let _ = std::fs::remove_file(&marker);
 
-    let wd = ArmedWatchdog::arm_with_exe(&veil_exe(), backend, Some(&marker)).expect("arm watchdog");
+    let wd =
+        ArmedWatchdog::arm_with_exe(&veil_exe(), backend, Some(&marker)).expect("arm watchdog");
     std::thread::sleep(Duration::from_millis(60));
     wd.disarm();
     std::thread::sleep(Duration::from_millis(80));
@@ -87,7 +87,13 @@ async fn http_telemetry_api_enforces_token_and_ingests_agents() {
     let srv_hub = hub.clone();
     let srv_addr = addr.clone();
     let server = tokio::spawn(async move {
-        let _ = serve_http(srv_addr, srv_hub, LockMode::Ghost, Some("secret-tok".into())).await;
+        let _ = serve_http(
+            srv_addr,
+            srv_hub,
+            LockMode::Ghost,
+            Some("secret-tok".into()),
+        )
+        .await;
     });
 
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -107,7 +113,10 @@ async fn http_telemetry_api_enforces_token_and_ingests_agents() {
         Some(body),
     )
     .await;
-    assert!(resp.starts_with("HTTP/1.1 200"), "expected 200, got: {resp}");
+    assert!(
+        resp.starts_with("HTTP/1.1 200"),
+        "expected 200, got: {resp}"
+    );
 
     let snap = hub.snapshot();
     assert_eq!(snap.agents.len(), 1);
@@ -132,7 +141,12 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
         PlatformCapabilitiesDto::default(),
     );
 
-    let host = PluginHost::new(hub.clone(), LockMode::Ghost, vec![workspace_plugins_dir()], &[]);
+    let host = PluginHost::new(
+        hub.clone(),
+        LockMode::Ghost,
+        vec![workspace_plugins_dir()],
+        &[],
+    );
     host.start_all().await;
 
     // Wait briefly for plugins to initialize and publish initial telemetry.
@@ -144,8 +158,16 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
         .find(|p| p.id == "minimal-hud")
         .expect("minimal-hud plugin discovered");
     assert_eq!(minimal.state, PluginState::StaticLoaded);
-    assert!(minimal.provided_layouts.contains(&"minimal-hud:lock".to_string()));
-    assert!(minimal.provided_layouts.contains(&"minimal-hud:hud".to_string()));
+    assert!(
+        minimal
+            .provided_layouts
+            .contains(&"minimal-hud:lock".to_string())
+    );
+    assert!(
+        minimal
+            .provided_layouts
+            .contains(&"minimal-hud:hud".to_string())
+    );
 
     // Before user arbitration, Lock still uses builtin:lock-default.
     let (layouts, active_before) = hub.list_layouts();
@@ -222,7 +244,10 @@ async fn http_request(
     }
     req.push_str("Connection: close\r\n\r\n");
 
-    stream.write_all(req.as_bytes()).await.expect("write header");
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .expect("write header");
     if !body_bytes.is_empty() {
         stream.write_all(body_bytes).await.expect("write body");
     }
@@ -318,7 +343,11 @@ fn windows_all_three_surface_policies_configure_hwnd_correctly() {
             .configure_surface_window(raw, SurfaceWindowPolicy::desktop(false))
             .expect("configure desktop");
         let ex_desk = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        assert_eq!(ex_desk & WS_EX_TOPMOST, 0, "Desktop surface must not be TOPMOST");
+        assert_eq!(
+            ex_desk & WS_EX_TOPMOST,
+            0,
+            "Desktop surface must not be TOPMOST"
+        );
         assert_ne!(ex_desk & WS_EX_TRANSPARENT, 0);
         assert_ne!(ex_desk & WS_EX_NOACTIVATE, 0);
 

@@ -374,12 +374,12 @@ impl PluginHost {
                                     .execute_plugin_request(
                                         &id,
                                         &plugin.manifest.permissions,
-                                        request,
+                                        *request,
                                     )
                                     .await;
                                 let reply = HostToPluginMessage::Response {
                                     correlation_id,
-                                    response: resp,
+                                    response: Box::new(resp),
                                 };
                                 let mut s = stdin.lock().await;
                                 let _ = write_json_line(&mut s, &reply).await;
@@ -423,7 +423,7 @@ impl PluginHost {
     ) -> IpcResponse {
         let authorized = match authorize_plugin_request(plugin_id, granted, req) {
             Ok(r) => r,
-            Err(denied) => return denied,
+            Err(denied) => return *denied,
         };
 
         // Track dynamic layouts provided by this plugin.

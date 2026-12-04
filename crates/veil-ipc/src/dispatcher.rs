@@ -118,7 +118,10 @@ pub fn dispatch_request(
             if hub.remove_channel(&namespace, &key) {
                 IpcResponse::ok(format!("channel `{namespace}/{key}` removed"))
             } else {
-                IpcResponse::error("not_found", format!("channel `{namespace}/{key}` not found"))
+                IpcResponse::error(
+                    "not_found",
+                    format!("channel `{namespace}/{key}` not found"),
+                )
             }
         }
         IpcRequest::RegisterLayout { layout } => {

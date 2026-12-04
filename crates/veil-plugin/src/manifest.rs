@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use veil_protocol::{LayoutDocument, LayoutRegistration, MonitorRole, PluginPermission, SurfaceKind};
+use veil_protocol::{
+    LayoutDocument, LayoutRegistration, MonitorRole, PluginPermission, SurfaceKind,
+};
 
 #[derive(Debug, Error)]
 pub enum ManifestError {
@@ -17,7 +19,7 @@ pub enum ManifestError {
     #[error("invalid plugin.toml in {path}: {source}")]
     ParseToml {
         path: PathBuf,
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
     #[error("invalid layout file {path}: {message}")]
     ParseLayout { path: PathBuf, message: String },
@@ -91,7 +93,7 @@ impl DiscoveredPlugin {
         let manifest: PluginManifest =
             toml::from_str(&raw).map_err(|source| ManifestError::ParseToml {
                 path: manifest_path,
-                source,
+                source: Box::new(source),
             })?;
 
         if manifest.id.trim().is_empty() || manifest.id.eq_ignore_ascii_case("builtin") {

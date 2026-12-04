@@ -331,7 +331,11 @@ fn probe_ollama_models() -> Vec<String> {
         .and_then(|m| m.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|item| item.get("name").and_then(|n| n.as_str()).map(str::to_string))
+                .filter_map(|item| {
+                    item.get("name")
+                        .and_then(|n| n.as_str())
+                        .map(str::to_string)
+                })
                 .collect()
         })
         .unwrap_or_default()
@@ -352,14 +356,14 @@ fn publish_channel(key: &str, value: serde_json::Value, ttl_secs: u64) {
 fn send_request(request: IpcRequest) -> io::Result<()> {
     emit(&PluginToHostMessage::Request {
         correlation_id: None,
-        request,
+        request: Box::new(request),
     })
 }
 
 fn emit(msg: &PluginToHostMessage) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
-    let line = serde_json::to_string(msg)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let line =
+        serde_json::to_string(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     writeln!(stdout, "{line}")?;
     stdout.flush()
 }
