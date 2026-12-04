@@ -1,0 +1,76 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/veil-protocol",
+    "crates/veil-core",
+    "crates/veil-platform",
+    "crates/veil-watchdog",
+    "crates/veil-ipc",
+    "crates/veil-ui",
+    "crates/veil",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/veil-rs/veil"
+homepage = "https://github.com/veil-rs/veil"
+description = "Ghost-overlay lock screen and AI agent telemetry dashboard that keeps desktop sessions and computer-use agents running uninterrupted."
+keywords = ["lock-screen", "overlay", "agent", "windows", "desktop"]
+categories = ["gui", "command-line-utilities", "os"]
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+veil-protocol = { path = "crates/veil-protocol" }
+veil-core = { path = "crates/veil-core" }
+veil-platform = { path = "crates/veil-platform" }
+veil-watchdog = { path = "crates/veil-watchdog" }
+veil-ipc = { path = "crates/veil-ipc" }
+veil-ui = { path = "crates/veil-ui" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "2"
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tokio = { version = "1", features = ["full"] }
+argon2 = "0.5"
+rand = "0.8"
+directories = "6"
+clap = { version = "4", features = ["derive"] }
+notify = "8"
+raw-window-handle = "0.6"
+iced = { version = "0.14", features = ["tokio", "canvas", "advanced"] }
+tray-icon = "0.24"
+global-hotkey = "0.10"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_Shutdown",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
