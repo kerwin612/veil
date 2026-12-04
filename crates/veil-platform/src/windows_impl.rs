@@ -22,9 +22,9 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateRoundRectRgn, DeleteDC, DeleteObject,
     EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, HDC, HMONITOR, MONITORINFOEXW,
-    ReleaseDC, SRCCOPY, SelectObject,
+    ReleaseDC, SRCCOPY, SelectObject, SetWindowRgn,
 };
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
@@ -41,9 +41,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetMessageW, GetWindowLongPtrW, HHOOK,
-    HWND_BOTTOM, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA,
-    MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetMessageW, GetWindowLongPtrW, GetWindowRect,
+    HHOOK, HWND_BOTTOM, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED,
+    LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
     WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
@@ -239,11 +239,11 @@ impl PlatformBackend for WindowsBackend {
                 }
                 SurfaceKind::Hud => {
                     ex_style |= WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+                    if !uses_direct_comp {
+                        ex_style |= WS_EX_LAYERED;
+                    }
                     if policy.click_through {
                         ex_style |= WS_EX_TRANSPARENT;
-                        if !uses_direct_comp {
-                            ex_style |= WS_EX_LAYERED;
-                        }
                     } else {
                         ex_style &= !WS_EX_TRANSPARENT;
                     }
@@ -260,7 +260,12 @@ impl PlatformBackend for WindowsBackend {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
 
             if (ex_style & WS_EX_LAYERED) != 0 && !uses_direct_comp {
-                SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                let alpha: u8 = match policy.surface {
+                    SurfaceKind::Lock => 255,
+                    SurfaceKind::Hud => 238,
+                    SurfaceKind::Desktop => 224,
+                };
+                SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
             }
 
             let z_after = match policy.surface {
@@ -268,11 +273,11 @@ impl PlatformBackend for WindowsBackend {
                 SurfaceKind::Desktop => HWND_BOTTOM,
             };
 
-            // On Windows 11, explicitly configure DWM corner rounding & remove default DWM border
-            // on transparent HUD/Desktop windows so no stray rectangular frame ever shows.
+            // Clip exact 16px rounded corners for Hud & Desktop so no square corner backdrop
+            // can ever appear regardless of GPU backend or RDP compositor.
             let corner_pref = match policy.surface {
-                SurfaceKind::Hud => DWMWCP_ROUND,
-                SurfaceKind::Lock | SurfaceKind::Desktop => DWMWCP_DONOTROUND,
+                SurfaceKind::Hud | SurfaceKind::Desktop => DWMWCP_ROUND,
+                SurfaceKind::Lock => DWMWCP_DONOTROUND,
             };
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -281,7 +286,6 @@ impl PlatformBackend for WindowsBackend {
                 size_of::<u32>() as u32,
             );
             if matches!(policy.surface, SurfaceKind::Hud | SurfaceKind::Desktop) {
-                // DWMWA_COLOR_NONE = 0xFFFFFFFE removes the thin white/grey DWM window frame.
                 let color_none: u32 = 0xFFFF_FFFE;
                 let _ = DwmSetWindowAttribute(
                     hwnd,
@@ -289,6 +293,15 @@ impl PlatformBackend for WindowsBackend {
                     &color_none as *const _ as *const c_void,
                     size_of::<u32>() as u32,
                 );
+                let mut rc: RECT = zeroed();
+                if GetWindowRect(hwnd, &mut rc) != 0 {
+                    let w = (rc.right - rc.left).max(1);
+                    let h = (rc.bottom - rc.top).max(1);
+                    let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, 32, 32);
+                    if !rgn.is_null() {
+                        SetWindowRgn(hwnd, rgn, TRUE);
+                    }
+                }
             }
 
             SetWindowPos(

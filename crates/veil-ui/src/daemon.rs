@@ -917,7 +917,7 @@ impl VeilDaemon {
                 size: Size::new(w, h),
                 position: window::Position::Specific(Point::new(px, py)),
                 decorations: false,
-                transparent: true,
+                transparent: false,
                 resizable: false,
                 level: window::Level::AlwaysOnTop,
                 exit_on_close_request: false,
@@ -950,14 +950,15 @@ impl VeilDaemon {
             )
         });
         if self.desktop_enabled && !desktop_open {
+            let dw = 420.0f32;
+            let dh = 500.0f32;
+            let dx = primary.x as f32 + (primary.width as f32 - dw - 36.0).max(20.0);
+            let dy = primary.y as f32 + 44.0;
             let settings = window::Settings {
-                size: Size::new(primary.width as f32, primary.height as f32),
-                position: window::Position::Specific(Point::new(
-                    primary.x as f32,
-                    primary.y as f32,
-                )),
+                size: Size::new(dw, dh),
+                position: window::Position::Specific(Point::new(dx, dy)),
                 decorations: false,
-                transparent: true,
+                transparent: false,
                 resizable: false,
                 level: window::Level::AlwaysOnBottom,
                 exit_on_close_request: false,

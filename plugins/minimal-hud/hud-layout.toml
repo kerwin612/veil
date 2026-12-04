@@ -1,13 +1,13 @@
-background = "transparent"
-opacity = 0.0
-padding = [10.0, 10.0]
+background = { hex = "#090E1A" }
+opacity = 1.0
+padding = [0.0, 0.0]
 
 [root]
 type = "card"
 padding = 14.0
 width = { kind = "fill" }
 height = { kind = "fill" }
-background = { hex = "#090E1AEB" }
+background = { hex = "#090E1A" }
 border = { hex = "#60A5FA55" }
 radius = 16.0
 

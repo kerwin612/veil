@@ -284,16 +284,16 @@ fn lock_blackout_document() -> LayoutDocument {
 
 fn hud_default_document() -> LayoutDocument {
     LayoutDocument {
-        background: Some(ColorSpec::Transparent),
-        opacity: Some(0.0),
-        padding: [10.0, 10.0],
+        background: Some(ColorSpec::Hex("#0B101C".into())),
+        opacity: Some(1.0),
+        padding: [0.0, 0.0],
         root: LayoutNode::Card {
             title: None,
-            padding: 15.0,
+            padding: 16.0,
             width: LayoutLength::Fill,
             height: LayoutLength::Fill,
-            background: Some(ColorSpec::Hex("#0B101CEB".into())),
-            border: Some(ColorSpec::Hex("#60A5FA44".into())),
+            background: Some(ColorSpec::Hex("#0B101C".into())),
+            border: Some(ColorSpec::Hex("#60A5FA55".into())),
             radius: Some(16.0),
             child: Box::new(LayoutNode::Column {
                 spacing: 10.0,
@@ -352,72 +352,63 @@ fn hud_default_document() -> LayoutDocument {
 
 fn desktop_default_document() -> LayoutDocument {
     LayoutDocument {
-        background: Some(ColorSpec::Transparent),
-        opacity: Some(0.0),
-        padding: [40.0, 48.0],
-        root: LayoutNode::Row {
-            spacing: 24.0,
-            padding: [0.0, 0.0],
+        background: Some(ColorSpec::Hex("#0B101C".into())),
+        opacity: Some(1.0),
+        padding: [0.0, 0.0],
+        root: LayoutNode::Card {
+            title: None,
+            padding: 20.0,
             width: LayoutLength::Fill,
             height: LayoutLength::Fill,
-            align: LayoutAlign::Start,
-            children: vec![
-                LayoutNode::Spacer {
-                    width: LayoutLength::FillPortion(60),
-                    height: LayoutLength::Fill,
-                },
-                LayoutNode::Card {
-                    title: None,
-                    padding: 20.0,
-                    width: LayoutLength::FillPortion(40),
-                    height: LayoutLength::Shrink,
-                    background: Some(ColorSpec::Hex("#0B101CD8".into())),
-                    border: Some(ColorSpec::Border),
-                    radius: Some(16.0),
-                    child: Box::new(LayoutNode::Column {
-                        spacing: 14.0,
+            background: Some(ColorSpec::Hex("#0B101C".into())),
+            border: Some(ColorSpec::Hex("#38BDF844".into())),
+            radius: Some(16.0),
+            child: Box::new(LayoutNode::Column {
+                spacing: 14.0,
+                padding: [0.0, 0.0],
+                width: LayoutLength::Fill,
+                height: LayoutLength::Fill,
+                align: LayoutAlign::Start,
+                children: vec![
+                    LayoutNode::Row {
+                        spacing: 10.0,
                         padding: [0.0, 0.0],
                         width: LayoutLength::Fill,
                         height: LayoutLength::Shrink,
-                        align: LayoutAlign::Start,
+                        align: LayoutAlign::Center,
                         children: vec![
-                            LayoutNode::Row {
-                                spacing: 10.0,
-                                padding: [0.0, 0.0],
+                            LayoutNode::Badge {
+                                label: "VEIL DESKTOP".into(),
+                                color: Some(ColorSpec::Accent),
+                            },
+                            LayoutNode::Spacer {
                                 width: LayoutLength::Fill,
                                 height: LayoutLength::Shrink,
-                                align: LayoutAlign::Center,
-                                children: vec![
-                                    LayoutNode::Badge {
-                                        label: "VEIL DESKTOP".into(),
-                                        color: Some(ColorSpec::Accent),
-                                    },
-                                    LayoutNode::Spacer {
-                                        width: LayoutLength::Fill,
-                                        height: LayoutLength::Shrink,
-                                    },
-                                    LayoutNode::Text {
-                                        content: "{{now.time}}".into(),
-                                        size: 16.0,
-                                        color: Some(ColorSpec::TextPrimary),
-                                    },
-                                ],
                             },
-                            LayoutNode::SlotAgentList {
-                                compact: true,
-                                max_items: Some(5),
-                                filter_source: None,
-                                only_active: false,
-                                show_empty_hint: false,
-                            },
-                            LayoutNode::SlotWidgetGrid {
-                                max_items: Some(3),
-                                compact: true,
+                            LayoutNode::Text {
+                                content: "{{now.time}}".into(),
+                                size: 15.0,
+                                color: Some(ColorSpec::TextPrimary),
                             },
                         ],
-                    }),
-                },
-            ],
+                    },
+                    LayoutNode::Divider {
+                        color: Some(ColorSpec::Hex("#26314A88".into())),
+                        thickness: 1.0,
+                    },
+                    LayoutNode::SlotAgentList {
+                        compact: true,
+                        max_items: Some(5),
+                        filter_source: None,
+                        only_active: false,
+                        show_empty_hint: false,
+                    },
+                    LayoutNode::SlotWidgetGrid {
+                        max_items: Some(3),
+                        compact: true,
+                    },
+                ],
+            }),
         },
     }
 }
