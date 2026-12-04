@@ -235,7 +235,7 @@ fn render_node<'a>(
             container(render_node(ctx, pal, child))
                 .padding(Padding {
                     top: 0.0,
-                    right: 8.0,
+                    right: 2.0,
                     bottom: 2.0,
                     left: 0.0,
                 })
@@ -925,7 +925,7 @@ fn render_log_panel<'a, M: 'a>(
         container(lines)
             .padding(Padding {
                 top: 0.0,
-                right: 8.0,
+                right: 2.0,
                 bottom: 0.0,
                 left: 0.0,
             })

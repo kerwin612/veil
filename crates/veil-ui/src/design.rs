@@ -603,22 +603,32 @@ pub fn styled_slider<'a, M: Clone + 'a>(
         .into()
 }
 
-/// Sleek thin translucent scrollable matching Veil's dark palette.
+/// Sleek macOS-style floating overlay scrollbar: hidden by default, fades in on mouse hover.
 pub fn styled_scrollable<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     pal: Palette,
 ) -> Element<'a, M> {
+    let vbar = scrollable::Scrollbar::new()
+        .width(5)
+        .scroller_width(5)
+        .margin(2);
+
     scrollable(content)
+        .direction(scrollable::Direction::Vertical(vbar))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_theme, status| {
             let scroller_color = match status {
-                scrollable::Status::Active { .. } => with_alpha(pal.border, 0.45),
-                scrollable::Status::Hovered { .. } => with_alpha(pal.text_muted, 0.70),
-                scrollable::Status::Dragged { .. } => with_alpha(pal.accent, 0.85),
+                scrollable::Status::Active { .. } => Color::TRANSPARENT,
+                scrollable::Status::Hovered {
+                    is_vertical_scrollbar_hovered: true,
+                    ..
+                } => with_alpha(pal.text_secondary, 0.82),
+                scrollable::Status::Hovered { .. } => with_alpha(pal.text_muted, 0.45),
+                scrollable::Status::Dragged { .. } => with_alpha(pal.accent, 0.92),
             };
             let rail = scrollable::Rail {
-                background: Some(Color::TRANSPARENT.into()),
+                background: None,
                 border: Border::default(),
                 scroller: scrollable::Scroller {
                     background: scroller_color.into(),
