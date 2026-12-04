@@ -1429,7 +1429,12 @@ impl VeilDaemon {
         }
 
         let mut tasks = Vec::new();
-        let monitors = self.backend.list_monitors();
+        let monitors: Vec<MonitorRect> = self
+            .backend
+            .list_monitors()
+            .into_iter()
+            .map(|m| logical_monitor_rect(&m))
+            .collect();
         let primary = monitors
             .iter()
             .find(|m| m.is_primary)
@@ -1646,11 +1651,12 @@ impl VeilDaemon {
         self.refresh_cached_state();
 
         for monitor in monitors {
+            let logical = logical_monitor_rect(&monitor);
             let settings = window::Settings {
-                size: Size::new(monitor.width as f32, monitor.height as f32),
+                size: Size::new(logical.width as f32, logical.height as f32),
                 position: window::Position::Specific(Point::new(
-                    monitor.x as f32,
-                    monitor.y as f32,
+                    logical.x as f32,
+                    logical.y as f32,
                 )),
                 decorations: false,
                 transparent: true,
@@ -1810,6 +1816,20 @@ const DEMO_AGENT_IDS: &[&str] = &["claude-code-1", "cua-browser-1", "index-sync"
 const DEMO_WIDGET_IDS: &[&str] = &["gpu-vram", "tokens"];
 const DEMO_CHANNEL_NS: &str = "agent-radar";
 const DEMO_CHANNEL_KEY: &str = "demo_status";
+
+fn logical_monitor_rect(m: &MonitorRect) -> MonitorRect {
+    let scale = m.scale_factor.max(1.0);
+    MonitorRect {
+        index: m.index,
+        name: m.name.clone(),
+        x: (m.x as f32 / scale).round() as i32,
+        y: (m.y as f32 / scale).round() as i32,
+        width: (m.width as f32 / scale).round().max(320.0) as u32,
+        height: (m.height as f32 / scale).round().max(240.0) as u32,
+        is_primary: m.is_primary,
+        scale_factor: scale,
+    }
+}
 
 fn overlay_platform_specific() -> window::settings::PlatformSpecific {
     #[cfg(target_os = "windows")]
@@ -1985,4 +2005,53 @@ fn build_key_stream(data: &KeySubData) -> impl iced::futures::Stream<Item = Mess
             std::future::pending::<()>().await;
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidpi_monitors_convert_to_logical_bounds_so_hud_and_desktop_stay_onscreen() {
+        // 2560x1440 @ 150% DPI -> logical 1707x960
+        let mon_150 = MonitorRect {
+            index: 0,
+            name: "DISPLAY1".into(),
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            is_primary: true,
+            scale_factor: 1.5,
+        };
+        let log_150 = logical_monitor_rect(&mon_150);
+        assert_eq!(log_150.width, 1707);
+        assert_eq!(log_150.height, 960);
+
+        // TopRight HUD (380px wide, 24px margin) -> logical x = 1303 -> physical 1955 + 570 = 2525 <= 2560!
+        let raw_x = log_150.width as i32 - 380 - 24;
+        let (px, py, cw, ch) =
+            clamp_bounds_to_monitors(raw_x, 24, 380, 390, std::slice::from_ref(&log_150));
+        assert_eq!((px, py, cw, ch), (1303, 24, 380, 390));
+        assert!(((px + cw as i32) as f32 * 1.5) <= 2560.0);
+
+        // 3840x2160 @ 200% DPI -> logical 1920x1080
+        let mon_200 = MonitorRect {
+            index: 0,
+            name: "DISPLAY1".into(),
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            is_primary: true,
+            scale_factor: 2.0,
+        };
+        let log_200 = logical_monitor_rect(&mon_200);
+        assert_eq!(log_200.width, 1920);
+        assert_eq!(log_200.height, 1080);
+
+        // Even a stale off-screen coordinate gets clamped back inside the visible logical monitor.
+        let (cx, _, _, _) = clamp_bounds_to_monitors(3436, 24, 380, 390, &[log_200]);
+        assert!(((cx + 380) as f32 * 2.0) <= 3840.0);
+    }
 }

@@ -36,6 +36,7 @@ use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDes
 const DESKTOP_READOBJECTS: u32 = 0x0001;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, GetLastInputInfo, LASTINPUTINFO, MAPVK_VK_TO_VSC,
     MapVirtualKeyW, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE, VK_F4, VK_LCONTROL,
@@ -350,9 +351,17 @@ impl PlatformBackend for WindowsBackend {
         unsafe {
             let mut rc: RECT = zeroed();
             if GetWindowRect(hwnd, &mut rc) != 0 {
-                let w = (rc.right - rc.left).max(1) as u32;
-                let h = (rc.bottom - rc.top).max(1) as u32;
-                return Some((rc.left, rc.top, w, h));
+                let dpi = GetDpiForWindow(hwnd);
+                let scale = if dpi >= 96 { dpi as f32 / 96.0 } else { 1.0 };
+                let x = (rc.left as f32 / scale).round() as i32;
+                let y = (rc.top as f32 / scale).round() as i32;
+                let w = ((rc.right - rc.left).max(1) as f32 / scale)
+                    .round()
+                    .max(1.0) as u32;
+                let h = ((rc.bottom - rc.top).max(1) as f32 / scale)
+                    .round()
+                    .max(1.0) as u32;
+                return Some((x, y, w, h));
             }
         }
         None
@@ -673,6 +682,18 @@ unsafe extern "system" fn enum_monitors_proc(
             .unwrap_or(info.szDevice.len());
         let name = String::from_utf16_lossy(&info.szDevice[..name_len]);
 
+        let mut dpi_x: u32 = 96;
+        let mut dpi_y: u32 = 96;
+        let scale_factor = if unsafe {
+            GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y)
+        } == 0
+            && dpi_x >= 96
+        {
+            dpi_x as f32 / 96.0
+        } else {
+            1.0
+        };
+
         list.push(MonitorRect {
             index: list.len(),
             name,
@@ -681,7 +702,7 @@ unsafe extern "system" fn enum_monitors_proc(
             width,
             height,
             is_primary,
-            scale_factor: 1.0,
+            scale_factor,
         });
     }
     TRUE

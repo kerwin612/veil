@@ -1195,13 +1195,14 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
     println!("\nDetected Monitors ({}):", monitors.len());
     for m in &monitors {
         println!(
-            "  [{}] {}  {}x{} @ ({}, {}){}",
+            "  [{}] {}  {}x{} @ ({}, {})  {:.0}% DPI{}",
             m.index,
             m.name,
             m.width,
             m.height,
             m.x,
             m.y,
+            m.scale_factor * 100.0,
             if m.is_primary { "  [PRIMARY]" } else { "" }
         );
     }
