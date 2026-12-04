@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use veil_protocol::{DEFAULT_HTTP_ADDR, DEFAULT_IPC_NAME, LockMode, SurfaceKind};
+use veil_protocol::{DEFAULT_IPC_NAME, LockMode, SurfaceKind};
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -123,11 +123,7 @@ impl Default for SecurityConfig {
 pub struct IpcConfig {
     /// Named Pipe (Windows) or Unix Domain Socket name.
     pub pipe_name: String,
-    /// Enable loopback HTTP JSON API (`127.0.0.1`) so curl/Python/MCP agents can report easily.
-    pub http_enabled: bool,
-    /// Loopback bind address for HTTP telemetry API.
-    pub http_bind: String,
-    /// Optional bearer token required by HTTP/IPC clients when set.
+    /// Optional bearer token required by local IPC clients when set.
     pub auth_token: Option<String>,
 }
 
@@ -135,8 +131,6 @@ impl Default for IpcConfig {
     fn default() -> Self {
         Self {
             pipe_name: DEFAULT_IPC_NAME.into(),
-            http_enabled: true,
-            http_bind: DEFAULT_HTTP_ADDR.into(),
             auth_token: None,
         }
     }

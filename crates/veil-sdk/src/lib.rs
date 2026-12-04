@@ -54,7 +54,7 @@ type PendingMap = Arc<Mutex<HashMap<String, mpsc::Sender<IpcResponse>>>>;
 pub struct VeilPluginClient {
     plugin_id: String,
     out: Arc<Mutex<Box<dyn Write + Send>>>,
-    events_rx: mpsc::Receiver<PluginEvent>,
+    events_rx: Mutex<mpsc::Receiver<PluginEvent>>,
     pending: PendingMap,
     next_id: AtomicU64,
 }
@@ -171,7 +171,7 @@ impl VeilPluginClient {
         let client = Self {
             plugin_id: plugin_id.into(),
             out: Arc::new(Mutex::new(writer)),
-            events_rx,
+            events_rx: Mutex::new(events_rx),
             pending,
             next_id: AtomicU64::new(1),
         };
@@ -188,12 +188,12 @@ impl VeilPluginClient {
 
     /// Non-blocking pop of the next event pushed by Veil host.
     pub fn try_recv_event(&self) -> Option<PluginEvent> {
-        self.events_rx.try_recv().ok()
+        self.events_rx.lock().ok()?.try_recv().ok()
     }
 
     /// Wait up to `timeout` for the next host event.
     pub fn recv_event_timeout(&self, timeout: Duration) -> Option<PluginEvent> {
-        self.events_rx.recv_timeout(timeout).ok()
+        self.events_rx.lock().ok()?.recv_timeout(timeout).ok()
     }
 
     /// Send a fire-and-forget request (does not wait for host acknowledgment).

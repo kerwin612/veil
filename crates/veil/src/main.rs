@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use veil_core::{StateHub, VeilConfig, VeilTheme, hash_password};
-use veil_ipc::{endpoint_path, send_request, serve_http, serve_ipc};
+use veil_ipc::{endpoint_path, send_request, serve_ipc};
 use veil_platform::default_backend;
 use veil_plugin::PluginHost;
 use veil_protocol::{
@@ -540,13 +540,8 @@ fn start_daemon(
         source: "veil".into(),
         level: LogLevel::Info,
         message: format!(
-            "Veil microkernel started · IPC={} · HTTP={}",
+            "Veil microkernel started · local IPC={} (zero kernel TCP ports)",
             endpoint_path(&cfg.ipc.pipe_name),
-            if cfg.ipc.http_enabled {
-                cfg.ipc.http_bind.as_str()
-            } else {
-                "disabled"
-            }
         ),
     });
 
@@ -560,8 +555,6 @@ fn start_daemon(
 
     let ipc_hub = hub.clone();
     let pipe_name = cfg.ipc.pipe_name.clone();
-    let http_enabled = cfg.ipc.http_enabled;
-    let http_bind = cfg.ipc.http_bind.clone();
     let auth_token = cfg.ipc.auth_token.clone();
     let default_mode = cfg.general.default_lock_mode;
 
@@ -586,31 +579,8 @@ fn start_daemon(
                     host.start_all().await;
                 }
 
-                let ipc_task = {
-                    let hub = ipc_hub.clone();
-                    let token = auth_token.clone();
-                    tokio::spawn(async move {
-                        if let Err(err) = serve_ipc(pipe_name, hub, default_mode, token).await {
-                            error!(%err, "IPC server stopped");
-                        }
-                    })
-                };
-
-                let http_task = if http_enabled {
-                    let hub = ipc_hub.clone();
-                    let token = auth_token.clone();
-                    Some(tokio::spawn(async move {
-                        if let Err(err) = serve_http(http_bind, hub, default_mode, token).await {
-                            error!(%err, "HTTP telemetry server stopped");
-                        }
-                    }))
-                } else {
-                    None
-                };
-
-                let _ = ipc_task.await;
-                if let Some(t) = http_task {
-                    let _ = t.await;
+                if let Err(err) = serve_ipc(pipe_name, ipc_hub, default_mode, auth_token).await {
+                    error!(%err, "IPC server stopped");
                 }
             });
         })?;
@@ -1162,14 +1132,7 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
         }
     );
     println!("IPC endpoint:     {}", endpoint_path(&cfg.ipc.pipe_name));
-    println!(
-        "HTTP API:         {}",
-        if cfg.ipc.http_enabled {
-            cfg.ipc.http_bind.as_str()
-        } else {
-            "disabled"
-        }
-    );
+    println!("Kernel TCP ports: 0 (HTTP bridge runs isolated in plugins/http-gateway)");
 
     let daemon_live = send_request(
         &cfg.ipc.pipe_name,
