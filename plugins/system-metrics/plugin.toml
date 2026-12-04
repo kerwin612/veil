@@ -1,0 +1,9 @@
+id = "system-metrics"
+name = "System Metrics (CPU · RAM · Disks)"
+version = "0.3.0"
+description = "Publishes real-time host CPU usage, RAM consumption, and per-volume disk capacity/free space to std/widgets and custom/system-metrics."
+author = "Veil Contributors"
+permissions = ["bus.publish"]
+entry = "veil-plugin-system-metrics"
+args = ["--interval-secs", "4"]
+auto_restart = true

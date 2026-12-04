@@ -1,0 +1,22 @@
+[package]
+name = "veil-plugin-system-metrics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Official Veil plugin: publishes host CPU, Memory, and per-drive Disk space telemetry to std/widgets and custom/system-metrics."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "veil-plugin-system-metrics"
+path = "src/main.rs"
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo = "0.33"
+veil-protocol.workspace = true

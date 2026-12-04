@@ -24,7 +24,7 @@ align = "center"
 
 [[root.children]]
 type = "text"
-content = "{{headline}} · CPU {{channel.agent-radar.host_cpu}} · MEM {{channel.agent-radar.host_memory}}"
+content = "{{headline}} · CPU {{channel.system-metrics.host_cpu}} · MEM {{channel.system-metrics.host_memory}} · {{channel.system-metrics.disks_summary}}"
 size = 14.0
 color = "accent"
 
@@ -50,8 +50,8 @@ show_empty_hint = false
 
 [[root.children.children]]
 type = "slot_channel_view"
-namespace = "agent-radar"
-title = "RADAR CHANNEL (custom/agent-radar)"
+namespace = "system-metrics"
+title = "SYSTEM METRICS (custom/system-metrics)"
 max_items = 8
 
 [[root.children]]

@@ -10,6 +10,7 @@ members = [
     "crates/veil-ui",
     "crates/veil",
     "plugins/agent-radar",
+    "plugins/system-metrics",
 ]
 
 [workspace.package]

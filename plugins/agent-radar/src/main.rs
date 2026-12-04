@@ -1,8 +1,8 @@
 //! Official Veil Template Plugin: `agent-radar`
 //!
-//! Notice: This crate depends ONLY on `veil-protocol` (public wire contract) and zero
-//! internal Veil crates (`veil-core`, `veil-ui`, `veil-platform`). It communicates strictly
-//! over stdio JSON-RPC as a standard least-privilege plugin (`permissions = ["bus.publish"]`).
+//! Single-responsibility plugin focused purely on AI Agent & Local LLM discovery
+//! (Claude Code, OpenCode, Codex, Gemini CLI, Antigravity, Cursor, Computer-Use workers, Ollama).
+//! Hardware telemetry (CPU, RAM, Disk space) lives in its own decoupled `system-metrics` plugin.
 
 use chrono::Utc;
 use std::collections::{HashMap, HashSet};
@@ -112,7 +112,6 @@ fn main() {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_reader = Arc::clone(&stop);
 
-    // Background stdin reader: exits cleanly on EOF or HostToPluginMessage::Shutdown.
     std::thread::spawn(move || {
         let stdin = io::stdin();
         let mut reader = stdin.lock();
@@ -136,17 +135,14 @@ fn main() {
         }
     });
 
-    // Send standard Veil plugin Hello handshake.
     let _ = emit(&PluginToHostMessage::Hello {
         protocol_version: PROTOCOL_VERSION,
     });
 
-    let mut sys = System::new_all();
+    let mut sys = System::new();
     let mut prev_agent_ids: HashSet<String> = HashSet::new();
 
     while !stop.load(Ordering::SeqCst) {
-        sys.refresh_cpu_usage();
-        sys.refresh_memory();
         sys.refresh_processes(ProcessesToUpdate::All, true);
 
         let discovered = scan_processes(&sys);
@@ -158,7 +154,6 @@ fn main() {
             let _ = send_request(IpcRequest::UpsertAgent { agent: report });
         }
 
-        // Clean up agents that have exited since the previous scan.
         for stale_id in prev_agent_ids.difference(&current_ids) {
             let _ = send_request(IpcRequest::RemoveAgent {
                 id: stale_id.clone(),
@@ -166,72 +161,20 @@ fn main() {
         }
         prev_agent_ids = current_ids;
 
-        // Publish host CPU / RAM telemetry to `std/widgets`.
-        let cpu_pct = sys.global_cpu_usage();
-        let used_gb = sys.used_memory() as f64 / (1024.0 * 1024.0 * 1024.0);
-        let total_gb = (sys.total_memory() as f64 / (1024.0 * 1024.0 * 1024.0)).max(0.1);
-        let mem_pct = ((used_gb / total_gb) * 100.0) as f32;
-
-        let _ = send_request(IpcRequest::UpsertWidget {
-            widget: WidgetItem {
-                id: "radar-cpu".into(),
-                label: "HOST CPU".into(),
-                value: format!("{cpu_pct:.0}%"),
-                subtext: Some(format!("{} detected agent(s)", prev_agent_ids.len())),
-                progress: Some(cpu_pct),
-                tone: if cpu_pct > 85.0 {
-                    WidgetTone::Warn
-                } else {
-                    WidgetTone::Info
-                },
-                priority: 50,
-                ttl_secs: Some(interval_secs * 4),
-                updated_at: Utc::now(),
-            },
-        });
-
-        let _ = send_request(IpcRequest::UpsertWidget {
-            widget: WidgetItem {
-                id: "radar-mem".into(),
-                label: "HOST MEMORY".into(),
-                value: format!("{used_gb:.1} / {total_gb:.0} GB"),
-                subtext: if ollama_models.is_empty() {
-                    None
-                } else {
-                    Some(format!("Ollama: {}", ollama_models.join(", ")))
-                },
-                progress: Some(mem_pct),
-                tone: if mem_pct > 90.0 {
-                    WidgetTone::Danger
-                } else if mem_pct > 75.0 {
-                    WidgetTone::Warn
-                } else {
-                    WidgetTone::Success
-                },
-                priority: 45,
-                ttl_secs: Some(interval_secs * 4),
-                updated_at: Utc::now(),
-            },
-        });
-
-        // Also publish structured custom channel entries (`custom/agent-radar/*`)
-        // so custom Layout plugins can bind directly via `{{channel.agent-radar.*}}` or `SlotChannelView`.
-        publish_channel(
-            "detected_agents",
-            serde_json::json!(prev_agent_ids.len()),
-            interval_secs * 4,
-        );
-        publish_channel(
-            "host_cpu",
-            serde_json::json!(format!("{cpu_pct:.0}%")),
-            interval_secs * 4,
-        );
-        publish_channel(
-            "host_memory",
-            serde_json::json!(format!("{used_gb:.1} / {total_gb:.0} GB")),
-            interval_secs * 4,
-        );
         if !ollama_models.is_empty() {
+            let _ = send_request(IpcRequest::UpsertWidget {
+                widget: WidgetItem {
+                    id: "radar-ollama".into(),
+                    label: "OLLAMA MODELS".into(),
+                    value: format!("{} loaded", ollama_models.len()),
+                    subtext: Some(ollama_models.join(", ")),
+                    progress: None,
+                    tone: WidgetTone::Info,
+                    priority: 60,
+                    ttl_secs: Some(interval_secs * 4),
+                    updated_at: Utc::now(),
+                },
+            });
             publish_channel(
                 "ollama_models",
                 serde_json::json!(ollama_models.join(", ")),
@@ -239,7 +182,12 @@ fn main() {
             );
         }
 
-        // Sleep in short slices so shutdown exits promptly.
+        publish_channel(
+            "detected_agents",
+            serde_json::json!(prev_agent_ids.len()),
+            interval_secs * 4,
+        );
+
         for _ in 0..(interval_secs * 5) {
             if stop.load(Ordering::SeqCst) {
                 break;
@@ -307,7 +255,6 @@ fn scan_processes(sys: &System) -> HashMap<String, AgentReport> {
     out
 }
 
-/// Best-effort probe of local Ollama (`127.0.0.1:11434/api/ps`) with a tight 150ms timeout.
 fn probe_ollama_models() -> Vec<String> {
     let addr: SocketAddr = "127.0.0.1:11434".parse().expect("valid loopback");
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(120)) else {
@@ -331,11 +278,7 @@ fn probe_ollama_models() -> Vec<String> {
         .and_then(|m| m.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|item| {
-                    item.get("name")
-                        .and_then(|n| n.as_str())
-                        .map(str::to_string)
-                })
+                .filter_map(|item| item.get("name").and_then(|n| n.as_str()).map(str::to_string))
                 .collect()
         })
         .unwrap_or_default()
@@ -362,8 +305,8 @@ fn send_request(request: IpcRequest) -> io::Result<()> {
 
 fn emit(msg: &PluginToHostMessage) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
-    let line =
-        serde_json::to_string(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let line = serde_json::to_string(msg)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     writeln!(stdout, "{line}")?;
     stdout.flush()
 }
