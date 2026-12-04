@@ -4,7 +4,60 @@
  * Zero dependencies, fail-open, streams live session/tool/permission events to Veil.
  */
 
+import { execFile } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
+
+let cachedWslVeilExe;
+
+function findWslVeilExe() {
+  if (cachedWslVeilExe !== undefined) return cachedWslVeilExe;
+  if (process.env.VEIL_EXE && fs.existsSync(process.env.VEIL_EXE)) {
+    cachedWslVeilExe = process.env.VEIL_EXE;
+    return cachedWslVeilExe;
+  }
+  try {
+    for (const user of fs.readdirSync("/mnt/c/Users")) {
+      const marker = `/mnt/c/Users/${user}/AppData/Roaming/veil-rs/veil/config/daemon-exe.txt`;
+      if (!fs.existsSync(marker)) continue;
+      const winPath = fs.readFileSync(marker, "utf8").trim();
+      const m = /^([A-Za-z]):[\\/](.+)$/.exec(winPath);
+      if (m) {
+        const wslPath = `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}`;
+        if (fs.existsSync(wslPath)) {
+          cachedWslVeilExe = wslPath;
+          return cachedWslVeilExe;
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  cachedWslVeilExe = "veil.exe";
+  return cachedWslVeilExe;
+}
+
+function pushViaWslInterop(endpoint, body) {
+  let args = null;
+  if (endpoint === "/api/v1/agents" && body?.id && body?.title) {
+    const cliStatus = body.status === "waiting_attention" ? "waiting" : (body.status || "running");
+    args = ["report", "--id", String(body.id), "--title", String(body.title), "--status", String(cliStatus)];
+    if (body.progress !== undefined && body.progress !== null) args.push("--progress", String(body.progress));
+    if (body.step) args.push("--step", String(body.step));
+    if (body.source) args.push("--source", String(body.source));
+    if (Array.isArray(body.tags)) {
+      for (const t of body.tags) args.push("--tag", String(t));
+    }
+    if (body.ttl_secs !== undefined && body.ttl_secs !== null) args.push("--ttl", String(body.ttl_secs));
+    if (body.pinned) args.push("--pin");
+  } else if (endpoint === "/api/v1/logs" && body?.message) {
+    args = ["log", "--source", String(body.source || "agent"), "--level", String(body.level || "info"), "--", String(body.message)];
+  }
+  if (!args) return Promise.resolve();
+  return new Promise((resolve) => {
+    execFile(findWslVeilExe(), args, { timeout: 1500, windowsHide: true }, () => resolve());
+  });
+}
 
 async function postJson(endpoint, body) {
   const veilUrl = (process.env.VEIL_HTTP_URL || "http://127.0.0.1:17420").replace(/\/$/, "");
@@ -21,7 +74,9 @@ async function postJson(endpoint, body) {
       signal: controller.signal,
     });
   } catch {
-    // Fail-open if Veil is not running.
+    if (process.env.WSL_DISTRO_NAME) {
+      await pushViaWslInterop(endpoint, body);
+    }
   } finally {
     clearTimeout(timer);
   }

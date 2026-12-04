@@ -16,6 +16,7 @@
  * - Verifies live connectivity to Veil (`http://127.0.0.1:17420/api/v1/health`)
  */
 
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -193,6 +194,27 @@ function installCodexCli() {
   console.log(`[OK] Codex CLI notify hook installed -> ${cfgPath}`);
 }
 
+function findWslVeilExe() {
+  if (process.env.VEIL_EXE && fs.existsSync(process.env.VEIL_EXE)) {
+    return process.env.VEIL_EXE;
+  }
+  try {
+    for (const user of fs.readdirSync("/mnt/c/Users")) {
+      const marker = `/mnt/c/Users/${user}/AppData/Roaming/veil-rs/veil/config/daemon-exe.txt`;
+      if (!fs.existsSync(marker)) continue;
+      const winPath = fs.readFileSync(marker, "utf8").trim();
+      const m = /^([A-Za-z]):[\\/](.+)$/.exec(winPath);
+      if (m) {
+        const wslPath = `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}`;
+        if (fs.existsSync(wslPath)) return wslPath;
+      }
+    }
+  } catch {
+    // Ignore
+  }
+  return "veil.exe";
+}
+
 async function checkVeilHealth() {
   const url = (process.env.VEIL_HTTP_URL || "http://127.0.0.1:17420").replace(/\/$/, "");
   try {
@@ -202,7 +224,17 @@ async function checkVeilHealth() {
       return;
     }
   } catch {
-    // Ignore
+    // Ignore and check WSL interop if running inside WSL2
+  }
+  if (process.env.WSL_DISTRO_NAME) {
+    const exe = findWslVeilExe();
+    const ok = await new Promise((resolve) => {
+      execFile(exe, ["status", "--json"], { timeout: 1500, windowsHide: true }, (err) => resolve(!err));
+    });
+    if (ok) {
+      console.log(`[OK] Connected to Windows Veil daemon via WSL Interop (${exe}) — Named Pipe bridge active!`);
+      return;
+    }
   }
   console.log(`[INFO] Veil daemon is not currently reachable at ${url} — launch veil.exe and telemetry will stream automatically.`);
 }

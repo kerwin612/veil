@@ -524,6 +524,12 @@ fn start_daemon(
                 std::env::set_var("WGPU_BACKEND", "dx12");
             }
         }
+        // Record running `veil.exe` path next to config.toml so WSL2 Agent hooks can push
+        // telemetry via WSL Interop (`veil.exe report ...`) even under WSL2 NAT networking.
+        if let Ok(exe) = std::env::current_exe() {
+            let marker = config_path.with_file_name("daemon-exe.txt");
+            let _ = std::fs::write(marker, exe.to_string_lossy().as_bytes());
+        }
     }
 
     let backend = default_backend();

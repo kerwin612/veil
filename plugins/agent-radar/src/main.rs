@@ -1,6 +1,8 @@
 //! Official Veil Plugin: `agent-radar` (built on `veil-sdk`)
 //!
 //! Single-responsibility passive radar for local AI coding agents & Ollama models.
+//! Supports both native host processes and (on Windows) running WSL2 Linux distros without
+//! ever waking stopped WSL VMs or flashing console windows.
 //! Uses Veil's unified Bus (`get_snapshot`) to automatically yield whenever an official
 //! Agent-side push integration (e.g. `claude-code`, `gemini-cli`, `cursor`, `opencode`,
 //! `codex-cli`) is already reporting richer session telemetry — zero duplicate cards!
@@ -33,7 +35,12 @@ const SIGNATURES: &[AgentSignature] = &[
         push_sources: &["claude-code"],
         tags: &["cli", "coding-agent"],
         process_names: &["claude", "claude.exe"],
-        cmd_keywords: &["@anthropic-ai/claude-code", "claude-code"],
+        cmd_keywords: &[
+            "@anthropic-ai/claude-code",
+            "claude-code",
+            ".local/share/claude/versions/",
+            "/share/claude/versions/",
+        ],
     },
     AgentSignature {
         key: "opencode",
@@ -42,7 +49,7 @@ const SIGNATURES: &[AgentSignature] = &[
         push_sources: &["opencode"],
         tags: &["cli", "coding-agent"],
         process_names: &["opencode", "opencode.exe"],
-        cmd_keywords: &["opencode"],
+        cmd_keywords: &["opencode-ai", "/opencode/bin/"],
     },
     AgentSignature {
         key: "codex",
@@ -114,6 +121,65 @@ const SIGNATURES: &[AgentSignature] = &[
     },
 ];
 
+const SCRIPT_RUNTIMES: &[&str] = &[
+    "node",
+    "node.exe",
+    "bun",
+    "bun.exe",
+    "deno",
+    "deno.exe",
+    "npx",
+    "npx.cmd",
+    "pnpm",
+    "pnpm.cmd",
+    "yarn",
+    "yarn.cmd",
+    "python",
+    "python3",
+    "python.exe",
+    "uv",
+    "uv.exe",
+    "env",
+];
+
+const SHELL_AND_INSPECTOR_PROCS: &[&str] = &[
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "dash",
+    "ash",
+    "cmd",
+    "cmd.exe",
+    "powershell",
+    "powershell.exe",
+    "pwsh",
+    "pwsh.exe",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ps",
+    "pgrep",
+    "pkill",
+    "find",
+    "awk",
+    "sed",
+    "cat",
+    "tail",
+    "head",
+    "less",
+    "vim",
+    "nvim",
+    "nano",
+    "wsl",
+    "wsl.exe",
+    "veil",
+    "veil.exe",
+    "veil-plugin-agent-radar",
+    "veil-plugin-agent-radar.exe",
+];
+
 fn main() {
     let interval_secs = parse_interval_arg().unwrap_or(4).max(1);
     let Ok(client) = VeilPluginClient::connect("agent-radar") else {
@@ -134,7 +200,15 @@ fn main() {
         let active_push_sources = active_push_agent_sources(&client);
 
         sys.refresh_processes(ProcessesToUpdate::All, true);
-        let discovered = scan_processes(&sys, &active_push_sources);
+        let mut discovered = scan_processes(&sys, &active_push_sources);
+
+        #[cfg(target_os = "windows")]
+        {
+            for (id, report) in scan_wsl_processes(&sys, &active_push_sources) {
+                discovered.insert(id, report);
+            }
+        }
+
         let ollama_models = probe_ollama_models();
 
         let mut current_ids = HashSet::new();
@@ -204,6 +278,91 @@ fn active_push_agent_sources(client: &VeilPluginClient) -> HashSet<String> {
     sources
 }
 
+fn path_basename_lower(token: &str) -> String {
+    let trimmed = token.trim_matches(|c| c == '"' || c == '\'');
+    trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase()
+}
+
+fn strip_script_ext(name: &str) -> &str {
+    for ext in [".mjs", ".cjs", ".js", ".cmd", ".ps1", ".sh"] {
+        if let Some(stripped) = name.strip_suffix(ext) {
+            return stripped;
+        }
+    }
+    name
+}
+
+fn match_signature(
+    proc_name: &str,
+    argv: &[String],
+    active_push_sources: &HashSet<String>,
+) -> Option<&'static AgentSignature> {
+    let name_lower = proc_name.to_ascii_lowercase();
+    let argv0_base = argv
+        .first()
+        .map(|s| path_basename_lower(s))
+        .unwrap_or_default();
+
+    // Skip shells and CLI inspection tools from keyword-based matching to avoid false positives
+    // (e.g. `grep claude`, `bash -c "...claude..."`, or our own `veil-plugin-agent-radar`).
+    let is_shell_or_inspector = SHELL_AND_INSPECTOR_PROCS.contains(&name_lower.as_str())
+        || (!argv0_base.is_empty() && SHELL_AND_INSPECTOR_PROCS.contains(&argv0_base.as_str()));
+
+    let mut wrapped_target: Option<String> = None;
+    if SCRIPT_RUNTIMES.contains(&name_lower.as_str())
+        || SCRIPT_RUNTIMES.contains(&argv0_base.as_str())
+    {
+        for arg in argv.iter().skip(1) {
+            if arg.starts_with('-') {
+                continue;
+            }
+            let base = path_basename_lower(arg);
+            if !base.is_empty() && !SCRIPT_RUNTIMES.contains(&base.as_str()) {
+                wrapped_target = Some(strip_script_ext(&base).to_string());
+                break;
+            }
+        }
+    }
+
+    let cmd_joined = argv
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    for sig in SIGNATURES {
+        // Auto-yield when a richer push hook is already reporting for this agent.
+        if sig
+            .push_sources
+            .iter()
+            .any(|&src| active_push_sources.contains(src))
+        {
+            continue;
+        }
+
+        let name_match = sig.process_names.iter().any(|&p| name_lower == p);
+        let argv0_match =
+            !argv0_base.is_empty() && sig.process_names.iter().any(|&p| argv0_base == p);
+        let wrapped_match = wrapped_target.as_deref().is_some_and(|t| {
+            sig.process_names
+                .iter()
+                .any(|&p| t == p || t == p.strip_suffix(".exe").unwrap_or(p))
+        });
+        let cmd_match = !is_shell_or_inspector
+            && !sig.cmd_keywords.is_empty()
+            && sig.cmd_keywords.iter().any(|&kw| cmd_joined.contains(kw));
+
+        if name_match || argv0_match || wrapped_match || cmd_match {
+            return Some(sig);
+        }
+    }
+    None
+}
+
 fn scan_processes(
     sys: &System,
     active_push_sources: &HashSet<String>,
@@ -216,34 +375,18 @@ fn scan_processes(
         if pid.as_u32() == self_pid {
             continue;
         }
-        let name = proc_.name().to_string_lossy().to_ascii_lowercase();
-        let cmd_joined = proc_
+        let name = proc_.name().to_string_lossy().to_string();
+        let argv: Vec<String> = proc_
             .cmd()
             .iter()
-            .map(|s| s.to_string_lossy().to_ascii_lowercase())
-            .collect::<Vec<_>>()
-            .join(" ");
+            .map(|s| s.to_string_lossy().to_string())
+            .collect();
 
-        for sig in SIGNATURES {
-            // Auto-yield when a richer push hook is already reporting for this agent.
-            if sig
-                .push_sources
-                .iter()
-                .any(|&src| active_push_sources.contains(src))
-            {
-                continue;
-            }
-
-            let name_match = sig.process_names.iter().any(|&p| name == p);
-            let cmd_match = !sig.cmd_keywords.is_empty()
-                && sig.cmd_keywords.iter().any(|&kw| cmd_joined.contains(kw));
-            if name_match || cmd_match {
-                let entry = grouped.entry(sig.key).or_insert((sig, 0, 0, 0.0));
-                entry.1 += 1;
-                entry.2 += proc_.memory();
-                entry.3 += proc_.cpu_usage();
-                break;
-            }
+        if let Some(sig) = match_signature(&name, &argv, active_push_sources) {
+            let entry = grouped.entry(sig.key).or_insert((sig, 0, 0, 0.0));
+            entry.1 += 1;
+            entry.2 += proc_.memory();
+            entry.3 += proc_.cpu_usage();
         }
     }
 
@@ -270,6 +413,225 @@ fn scan_processes(
                 updated_at: Utc::now(),
             },
         );
+    }
+    out
+}
+
+/// Parsed Linux process row from `ps -eo pid=,rss=,pcpu=,args=`.
+#[derive(Debug, Clone, PartialEq)]
+struct LinuxProcRow {
+    rss_bytes: u64,
+    cpu_pct: f32,
+    argv: Vec<String>,
+}
+
+fn parse_ps_output(raw: &str) -> Vec<LinuxProcRow> {
+    let mut rows = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(_pid) = parts.next().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let Some(rss_kib) = parts.next().and_then(|s| s.parse::<u64>().ok()) else {
+            continue;
+        };
+        let Some(cpu_pct) = parts.next().and_then(|s| s.parse::<f32>().ok()) else {
+            continue;
+        };
+        let argv: Vec<String> = parts.map(String::from).collect();
+        if argv.is_empty() || argv[0].starts_with('[') {
+            continue;
+        }
+        rows.push(LinuxProcRow {
+            rss_bytes: rss_kib.saturating_mul(1024),
+            cpu_pct,
+            argv,
+        });
+    }
+    rows
+}
+
+fn decode_wsl_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    // `wsl.exe --list` outputs UTF-16LE on older WSL builds even when WSL_UTF8 is unset.
+    let looks_utf16le = (bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        || (bytes.len() >= 4 && bytes.len() % 2 == 0 && bytes[1] == 0 && bytes[3] == 0);
+    if looks_utf16le {
+        let slice = if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+            &bytes[2..]
+        } else {
+            bytes
+        };
+        let u16s: Vec<u16> = slice
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+fn parse_wsl_distros(raw: &str) -> Vec<String> {
+    raw.lines()
+        .map(|l| l.trim().trim_matches('\0').trim_start_matches('\u{feff}'))
+        .filter(|name| !name.is_empty())
+        .filter(|name| {
+            let lower = name.to_ascii_lowercase();
+            lower != "docker-desktop" && lower != "docker-desktop-data"
+        })
+        .map(String::from)
+        .collect()
+}
+
+fn scan_linux_rows_for_distro(
+    distro: &str,
+    rows: &[LinuxProcRow],
+    active_push_sources: &HashSet<String>,
+) -> HashMap<String, AgentReport> {
+    let mut grouped: HashMap<&'static str, (&'static AgentSignature, usize, u64, f32)> =
+        HashMap::new();
+
+    for row in rows {
+        let proc_name = row
+            .argv
+            .first()
+            .map(|s| path_basename_lower(s))
+            .unwrap_or_default();
+        if let Some(sig) = match_signature(&proc_name, &row.argv, active_push_sources) {
+            let entry = grouped.entry(sig.key).or_insert((sig, 0, 0, 0.0));
+            entry.1 += 1;
+            entry.2 += row.rss_bytes;
+            entry.3 += row.cpu_pct;
+        }
+    }
+
+    let distro_slug: String = distro
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+
+    let mut out = HashMap::new();
+    for (key, (sig, count, mem_bytes, cpu_pct)) in grouped {
+        let id = format!("radar:wsl:{distro_slug}:{key}");
+        let mem_mb = mem_bytes as f64 / (1024.0 * 1024.0);
+        let step = format!(
+            "{count} process(es) in WSL:{distro} · RAM {mem_mb:.0} MB · CPU {cpu_pct:.1}% (auto-discovered)"
+        );
+        let mut tags = vec!["wsl".to_string(), distro_slug.clone()];
+        tags.extend(sig.tags.iter().map(|s| (*s).to_string()));
+        out.insert(
+            id.clone(),
+            AgentReport {
+                id,
+                title: format!("{} (WSL · {distro})", sig.title),
+                source: Some(sig.source.into()),
+                status: AgentStatus::Running,
+                progress: None,
+                step: Some(step),
+                tags,
+                ttl_secs: Some(30),
+                pinned: false,
+                started_at: Utc::now(),
+                updated_at: Utc::now(),
+            },
+        );
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn has_active_wsl_host(sys: &System) -> bool {
+    sys.processes().values().any(|p| {
+        let n = p.name().to_string_lossy().to_ascii_lowercase();
+        matches!(
+            n.as_str(),
+            "vmmemwsl" | "vmmem" | "wslhost.exe" | "wsl.exe" | "wslservice.exe"
+        )
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn run_hidden_wsl(args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let mut child = Command::new("wsl.exe")
+        .args(args)
+        .env("WSL_UTF8", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .ok()?;
+
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+
+    match rx.recv_timeout(timeout) {
+        Ok(buf) => {
+            let _ = child.wait();
+            Some(buf)
+        }
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn scan_wsl_processes(
+    sys: &System,
+    active_push_sources: &HashSet<String>,
+) -> HashMap<String, AgentReport> {
+    let mut out = HashMap::new();
+    // Never invoke wsl.exe if no WSL VM/service is active (avoids overhead & cold-booting WSL).
+    if !has_active_wsl_host(sys) {
+        return out;
+    }
+
+    let Some(list_bytes) = run_hidden_wsl(
+        &["--list", "--running", "--quiet"],
+        Duration::from_millis(1200),
+    ) else {
+        return out;
+    };
+    let distros = parse_wsl_distros(&decode_wsl_output(&list_bytes));
+
+    for distro in distros {
+        let Some(ps_bytes) = run_hidden_wsl(
+            &["-d", &distro, "--", "ps", "-eo", "pid=,rss=,pcpu=,args="],
+            Duration::from_millis(1500),
+        ) else {
+            continue;
+        };
+        let ps_text = String::from_utf8_lossy(&ps_bytes);
+        let rows = parse_ps_output(&ps_text);
+        for (id, report) in scan_linux_rows_for_distro(&distro, &rows, active_push_sources) {
+            out.insert(id, report);
+        }
     }
     out
 }
@@ -313,4 +675,106 @@ fn parse_interval_arg() -> Option<u64> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_native_symlinked_and_wrapped_claude_code_without_false_positives() {
+        let empty = HashSet::new();
+
+        // Native Linux/WSL installer: comm is version number `2.1.283`, argv[0] is `~/.local/bin/claude`.
+        let sig = match_signature(
+            "2.1.283",
+            &[
+                "/kerwin612/.in_wsl/.home/.local/bin/claude".into(),
+                "--resume".into(),
+            ],
+            &empty,
+        );
+        assert_eq!(sig.map(|s| s.key), Some("claude-code"));
+
+        // Direct version binary path
+        let sig = match_signature(
+            "2.1.283",
+            &["/home/u/.local/share/claude/versions/2.1.283".into()],
+            &empty,
+        );
+        assert_eq!(sig.map(|s| s.key), Some("claude-code"));
+
+        // npm/node wrapped binary
+        let sig = match_signature(
+            "node",
+            &["node".into(), "/usr/local/bin/claude".into()],
+            &empty,
+        );
+        assert_eq!(sig.map(|s| s.key), Some("claude-code"));
+
+        // Shell or grep mentioning claude must NOT false-positive.
+        assert!(
+            match_signature(
+                "grep",
+                &["grep".into(), "-i".into(), "claude-code".into()],
+                &empty
+            )
+            .is_none()
+        );
+        assert!(
+            match_signature(
+                "bash",
+                &[
+                    "bash".into(),
+                    "-lc".into(),
+                    "ls ~/.local/share/claude/versions/".into()
+                ],
+                &empty
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn parses_wsl_distros_utf8_and_utf16le_skipping_docker() {
+        let utf8 = b"Ubuntu\r\ndocker-desktop\r\ndocker-desktop-data\r\nDebian\n";
+        assert_eq!(
+            parse_wsl_distros(&decode_wsl_output(utf8)),
+            vec!["Ubuntu", "Debian"]
+        );
+
+        let mut utf16 = vec![0xFFu8, 0xFE];
+        for ch in "Ubuntu\r\ndocker-desktop\r\n".encode_utf16() {
+            utf16.extend_from_slice(&ch.to_le_bytes());
+        }
+        assert_eq!(
+            parse_wsl_distros(&decode_wsl_output(&utf16)),
+            vec!["Ubuntu"]
+        );
+    }
+
+    #[test]
+    fn scans_wsl_ps_output_and_yields_to_push_hooks() {
+        let ps = "\
+  101  42000  0.5 /sbin/init
+  205 262144  4.2 /kerwin612/.in_wsl/.home/.local/bin/claude --dangerously-skip-permissions
+  310  98304  1.1 node /usr/local/bin/codex
+  400   2048  0.0 grep -i claude-code
+";
+        let rows = parse_ps_output(ps);
+        let found = scan_linux_rows_for_distro("Ubuntu", &rows, &HashSet::new());
+        assert!(found.contains_key("radar:wsl:ubuntu:claude-code"));
+        assert!(found.contains_key("radar:wsl:ubuntu:codex"));
+        assert_eq!(
+            found["radar:wsl:ubuntu:claude-code"].title,
+            "Claude Code (WSL · Ubuntu)"
+        );
+
+        // When Claude Code official push hook is active, passive WSL radar yields cleanly.
+        let mut push = HashSet::new();
+        push.insert("claude-code".to_string());
+        let yielded = scan_linux_rows_for_distro("Ubuntu", &rows, &push);
+        assert!(!yielded.contains_key("radar:wsl:ubuntu:claude-code"));
+        assert!(yielded.contains_key("radar:wsl:ubuntu:codex"));
+    }
 }

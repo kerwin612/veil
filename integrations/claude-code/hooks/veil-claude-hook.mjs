@@ -7,10 +7,64 @@
  * session progress (`running`, `waiting_attention`, `done`, `failed`) to Veil.
  */
 
+import { execFile } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
 
 const VEIL_URL = (process.env.VEIL_HTTP_URL || "http://127.0.0.1:17420").replace(/\/$/, "");
 const VEIL_TOKEN = process.env.VEIL_AUTH_TOKEN || "";
+let cachedWslVeilExe;
+
+function findWslVeilExe() {
+  if (cachedWslVeilExe !== undefined) return cachedWslVeilExe;
+  if (process.env.VEIL_EXE && fs.existsSync(process.env.VEIL_EXE)) {
+    cachedWslVeilExe = process.env.VEIL_EXE;
+    return cachedWslVeilExe;
+  }
+  try {
+    for (const user of fs.readdirSync("/mnt/c/Users")) {
+      const marker = `/mnt/c/Users/${user}/AppData/Roaming/veil-rs/veil/config/daemon-exe.txt`;
+      if (!fs.existsSync(marker)) continue;
+      const winPath = fs.readFileSync(marker, "utf8").trim();
+      const m = /^([A-Za-z]):[\\/](.+)$/.exec(winPath);
+      if (m) {
+        const wslPath = `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}`;
+        if (fs.existsSync(wslPath)) {
+          cachedWslVeilExe = wslPath;
+          return cachedWslVeilExe;
+        }
+      }
+    }
+  } catch {
+    // Ignore filesystem scan errors
+  }
+  cachedWslVeilExe = "veil.exe";
+  return cachedWslVeilExe;
+}
+
+function pushViaWslInterop(endpoint, body) {
+  let args = null;
+  if (endpoint === "/api/v1/agents" && body?.id && body?.title) {
+    const cliStatus = body.status === "waiting_attention" ? "waiting" : (body.status || "running");
+    args = ["report", "--id", String(body.id), "--title", String(body.title), "--status", String(cliStatus)];
+    if (body.progress !== undefined && body.progress !== null) args.push("--progress", String(body.progress));
+    if (body.step) args.push("--step", String(body.step));
+    if (body.source) args.push("--source", String(body.source));
+    if (Array.isArray(body.tags)) {
+      for (const t of body.tags) args.push("--tag", String(t));
+    }
+    if (body.ttl_secs !== undefined && body.ttl_secs !== null) args.push("--ttl", String(body.ttl_secs));
+    if (body.pinned) args.push("--pin");
+  } else if (endpoint === "/api/v1/logs" && body?.message) {
+    args = ["log", "--source", String(body.source || "agent"), "--level", String(body.level || "info"), "--", String(body.message)];
+  } else if (endpoint === "/api/v1/rpc" && body?.type === "remove_agent" && body?.id) {
+    args = ["agent", "remove", String(body.id)];
+  }
+  if (!args) return Promise.resolve();
+  return new Promise((resolve) => {
+    execFile(findWslVeilExe(), args, { timeout: 1500, windowsHide: true }, () => resolve());
+  });
+}
 
 function truncate(str, max = 110) {
   if (!str) return "";
@@ -43,7 +97,10 @@ async function postJson(endpoint, body) {
       signal: controller.signal,
     });
   } catch {
-    // Fail-open: never block or fail Claude Code if Veil is not running.
+    // In WSL2 NAT mode, Windows host 127.0.0.1 is unreachable; fall back to WSL Interop -> Named Pipe.
+    if (process.env.WSL_DISTRO_NAME) {
+      await pushViaWslInterop(endpoint, body);
+    }
   } finally {
     clearTimeout(timer);
   }
