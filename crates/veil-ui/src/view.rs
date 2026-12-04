@@ -2,17 +2,29 @@
 //! Uses Veil's unified typography, glowing status indicators, shadows, and thin scrollbars.
 
 use crate::design::{
-    FONT_LIGHT, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette, badge, chip, status_dot,
-    styled_scrollable, to_color, veil_logo, with_alpha,
+    ButtonTone, FONT_LIGHT, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette, badge, chip,
+    status_dot, styled_button, styled_scrollable, to_color, veil_logo, with_alpha,
 };
 use chrono::{DateTime, Local, Utc};
-use iced::widget::{Column, Row, column, container, progress_bar, row, space, text};
-use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
+use iced::widget::canvas::{self, Canvas, Frame, Geometry};
+use iced::widget::{Column, Row, column, container, mouse_area, progress_bar, row, space, text};
+use iced::{
+    Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Shadow, Size,
+    Theme, Vector,
+};
+use std::collections::HashMap;
 use veil_core::{Rgba, VeilConfig, VeilTheme};
 use veil_protocol::{
     AgentReport, AgentStatus, ColorSpec, DashboardSnapshot, LayoutAlign, LayoutDocument,
-    LayoutLength, LayoutNode, LockMode, LogEntry, LogLevel, SurfaceKind, WidgetItem, WidgetTone,
+    LayoutLength, LayoutNode, LockMode, LogEntry, LogLevel, PixelFrame, SurfaceKind, WidgetItem,
+    WidgetTone,
 };
+
+/// Interactive UI events emitted by declarative `LayoutNode::ActionButton` or `LayoutNode::PixelCanvas`.
+#[derive(Debug, Clone)]
+pub enum SurfaceUiEvent {
+    PluginAction { plugin_id: String, action: String },
+}
 
 pub struct ViewContext<'a> {
     pub surface: SurfaceKind,
@@ -64,10 +76,10 @@ fn resolve_align(align: LayoutAlign) -> Alignment {
 }
 
 /// Render a declarative `LayoutDocument` onto any surface (`Lock`, `Hud`, `Desktop`).
-pub fn render_surface<'a, M: 'a>(
+pub fn render_surface<'a>(
     ctx: &ViewContext<'a>,
     document: &'a LayoutDocument,
-) -> Element<'a, M> {
+) -> Element<'a, SurfaceUiEvent> {
     let pal = Palette::from_theme(ctx.theme);
     let default_alpha = match ctx.surface {
         SurfaceKind::Lock => ctx.config.display.opacity.clamp(0.5, 1.0),
@@ -115,11 +127,11 @@ pub fn render_surface<'a, M: 'a>(
         .into()
 }
 
-fn render_node<'a, M: 'a>(
+fn render_node<'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
     node: &'a LayoutNode,
-) -> Element<'a, M> {
+) -> Element<'a, SurfaceUiEvent> {
     match node {
         LayoutNode::Column {
             spacing,
@@ -179,7 +191,7 @@ fn render_node<'a, M: 'a>(
                 .unwrap_or(pal.border_subtle);
             let rad = radius.unwrap_or(pal.radius);
 
-            let inner: Element<'a, M> = if let Some(t) = title {
+            let inner: Element<'a, SurfaceUiEvent> = if let Some(t) = title {
                 let heading = interpolate_template(t, ctx);
                 column![
                     text(heading)
@@ -245,13 +257,16 @@ fn render_node<'a, M: 'a>(
             content,
             size,
             color,
+            monospace,
         } => {
             let rendered = interpolate_template(content, ctx);
             let col = color
                 .as_ref()
                 .map(|s| resolve_color(s, ctx.theme))
                 .unwrap_or(pal.text);
-            let font = if content.contains("{{now.") {
+            let font = if *monospace {
+                FONT_MONO
+            } else if content.contains("{{now.") {
                 FONT_MONO_SEMIBOLD
             } else if *size <= 12.0 {
                 FONT_SEMIBOLD
@@ -348,6 +363,42 @@ fn render_node<'a, M: 'a>(
             title,
             max_items,
         } => render_channel_view_slot(ctx, pal, namespace, title.as_deref(), *max_items),
+        LayoutNode::PixelCanvas {
+            namespace,
+            key,
+            width,
+            height,
+            on_click_action,
+        } => render_pixel_canvas(
+            ctx,
+            pal,
+            namespace,
+            key,
+            *width,
+            *height,
+            on_click_action.as_deref(),
+        ),
+        LayoutNode::ActionButton {
+            label,
+            target_plugin,
+            action,
+            color,
+        } => {
+            let rendered = interpolate_template(label, ctx);
+            let col = color
+                .as_ref()
+                .map(|s| resolve_color(s, ctx.theme))
+                .unwrap_or(pal.accent);
+            styled_button(
+                rendered,
+                ButtonTone::Tinted(col),
+                pal,
+                SurfaceUiEvent::PluginAction {
+                    plugin_id: target_plugin.clone(),
+                    action: action.clone(),
+                },
+            )
+        }
     }
 }
 
@@ -891,7 +942,15 @@ fn render_channel_view_slot<'a, M: 'a>(
 
     match ctx.snapshot.channels.get(namespace) {
         Some(map) if !map.is_empty() => {
-            for (k, entry) in map.iter().take(max_items) {
+            for (k, entry) in map
+                .iter()
+                .filter(|(_, e)| {
+                    !(e.value.is_object()
+                        && e.value.get("rows").is_some()
+                        && e.value.get("palette").is_some())
+                })
+                .take(max_items)
+            {
                 col = col.push(
                     row![
                         text(k.as_str()).size(12).color(pal.text_secondary),
@@ -994,6 +1053,157 @@ fn render_unlock_hud<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<
             ..Default::default()
         })
         .into()
+}
+
+struct PixelCanvasProgram {
+    frame: Option<PixelFrame>,
+    fallback_bg: Color,
+}
+
+impl canvas::Program<SurfaceUiEvent> for PixelCanvasProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut canvas_frame = Frame::new(renderer, bounds.size());
+
+        let bg = self
+            .frame
+            .as_ref()
+            .and_then(|f| f.bg.as_deref())
+            .and_then(Rgba::from_hex)
+            .map(to_color)
+            .unwrap_or(self.fallback_bg);
+        canvas_frame.fill_rectangle(Point::ORIGIN, bounds.size(), bg);
+
+        let Some(pf) = &self.frame else {
+            return vec![canvas_frame.into_geometry()];
+        };
+        if pf.width == 0 || pf.height == 0 || pf.rows.is_empty() {
+            return vec![canvas_frame.into_geometry()];
+        }
+
+        let gw = pf.width as f32;
+        let gh = pf.height as f32;
+        let cell = (bounds.width / gw).min(bounds.height / gh).max(1.0);
+        let draw_w = cell * gw;
+        let draw_h = cell * gh;
+        let ox = ((bounds.width - draw_w) * 0.5).floor();
+        let oy = ((bounds.height - draw_h) * 0.5).floor();
+
+        let mut palette_colors: HashMap<char, Color> = HashMap::with_capacity(pf.palette.len());
+        for (k, hex) in &pf.palette {
+            if let Some(ch) = k.chars().next()
+                && let Some(rgba) = Rgba::from_hex(hex)
+            {
+                palette_colors.insert(ch, to_color(rgba));
+            }
+        }
+
+        // Batch horizontal runs of identical pixels for fast crisp GPU rendering.
+        for (y, row_str) in pf.rows.iter().take(pf.height as usize).enumerate() {
+            let mut run_char: Option<char> = None;
+            let mut run_start: usize = 0;
+            let mut run_len: usize = 0;
+
+            for (x, ch) in row_str.chars().take(pf.width as usize).enumerate() {
+                if ch == '.' || ch == ' ' {
+                    if let Some(prev) = run_char.take()
+                        && let Some(&col) = palette_colors.get(&prev)
+                    {
+                        canvas_frame.fill_rectangle(
+                            Point::new(ox + run_start as f32 * cell, oy + y as f32 * cell),
+                            Size::new(run_len as f32 * cell + 0.35, cell + 0.35),
+                            col,
+                        );
+                    }
+                    run_len = 0;
+                } else if run_char == Some(ch) {
+                    run_len += 1;
+                } else {
+                    if let Some(prev) = run_char
+                        && let Some(&col) = palette_colors.get(&prev)
+                    {
+                        canvas_frame.fill_rectangle(
+                            Point::new(ox + run_start as f32 * cell, oy + y as f32 * cell),
+                            Size::new(run_len as f32 * cell + 0.35, cell + 0.35),
+                            col,
+                        );
+                    }
+                    run_char = Some(ch);
+                    run_start = x;
+                    run_len = 1;
+                }
+            }
+            if let Some(prev) = run_char
+                && let Some(&col) = palette_colors.get(&prev)
+            {
+                canvas_frame.fill_rectangle(
+                    Point::new(ox + run_start as f32 * cell, oy + y as f32 * cell),
+                    Size::new(run_len as f32 * cell + 0.35, cell + 0.35),
+                    col,
+                );
+            }
+        }
+
+        vec![canvas_frame.into_geometry()]
+    }
+}
+
+fn render_pixel_canvas<'a>(
+    ctx: &ViewContext<'a>,
+    pal: Palette,
+    namespace: &str,
+    key: &str,
+    width: LayoutLength,
+    height: LayoutLength,
+    on_click_action: Option<&str>,
+) -> Element<'a, SurfaceUiEvent> {
+    let parsed_frame = ctx
+        .snapshot
+        .channels
+        .get(namespace)
+        .and_then(|m| m.get(key))
+        .and_then(|entry| serde_json::from_value::<PixelFrame>(entry.value.clone()).ok());
+
+    let canvas: Element<'a, SurfaceUiEvent> = Canvas::new(PixelCanvasProgram {
+        frame: parsed_frame,
+        fallback_bg: pal.input_bg,
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into();
+
+    let stage = container(canvas)
+        .width(resolve_length(width))
+        .height(resolve_length(height))
+        .padding(2)
+        .style(move |_| container::Style {
+            background: Some(pal.input_bg.into()),
+            border: Border {
+                color: pal.border_subtle,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            ..Default::default()
+        });
+
+    if let Some(action) = on_click_action {
+        mouse_area(stage)
+            .on_press(SurfaceUiEvent::PluginAction {
+                plugin_id: namespace.to_string(),
+                action: action.to_string(),
+            })
+            .into()
+    } else {
+        stage.into()
+    }
 }
 
 fn format_elapsed(since: DateTime<Utc>) -> String {

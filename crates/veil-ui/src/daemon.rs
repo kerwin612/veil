@@ -7,7 +7,7 @@
 use crate::design::{FONT_SEMIBOLD, Palette, status_dot, with_alpha};
 use crate::manager::{ManagerAction, ManagerFormState, ManagerViewData, render_manager};
 use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
-use crate::view::{ViewContext, render_surface};
+use crate::view::{SurfaceUiEvent, ViewContext, render_surface};
 use crate::watcher::spawn_config_watcher;
 use chrono::{Local, Utc};
 use iced::futures::SinkExt;
@@ -65,6 +65,7 @@ enum Message {
     HubEvent(HubEvent),
     PhysicalKey(PhysicalKeyEvent),
     Manager(ManagerAction),
+    SurfaceUi(SurfaceUiEvent),
     DragSurfaceWindow(window::Id),
     FinishSurfaceEdit(SurfaceKind),
     SurfaceBoundsCaptured(SurfaceKind, Option<(i32, i32, u32, u32)>),
@@ -310,6 +311,11 @@ impl VeilDaemon {
             Message::HubEvent(ev) => self.handle_hub_event(ev),
             Message::PhysicalKey(ev) => self.handle_physical_key(ev),
             Message::Manager(act) => self.handle_manager_action(act),
+            Message::SurfaceUi(SurfaceUiEvent::PluginAction { plugin_id, action }) => {
+                self.hub
+                    .dispatch_plugin_ui_action(plugin_id, action, serde_json::json!({}));
+                Task::none()
+            }
             Message::DragSurfaceWindow(id) => window::drag(id),
             Message::FinishSurfaceEdit(surface) => self.set_surface_edit_mode(surface, false),
             Message::SurfaceBoundsCaptured(surface, bounds) => {
@@ -459,7 +465,7 @@ impl VeilDaemon {
                     ..Default::default()
                 });
 
-                column![banner, render_surface(&ctx, doc)]
+                column![banner, render_surface(&ctx, doc).map(Message::SurfaceUi)]
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into()
@@ -487,7 +493,7 @@ impl VeilDaemon {
                     is_primary: monitor.is_primary,
                     monitor_name: monitor.name.as_str(),
                 };
-                let body = render_surface(&ctx, doc);
+                let body = render_surface(&ctx, doc).map(Message::SurfaceUi);
 
                 let is_editing = match surface {
                     SurfaceKind::Hud => self.hud_editing,
@@ -1129,7 +1135,9 @@ impl VeilDaemon {
                 }
                 Task::none()
             }
-            HubEvent::PluginActionRequested { .. } => Task::none(),
+            HubEvent::PluginActionRequested { .. } | HubEvent::PluginUiAction { .. } => {
+                Task::none()
+            }
             HubEvent::ConfigReloadRequested => self.reload_config(),
             HubEvent::ShutdownRequested => {
                 if self.locked {
