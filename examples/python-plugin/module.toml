@@ -1,0 +1,38 @@
+type = "card"
+padding = 12.0
+width = { kind = "fill" }
+
+[child]
+type = "column"
+spacing = 8.0
+width = { kind = "fill" }
+height = { kind = "shrink" }
+
+[[child.children]]
+type = "row"
+spacing = 8.0
+width = { kind = "fill" }
+align = "center"
+
+[[child.children.children]]
+type = "badge"
+label = "PYTHON PLUGIN"
+color = "info"
+
+[[child.children.children]]
+type = "spacer"
+width = { kind = "fill" }
+
+[[child.children.children]]
+type = "action_button"
+label = "+1 Click"
+target_plugin = "python-hello"
+action = "increment"
+color = "accent"
+
+[[child.children]]
+type = "text"
+content = "{{channel.python-hello.summary}}"
+size = 12.0
+color = "text_secondary"
+monospace = true

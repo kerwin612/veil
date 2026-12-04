@@ -40,3 +40,6 @@ jobs:
 
       - name: Run unit and integration tests
         run: cargo test --workspace
+
+      - name: Verify Agent-side integrations
+        run: node integrations/test-hooks.mjs

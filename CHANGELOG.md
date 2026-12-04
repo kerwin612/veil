@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to **Veil** will be documented in this file.
+
+## [0.1.0] - Unreleased
+
+### Core Runtime & Security
+- **3 Composable Desktop Surfaces (`Lock`, `Hud`, `Desktop`)** sharing one native GPU (`iced 0.14` + `wgpu`) layout engine, Bus, and theme system.
+- **Ghost Overlay Lock Screen (Windows)**: `WDA_EXCLUDEFROMCAPTURE` + `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE` + `WH_KEYBOARD_LL`/`WH_MOUSE_LL` `INJECTED` human-vs-agent input splitting so CLI, GUI, and Computer-Use AI agents keep working uninterrupted behind the veil.
+- **Hard Security Guarantees**: Argon2id password unlock, Dual-Process Watchdog (`<1ms` `LockWorkStation()` fallback on kill/crash), `Ctrl+Alt+Del` Secure Desktop escalation, persistent Keep-Awake thread, and kernel-enforced `SlotUnlockHud`.
+- **Single-Instance Guard** & Explorer console auto-detach for clean double-click desktop usage.
+
+### Control Center & Surface UX
+- Linear/Raycast-inspired dark design system with 3 hot-reloadable built-in themes (`obsidian`, `aurora`, `amber`).
+- 6-tab Control Center (`Overview`, 3-sub-tab `Surfaces`, `Appearance`, `Plugins`, `Security & Hotkeys`, `Activity Log`) + RDP-safe Lock Preview.
+- **Free Drag & Resize Edit Mode + Pin Lock** for both Floating HUD and Desktop Board with multi-monitor bounds clamping and live glass opacity sliders (`LWA_ALPHA`).
+- **Composable Surface Modules**: per-surface module reordering (`↑`/`↓`) and visibility toggles across Lock, HUD, and Desktop — mixing built-in modules (`AI Agents`, `Metrics & Disks`, `Activity Log`) with plugin-provided `[[modules]]`.
+- **macOS-Style Floating Hover Scrollbars**, instant hot-reloadable global hotkeys with live Active/Conflict badges, Windows Startup (HKCU Run) toggle, and reversible `Push Demo Data` ↔ `Clear Demo Data`.
+
+### Microkernel Plugin System & `veil-sdk`
+- Unified capability-based `PluginHost` (`bus.publish`, `bus.subscribe`, `layout.provide`, `theme.provide`, `session.lock`, `session.keep_awake`) over language-agnostic stdio JSON-RPC.
+- **`crates/veil-sdk/`**: Official Rust plugin SDK with bidirectional RPC, event stream, `ui_action` callbacks, and `PixelGrid` GPU canvas builder.
+- Generic `LayoutNode::PixelCanvas`, `LayoutNode::ActionButton`, `LayoutNode::Scroll`, and `Text.monospace`.
+- 4 Official Dogfooded Plugins:
+  - `plugins/agent-radar/` — Passive AI coding agent & Ollama process discovery
+  - `plugins/system-metrics/` — Host CPU, Memory, and per-volume Disk space monitoring
+  - `plugins/busy-coder/` — 8 FPS GPU pixel-art programmer/hacker pet reacting to real AI Agents and clicks
+  - `plugins/minimal-hud/` — Zero-code declarative TOML layout plugin
+
+### Agent-Side Integrations (`integrations/`)
+- Official push-based hooks/plugins for **Claude Code**, **Gemini CLI**, **Cursor**, **OpenCode**, and **Codex CLI** streaming live tool execution, permission prompts (`WaitingAttention`), and turn completions (`Done`) directly to Veil's loopback HTTP API.
+- One-line **Agent Self-Install Prompts** (`integrations/INSTALL_PROMPTS.md`) allowing coding agents to download Veil and wire their own official integration automatically.

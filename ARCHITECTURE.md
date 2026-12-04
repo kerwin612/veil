@@ -1,44 +1,57 @@
 # Veil Microkernel Architecture
 
-Veil is designed as a **security-first microkernel** with a **unified capability-based plugin host**, **3 OS surface modes (`Lock`, `Hud`, `Desktop`)**, and a **universal declarative GPU `LayoutDocument` renderer**.
+Veil is designed as a **security-first microkernel** with a **unified capability-based plugin host**, **3 composable OS surfaces (`Lock`, `Hud`, `Desktop`)**, a **universal declarative GPU `LayoutDocument` renderer (`iced` + `wgpu`)**, and an **open push telemetry API** for external AI coding agent integrations.
 
-```
-                   ┌──────────────────────────────────────────┐
-                   │        veil (unified single binary)      │
-                   │      daemon | --watchdog | cli           │
-                   └──────┬─────────────┬──────────────┬──────┘
-                          │             │              │
-             ┌────────────▼───┐   ┌─────▼──────┐   ┌───▼──────────┐
-             │    veil-ui     │   │veil-plugin │   │   veil-ipc   │
-             │ 3-Surface GPU  │   │Supervisor &│   │ Named Pipe + │
-             │ Layout Engine  │   │Perm Gate   │   │ Loopback HTTP│
-             └───┬───────┬────┘   └─────┬──────┘   └──────┬───────┘
-                 │       │              │                 │
-      ┌──────────▼──┐  ┌─▼──────────────▼─────────────────▼─┐
-      │veil-watchdog│  │             veil-core              │
-      └──────┬──────┘  │ Unified Bus (std/* + custom/*)     │
-             │         │ Layout Registry & User Arbitration │
-      ┌──────▼─────────┴─┐  Argon2id AuthGate · Config/Theme│
-      │  veil-platform   │                                  │
-      │ Lock/Hud/Desktop │                                  │
-      └──────┬───────────┴──────────────┬───────────────────┘
-             │                          │
-      ┌──────▼──────────────────────────▼───────────────────┐
-      │                    veil-protocol                    │
-      │  Versioned v1 Contracts · LayoutDocument · PluginRPC│
-      └──────────────────────────▲──────────────────────────┘
-                                 │  (strictly public protocol only)
-              ┌──────────────────┴──────────────────┐
-              │       Official Template Plugins     │
-              │  plugins/agent-radar (stdio RPC)    │
-              │  plugins/minimal-hud (declarative)  │
-              └─────────────────────────────────────┘
+```text
+   External AI Coding Agents (Push rich session/tool/approval state via HTTP/CLI)
+   ┌─────────────────────────────────────────────────────────────────────────┐
+   │  integrations/: Claude Code · Gemini CLI · Cursor · OpenCode · Codex    │
+   └────────────────────────────────────┬────────────────────────────────────┘
+                                        │ POST http://127.0.0.1:17420/api/v1/*
+                                        ▼
+                    ┌──────────────────────────────────────────┐
+                    │        veil (unified single binary)      │
+                    │       daemon | --watchdog | cli          │
+                    └──────┬─────────────┬──────────────┬──────┘
+                           │             │              │
+              ┌────────────▼───┐   ┌─────▼──────┐   ┌───▼──────────┐
+              │    veil-ui     │   │veil-plugin │   │   veil-ipc   │
+              │ 3-Surface GPU  │   │Supervisor &│   │ Named Pipe + │
+              │ Layout & Pixel │   │Perm Gate   │   │ Loopback HTTP│
+              │ Canvas Engine  │   │ui_action   │   │ Telemetry API│
+              └───┬───────┬────┘   └─────┬──────┘   └──────┬───────┘
+                  │       │              │                 │
+       ┌──────────▼──┐  ┌─▼──────────────▼─────────────────▼─┐
+       │veil-watchdog│  │             veil-core              │
+       └──────┬──────┘  │ Unified Bus (std/* + custom/*)     │
+              │         │ Layout & Module Registry/Composer  │
+       ┌──────▼─────────┴─┐  Argon2id AuthGate · Config/Theme│
+       │  veil-platform   │                                  │
+       │ Lock/Hud/Desktop │                                  │
+       │ Drag/Pin/Opacity │                                  │
+       └──────┬───────────┴──────────────┬───────────────────┘
+              │                          │
+       ┌──────▼──────────────────────────▼───────────────────┐
+       │             veil-protocol  +  veil-sdk              │
+       │ Versioned v1 Contracts · LayoutNode · PixelFrame    │
+       │ Language-Agnostic Stdio JSON-RPC · ui_action Events │
+       └──────────────────────────▲──────────────────────────┘
+                                  │  (strictly public protocol only)
+               ┌──────────────────┴─────────────────────────────────┐
+               │             Official Veil-Side Plugins             │
+               │  plugins/agent-radar     (AI process & Ollama)     │
+               │  plugins/system-metrics  (CPU, RAM & Disk volumes) │
+               │  plugins/busy-coder      (GPU PixelCanvas pet)     │
+               │  plugins/minimal-hud     (declarative TOML layout) │
+               └────────────────────────────────────────────────────┘
 ```
 
 ## Architectural Principles
 
-1. **No Business-Semantic Plugin Buckets**: Core does not distinguish "collectors" from "reactors". Every plugin is a uniform unit declaring least-privilege `PluginPermission` capabilities (`bus.publish`, `bus.subscribe`, `layout.provide`, `theme.provide`, `session.lock`, `session.keep_awake`).
-2. **Well-Known Contracts + Generic Bus**: `std/agents`, `std/widgets`, and `std/logs` provide shared semantic contracts so any telemetry producer works out of the box with any Layout plugin, while `custom/<namespace>/<key>` allows plugins to introduce bespoke data schemas freely.
-3. **100% Native Layout Parity**: Official built-in layouts (`builtin:lock-default`, `builtin:hud-default`, `builtin:desktop-default`, etc.) are constructed with the exact same `LayoutDocument` AST as third-party Layout plugins.
-4. **Explicit User Arbitration for Singletons**: Multiple plugins can publish to the Bus concurrently, whereas screen surface ownership (`lock_primary`, `lock_secondary`, `hud`, `desktop`) is explicitly arbitrated by user config (`veil layout use ...`).
-5. **Immutable Security Kernel**: Plugins execute out-of-process (or as pure declarative TOML/JSON) and are strictly barred from physical keystrokes, password verification, unlocking, Watchdog control, and daemon shutdown. Primary `Lock` surfaces automatically enforce a kernel fallback `SlotUnlockHud` if a custom layout omits it.
+1. **Clear Separation: Veil Plugins (`plugins/`) vs Agent Integrations (`integrations/`)**
+   - **Veil-side plugins (`plugins/`)** run inside Veil's supervised `PluginHost` under least-privilege permissions (`bus.publish`, `bus.subscribe`, `layout.provide`, `theme.provide`, `session.lock`, `session.keep_awake`).
+   - **Agent-side integrations (`integrations/`)** live inside external coding agents (Claude Code hooks, Gemini CLI hooks, Cursor hooks, OpenCode plugins, Codex notify) and push exact tool calls, approval prompts (`WaitingAttention`), and turn completions (`Done`) directly to Veil's loopback HTTP API.
+2. **No Business-Semantic Plugin Buckets**: Core does not hardcode "collectors" vs "reactors" vs "pets". Every plugin uses the same public stdio JSON-RPC protocol (`veil-sdk` for Rust, or plain JSON lines for Python/Node/Go).
+3. **100% Native Layout & Module Parity**: Built-in surfaces (`builtin:lock-default`, `builtin:hud-default`, `builtin:desktop-default`) are dynamically composed from the exact same `LayoutDocument` / `LayoutNode` AST (`PixelCanvas`, `ActionButton`, `Scroll`, `Slot*`) available to third-party plugins via `[[layouts]]` and composable `[[modules]]`.
+4. **Explicit User Arbitration**: Plugins only register candidate layouts and modules; only the user selects active layouts, reorders modules (`↑`/`↓`), and toggles visibility per surface.
+5. **Immutable Security Kernel**: Plugins are strictly barred from raw physical keystrokes, password verification, unlocking, Watchdog control, and daemon shutdown. Primary `Lock` surfaces automatically enforce a kernel fallback `SlotUnlockHud` if any layout omits it.

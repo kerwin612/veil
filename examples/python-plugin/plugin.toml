@@ -1,0 +1,15 @@
+id = "python-hello"
+name = "Python Hello Plugin"
+version = "0.1.0"
+description = "Zero-dependency Python 3 reference plugin demonstrating Veil's language-agnostic stdio JSON-RPC, Bus pub/sub, composable [[modules]], and ui_action clicks."
+author = "Veil Community Example"
+permissions = ["bus.publish", "bus.subscribe", "layout.provide"]
+entry = "python"
+args = ["main.py"]
+auto_restart = true
+
+[[modules]]
+id = "python-hello:card"
+name = "Python Hello Counter"
+description = "Interactive counter & live Bus ping card powered by 60 lines of Python."
+file = "module.toml"
