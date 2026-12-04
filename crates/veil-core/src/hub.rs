@@ -42,6 +42,8 @@ pub enum HubEvent {
         id: String,
         action: PluginActionKind,
     },
+    OpenManagerRequested,
+    PreviewLockRequested,
     ConfigReloadRequested,
     ShutdownRequested,
 }

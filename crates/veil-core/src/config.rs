@@ -53,6 +53,12 @@ pub struct GeneralConfig {
     pub keep_awake_display: bool,
     /// Global shortcut to toggle lock screen (e.g. `Ctrl+Alt+L`).
     pub lock_hotkey: String,
+    /// Global shortcut to toggle the floating Ghost HUD (e.g. `Ctrl+Alt+H`).
+    pub hud_hotkey: String,
+    /// Global shortcut to toggle the bottom-most Desktop ambient board (e.g. `Ctrl+Alt+D`).
+    pub desktop_hotkey: String,
+    /// Open the Veil Control Center window automatically when starting the app.
+    pub open_manager_on_start: bool,
     /// Optional idle seconds before automatically activating soft lock (`0` disables auto-lock).
     pub idle_auto_lock_secs: u64,
     /// Default TTL in seconds for running agent reports before marking them `stale`.
@@ -70,6 +76,9 @@ impl Default for GeneralConfig {
             keep_awake_always: true,
             keep_awake_display: true,
             lock_hotkey: "Ctrl+Alt+L".into(),
+            hud_hotkey: "Ctrl+Alt+H".into(),
+            desktop_hotkey: "Ctrl+Alt+D".into(),
+            open_manager_on_start: true,
             idle_auto_lock_secs: 0,
             default_agent_ttl_secs: 300,
             max_logs: 120,
@@ -190,7 +199,8 @@ impl Default for SurfacesConfig {
             hud_height: 360,
             hud_margin: 24,
             hud_anchor: HudAnchor::TopRight,
-            hud_capture_excluded: true,
+            // Visible over Remote Desktop by default; users can opt in to hide HUD from capture/sharing.
+            hud_capture_excluded: false,
             hud_click_through: true,
             desktop_enabled: false,
             desktop_capture_excluded: false,
