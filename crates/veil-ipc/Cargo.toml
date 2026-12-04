@@ -1,0 +1,20 @@
+[package]
+name = "veil-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Cross-platform local IPC (Windows Named Pipe / Unix Socket) and loopback HTTP telemetry server for Veil."
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+veil-core.workspace = true
+veil-protocol.workspace = true

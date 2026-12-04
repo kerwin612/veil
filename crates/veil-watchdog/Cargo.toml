@@ -1,0 +1,20 @@
+[package]
+name = "veil-watchdog"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Dual-process bidirectional watchdog that triggers OS hard lock on tamper or crash."
+
+[lints]
+workspace = true
+
+[dependencies]
+rand.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+veil-platform.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
