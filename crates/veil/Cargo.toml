@@ -1,0 +1,31 @@
+[package]
+name = "veil"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Veil: Ghost-overlay lock screen and AI agent telemetry dashboard."
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "veil"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+veil-core.workspace = true
+veil-ipc.workspace = true
+veil-platform.workspace = true
+veil-protocol.workspace = true
+veil-ui.workspace = true
+veil-watchdog.workspace = true
