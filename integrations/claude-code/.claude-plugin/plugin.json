@@ -5,7 +5,7 @@
   "author": {
     "name": "Veil Contributors"
   },
-  "repository": "https://github.com/veil-rs/veil",
+  "repository": "https://github.com/kerwin612/veil",
   "license": "MIT OR Apache-2.0",
   "keywords": ["veil", "telemetry", "hooks", "dashboard", "notifications"]
 }

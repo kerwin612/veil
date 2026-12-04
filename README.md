@@ -15,7 +15,7 @@ Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Us
 Paste **one prompt** directly into **Claude Code** (or see prompts for [Gemini CLI, Cursor, OpenCode, and Codex CLI](integrations/INSTALL_PROMPTS.md)):
 
 ```text
-Install Veil from the latest GitHub release of `veil-rs/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent claude-code` to install the official Claude Code telemetry hooks, start `veil.exe` in the background if it is not running, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
+Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent claude-code` to install the official Claude Code telemetry hooks, start `veil.exe` in the background if it is not running, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
 ```
 
 Your coding agent will automatically download Veil, wire its own official hook integration safely, and stream live tool calls, permission prompts (`WaitingAttention`), and turn completions (`Done`) directly onto your Veil HUD, Desktop Board, and Lock Screen.
