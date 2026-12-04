@@ -18,3 +18,6 @@ tokio.workspace = true
 tracing.workspace = true
 veil-core.workspace = true
 veil-protocol.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true

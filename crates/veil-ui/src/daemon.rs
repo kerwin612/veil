@@ -8,8 +8,8 @@ use chrono::Local;
 use iced::futures::SinkExt;
 use iced::window;
 use iced::{Element, Point, Size, Subscription, Task, Theme};
-use raw_window_handle::HasWindowHandle;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -168,41 +168,9 @@ impl VeilDaemon {
     fn subscription(&self) -> Subscription<Message> {
         let tick = iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick);
 
-        let hub = self.hub.clone();
-        let hub_sub = Subscription::run_with(
-            ("hub-events", 1u8),
-            move |_| {
-                let mut rx = hub.subscribe();
-                iced::stream::channel(64, async move |mut output| {
-                    loop {
-                        match rx.recv().await {
-                            Ok(ev) => {
-                                let _ = output.send(Message::HubEvent(ev)).await;
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
-                })
-            },
-        );
-
-        let key_rx_slot = Arc::clone(&self.key_rx);
-        let key_sub = Subscription::run_with(
-            ("physical-keys", 2u8),
-            move |_| {
-                let rx_opt = key_rx_slot.lock().ok().and_then(|mut g| g.take());
-                iced::stream::channel(64, async move |mut output| {
-                    if let Some(mut rx) = rx_opt {
-                        while let Some(ev) = rx.recv().await {
-                            let _ = output.send(Message::PhysicalKey(ev)).await;
-                        }
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                })
-            },
-        );
+        let hub_sub = Subscription::run_with(HubSubData(self.hub.clone()), build_hub_stream);
+        let key_sub =
+            Subscription::run_with(KeySubData(Arc::clone(&self.key_rx)), build_key_stream);
 
         let close_sub = window::close_events().map(Message::WindowClosed);
 
@@ -567,4 +535,48 @@ impl VeilDaemon {
             }
         }
     }
+}
+
+struct HubSubData(StateHub);
+
+impl Hash for HubSubData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        "veil-hub-events-sub".hash(state);
+    }
+}
+
+fn build_hub_stream(data: &HubSubData) -> impl iced::futures::Stream<Item = Message> + use<> {
+    let mut rx = data.0.subscribe();
+    iced::stream::channel(64, async move |mut output| {
+        loop {
+            match rx.recv().await {
+                Ok(ev) => {
+                    let _ = output.send(Message::HubEvent(ev)).await;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    })
+}
+
+struct KeySubData(Arc<Mutex<Option<mpsc::UnboundedReceiver<PhysicalKeyEvent>>>>);
+
+impl Hash for KeySubData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        "veil-physical-keys-sub".hash(state);
+    }
+}
+
+fn build_key_stream(data: &KeySubData) -> impl iced::futures::Stream<Item = Message> + use<> {
+    let rx_opt = data.0.lock().ok().and_then(|mut g| g.take());
+    iced::stream::channel(64, async move |mut output| {
+        if let Some(mut rx) = rx_opt {
+            while let Some(ev) = rx.recv().await {
+                let _ = output.send(Message::PhysicalKey(ev)).await;
+            }
+        } else {
+            std::future::pending::<()>().await;
+        }
+    })
 }

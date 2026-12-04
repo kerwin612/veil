@@ -66,29 +66,35 @@ async fn handle_http_connection(
         }
     };
 
-    let header_str = String::from_utf8_lossy(&buf[..header_end]);
-    let mut lines = header_str.lines();
-    let request_line = lines.next().unwrap_or("");
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("");
-    let path = parts.next().unwrap_or("/");
+    let (method, path, content_length, bearer_token) = {
+        let header_str = String::from_utf8_lossy(&buf[..header_end]);
+        let mut lines = header_str.lines();
+        let request_line = lines.next().unwrap_or("");
+        let mut parts = request_line.split_whitespace();
+        let method = parts.next().unwrap_or("").to_string();
+        let path = parts.next().unwrap_or("/").to_string();
 
-    let mut content_length: usize = 0;
-    let mut bearer_token: Option<String> = None;
+        let mut content_length: usize = 0;
+        let mut bearer_token: Option<String> = None;
 
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            if key == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            } else if key == "authorization" {
-                if let Some(tok) = val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer ")) {
-                    bearer_token = Some(tok.trim().to_string());
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                if key == "content-length" {
+                    content_length = val.parse().unwrap_or(0);
+                } else if key == "authorization" {
+                    if let Some(tok) = val
+                        .strip_prefix("Bearer ")
+                        .or_else(|| val.strip_prefix("bearer "))
+                    {
+                        bearer_token = Some(tok.trim().to_string());
+                    }
                 }
             }
         }
-    }
+        (method, path, content_length, bearer_token)
+    };
 
     if content_length > MAX_HTTP_BODY_BYTES {
         write_json_response(
@@ -122,7 +128,7 @@ async fn handle_http_connection(
         }
     }
 
-    let (status_code, resp) = match (method, path) {
+    let (status_code, resp) = match (method.as_str(), path.as_str()) {
         ("GET", "/api/v1/health") => (200, dispatch_request(IpcRequest::Ping, hub, default_lock_mode)),
         ("GET", "/api/v1/status") => (
             200,

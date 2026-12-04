@@ -135,7 +135,7 @@ pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
             "ctrl" | "control" => mods |= Modifiers::CONTROL,
             "alt" | "option" => mods |= Modifiers::ALT,
             "shift" => mods |= Modifiers::SHIFT,
-            "win" | "super" | "meta" | "cmd" => mods |= Modifiers::SUPER,
+            "win" | "super" | "meta" | "cmd" => mods |= Modifiers::META,
             "a" => code = Some(Code::KeyA),
             "b" => code = Some(Code::KeyB),
             "c" => code = Some(Code::KeyC),

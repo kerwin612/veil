@@ -265,9 +265,9 @@ fn generate_token() -> String {
 #[cfg(target_os = "windows")]
 fn wait_for_windows_pid(pid: u32) {
     use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        INFINITE, OpenProcess, SYNCHRONIZE, WaitForSingleObject,
-    };
+    use windows_sys::Win32::System::Threading::{INFINITE, OpenProcess, WaitForSingleObject};
+
+    const SYNCHRONIZE: u32 = 0x0010_0000;
 
     unsafe {
         let handle = OpenProcess(SYNCHRONIZE, 0, pid);
