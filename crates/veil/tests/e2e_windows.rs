@@ -179,7 +179,115 @@ VEIL_HTTP_TOKEN = "secret-tok"
         "expected 403 on lock RPC without session.lock, got: {forbidden_lock}"
     );
 
+    // Full cross-plugin loop: also load `busy-coder` alongside `http-gateway` and verify that
+    // pushing a `waiting_attention` agent via HTTP triggers `busy-coder` -> `AGENT NEEDS YOU!`,
+    // and pushing `done` triggers `busy-coder` -> `SHIPPED!`.
+    let pet_dir = tmp_root.join("busy-coder");
+    std::fs::create_dir_all(&pet_dir).expect("create temp busy-coder dir");
+    std::fs::write(
+        pet_dir.join("plugin.toml"),
+        r#"id = "busy-coder"
+name = "Test Busy Coder"
+version = "0.1.0"
+permissions = ["bus.publish", "bus.subscribe"]
+entry = "veil-plugin-busy-coder"
+auto_restart = false
+"#,
+    )
+    .expect("write busy-coder manifest");
+
     host.stop_all().await;
+
+    let host2 = PluginHost::new(hub.clone(), LockMode::Ghost, vec![tmp_root.clone()], &[]);
+    host2.start_all().await;
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if TcpStream::connect(&addr).await.is_ok()
+            && hub
+                .snapshot()
+                .channels
+                .get("busy-coder")
+                .is_some_and(|m| m.contains_key("mood"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+
+    // Push PermissionRequest (`waiting_attention`) through http-gateway -> busy-coder must alert!
+    let attn_body = r#"{"id":"claude-live-1","title":"Claude Code · veil","source":"claude-code","status":"waiting_attention","step":"Awaiting approval: Bash","pinned":true}"#;
+    let resp_attn = http_request(
+        &addr,
+        "POST",
+        "/api/v1/agents",
+        Some("secret-tok"),
+        Some(attn_body),
+    )
+    .await;
+    assert!(resp_attn.starts_with("HTTP/1.1 200"));
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if hub
+            .snapshot()
+            .channels
+            .get("busy-coder")
+            .and_then(|m| m.get("mood"))
+            .and_then(|e| e.value.as_str())
+            == Some("AGENT NEEDS YOU!")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    assert_eq!(
+        hub.snapshot()
+            .channels
+            .get("busy-coder")
+            .and_then(|m| m.get("mood"))
+            .and_then(|e| e.value.as_str()),
+        Some("AGENT NEEDS YOU!"),
+        "busy-coder must react live to waiting_attention pushed via http-gateway"
+    );
+
+    // Push Stop (`done`) through http-gateway -> busy-coder must celebrate (`SHIPPED!`)!
+    let done_body = r#"{"id":"claude-live-1","title":"Claude Code · veil","source":"claude-code","status":"done","progress":100.0,"step":"Turn complete"}"#;
+    let resp_done = http_request(
+        &addr,
+        "POST",
+        "/api/v1/agents",
+        Some("secret-tok"),
+        Some(done_body),
+    )
+    .await;
+    assert!(resp_done.starts_with("HTTP/1.1 200"));
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if hub
+            .snapshot()
+            .channels
+            .get("busy-coder")
+            .and_then(|m| m.get("mood"))
+            .and_then(|e| e.value.as_str())
+            == Some("SHIPPED!")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    assert_eq!(
+        hub.snapshot()
+            .channels
+            .get("busy-coder")
+            .and_then(|m| m.get("mood"))
+            .and_then(|e| e.value.as_str()),
+        Some("SHIPPED!"),
+        "busy-coder must celebrate when agent transitions to done via http-gateway"
+    );
+
+    host2.stop_all().await;
     let _ = std::fs::remove_dir_all(&tmp_root);
 }
 
