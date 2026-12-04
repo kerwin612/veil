@@ -4,7 +4,7 @@
 //! - Host CPU usage (`sys-cpu`)
 //! - Host Memory usage (`sys-mem`)
 //! - Per-drive Disk capacity & free space (`sys-disk-*`)
-//! plus structured entries on `custom/system-metrics` for custom Layout plugins.
+//!   plus structured entries on `custom/system-metrics` for custom Layout plugins.
 
 use chrono::Utc;
 use std::collections::HashSet;
@@ -149,7 +149,11 @@ fn main() {
                 .to_ascii_lowercase();
             let widget_id = format!(
                 "sys-disk-{}",
-                if short_id.is_empty() { "root" } else { &short_id }
+                if short_id.is_empty() {
+                    "root"
+                } else {
+                    &short_id
+                }
             );
 
             let _ = send_request(IpcRequest::UpsertWidget {
@@ -222,8 +226,8 @@ fn send_request(request: IpcRequest) -> io::Result<()> {
 
 fn emit(msg: &PluginToHostMessage) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
-    let line = serde_json::to_string(msg)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let line =
+        serde_json::to_string(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     writeln!(stdout, "{line}")?;
     stdout.flush()
 }

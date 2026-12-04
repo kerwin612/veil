@@ -1,8 +1,8 @@
-//! End-to-end verification tests for Veil v0.2:
+//! End-to-end verification tests for Veil v0.3:
 //! 1. Dual-process Watchdog clean disarm & crash/kill fallback
 //! 2. Loopback HTTP telemetry API (auth + agent/channel ingestion)
-//! 3. Windows Ghost Overlay (`Lock`), Floating `Hud`, and bottom-most `Desktop` HWND policies
-//! 4. Microkernel PluginHost: official `minimal-hud` layout replacement orthogonal to `agent-radar` live Bus publishing
+//! 3. Windows Ghost Overlay (`Lock`), Floating `Hud`, and bottom-most `Desktop` HWND policies (including Editable Drag/Resize mode)
+//! 4. Microkernel PluginHost: `minimal-hud` layouts orthogonal to `agent-radar` and `system-metrics` live Bus publishing
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -195,15 +195,36 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
     );
 
     // Meanwhile, if `veil-plugin-agent-radar` binary is present next to test binaries, verify it
-    // autonomously published `radar-cpu` widget and `custom/agent-radar` channel without caring about layout!
+    // autonomously published `custom/agent-radar` channel without caring about layout!
     if let Some(radar) = plugins.iter().find(|p| p.id == "agent-radar")
         && radar.state == PluginState::Running
     {
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
             let snap = hub.snapshot();
-            if snap.channels.contains_key("agent-radar")
-                && snap.widgets.iter().any(|w| w.id == "radar-cpu")
+            if snap.channels.contains_key("agent-radar") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let snap = hub.snapshot();
+        assert!(
+            snap.channels.contains_key("agent-radar"),
+            "agent-radar should publish custom/agent-radar channel"
+        );
+    }
+
+    // And if `veil-plugin-system-metrics` binary is present, verify it autonomously publishes
+    // CPU, Memory, Disk widgets and `custom/system-metrics` channel independently of agent-radar!
+    if let Some(sys) = plugins.iter().find(|p| p.id == "system-metrics")
+        && sys.state == PluginState::Running
+    {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            let snap = hub.snapshot();
+            if snap.channels.contains_key("system-metrics")
+                && snap.widgets.iter().any(|w| w.id == "sys-cpu")
+                && snap.widgets.iter().any(|w| w.id == "sys-mem")
             {
                 break;
             }
@@ -211,12 +232,16 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
         }
         let snap = hub.snapshot();
         assert!(
-            snap.widgets.iter().any(|w| w.id == "radar-cpu"),
-            "agent-radar should publish host CPU widget"
+            snap.widgets.iter().any(|w| w.id == "sys-cpu"),
+            "system-metrics should publish host CPU widget"
         );
         assert!(
-            snap.channels.contains_key("agent-radar"),
-            "agent-radar should publish custom/agent-radar channel"
+            snap.widgets.iter().any(|w| w.id == "sys-mem"),
+            "system-metrics should publish host Memory widget"
+        );
+        assert!(
+            snap.channels.contains_key("system-metrics"),
+            "system-metrics should publish custom/system-metrics channel"
         );
     }
 
@@ -268,8 +293,9 @@ fn windows_all_three_surface_policies_configure_hwnd_correctly() {
         CreateSolidBrush, DeleteObject, FillRect, GetDC, ReleaseDC,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GetWindowLongPtrW, SW_SHOWNOACTIVATE,
-        ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW,
+        SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
     };
 
     let backend = default_backend();
@@ -329,20 +355,45 @@ fn windows_all_three_surface_policies_configure_hwnd_correctly() {
             );
         }
 
-        // 2. Floating Ghost HUD Mode
+        // 2. Floating Ghost HUD Mode (pinned vs unlocked editable)
         backend
             .configure_surface_window(raw, SurfaceWindowPolicy::hud(true, true))
             .expect("configure hud");
         let ex_hud = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let st_hud = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         assert_ne!(ex_hud & WS_EX_TOPMOST, 0);
         assert_ne!(ex_hud & WS_EX_TRANSPARENT, 0);
         assert_ne!(ex_hud & WS_EX_NOACTIVATE, 0);
+        assert_eq!(st_hud & WS_THICKFRAME, 0);
+
+        backend
+            .configure_surface_window(
+                raw,
+                SurfaceWindowPolicy::hud(false, true)
+                    .with_opacity(0.92)
+                    .with_editable(true),
+            )
+            .expect("configure editable hud");
+        let ex_hud_edit = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let st_hud_edit = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        assert_ne!(ex_hud_edit & WS_EX_TOPMOST, 0);
+        assert_eq!(
+            ex_hud_edit & WS_EX_TRANSPARENT,
+            0,
+            "Editable HUD must disable click-through"
+        );
+        assert_ne!(
+            st_hud_edit & WS_THICKFRAME,
+            0,
+            "Editable HUD must enable WS_THICKFRAME for edge resize"
+        );
 
         // 3. Desktop Bottom-Most Mode (must NOT have WS_EX_TOPMOST)
         backend
             .configure_surface_window(raw, SurfaceWindowPolicy::desktop(false))
             .expect("configure desktop");
         let ex_desk = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let st_desk = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         assert_eq!(
             ex_desk & WS_EX_TOPMOST,
             0,
@@ -350,6 +401,16 @@ fn windows_all_three_surface_policies_configure_hwnd_correctly() {
         );
         assert_ne!(ex_desk & WS_EX_TRANSPARENT, 0);
         assert_ne!(ex_desk & WS_EX_NOACTIVATE, 0);
+        assert_eq!(st_desk & WS_THICKFRAME, 0);
+
+        backend
+            .configure_surface_window(raw, SurfaceWindowPolicy::desktop(false).with_editable(true))
+            .expect("configure editable desktop");
+        let ex_desk_edit = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let st_desk_edit = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        assert_eq!(ex_desk_edit & WS_EX_TOPMOST, 0);
+        assert_eq!(ex_desk_edit & WS_EX_TRANSPARENT, 0);
+        assert_ne!(st_desk_edit & WS_THICKFRAME, 0);
 
         DestroyWindow(hwnd);
     }

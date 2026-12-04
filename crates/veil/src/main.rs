@@ -483,6 +483,32 @@ fn start_daemon(
     initial_lock_mode: Option<LockMode>,
     start_minimized: bool,
 ) -> Result<()> {
+    // Single-instance guard: if a Veil daemon is already running on this user session,
+    // ask it to open/focus its Control Center (or engage lock) and exit cleanly!
+    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        let existing_req = if lock_immediately {
+            IpcRequest::Lock {
+                mode: initial_lock_mode,
+            }
+        } else {
+            IpcRequest::OpenManager
+        };
+        if rt
+            .block_on(send_request(
+                &cfg.ipc.pipe_name,
+                existing_req,
+                cfg.ipc.auth_token.clone(),
+            ))
+            .is_ok()
+        {
+            info!("existing Veil instance detected — focused Control Center and exiting");
+            return Ok(());
+        }
+    }
+
     // On Windows, prefer DirectX 12 for wgpu so DirectComposition `PreMultiplied` alpha gives
     // true per-pixel transparent HUD / Desktop surfaces (Vulkan WSI on Windows is Opaque-only!).
     #[cfg(target_os = "windows")]
