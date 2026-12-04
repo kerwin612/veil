@@ -4,7 +4,7 @@
 //! - All 3 OS surfaces (`Lock`, `Hud`, `Desktop`) with Free Drag/Resize Edit Mode,
 //!   persisted multi-monitor-clamped bounds, and live opacity updates
 
-use crate::design::{FONT_SEMIBOLD, Palette, status_dot, with_alpha};
+use crate::design::{FONT_SEMIBOLD, Palette, build_app_icon_rgba, status_dot, with_alpha};
 use crate::manager::{ManagerAction, ManagerFormState, ManagerViewData, render_manager};
 use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
 use crate::view::{SurfaceUiEvent, ViewContext, render_surface};
@@ -1103,6 +1103,7 @@ impl VeilDaemon {
             decorations: true,
             transparent: false,
             resizable: true,
+            icon: window::icon::from_rgba(build_app_icon_rgba(32), 32, 32).ok(),
             exit_on_close_request: false,
             ..Default::default()
         };
@@ -1123,6 +1124,7 @@ impl VeilDaemon {
             decorations: true,
             transparent: false,
             resizable: true,
+            icon: window::icon::from_rgba(build_app_icon_rgba(32), 32, 32).ok(),
             exit_on_close_request: false,
             ..Default::default()
         };

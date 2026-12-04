@@ -329,35 +329,7 @@ pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
 }
 
 fn build_shield_icon() -> Icon {
-    const SIZE: usize = 32;
-    let mut rgba = vec![0u8; SIZE * SIZE * 4];
-    let center = (SIZE as f32 - 1.0) / 2.0;
-
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let diamond = dx.abs() + dy.abs();
-
-            let idx = (y * SIZE + x) * 4;
-            if dist <= 14.5 {
-                let (r, g, b, a) = if diamond <= 6.5 {
-                    (96u8, 165u8, 250u8, 255u8)
-                } else if diamond <= 8.5 {
-                    (56, 189, 248, 255)
-                } else if dist >= 13.0 {
-                    (56, 189, 248, 230)
-                } else {
-                    (15, 23, 42, 255)
-                };
-                rgba[idx] = r;
-                rgba[idx + 1] = g;
-                rgba[idx + 2] = b;
-                rgba[idx + 3] = a;
-            }
-        }
-    }
-
-    Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).expect("valid tray icon")
+    const SIZE: u32 = 32;
+    let rgba = crate::design::build_app_icon_rgba(SIZE);
+    Icon::from_rgba(rgba, SIZE, SIZE).expect("valid tray icon")
 }

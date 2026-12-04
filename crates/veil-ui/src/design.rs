@@ -176,6 +176,103 @@ pub fn veil_logo<'a, M: 'a>(pal: Palette, size: f32) -> Element<'a, M> {
     .into()
 }
 
+/// Render Veil's unified obsidian squircle + faceted diamond crystal icon into raw RGBA8 bytes
+/// (visually identical to `assets/veil.ico`) for window title bars, taskbar, and system tray.
+pub fn build_app_icon_rgba(size: u32) -> Vec<u8> {
+    fn mix_f(a: f32, b: f32, t: f32) -> f32 {
+        a + (b - a) * t.clamp(0.0, 1.0)
+    }
+
+    fn sample(nx: f32, ny: f32) -> [f32; 4] {
+        let r = 0.28_f32;
+        let qx = nx.abs() - (0.90 - r);
+        let qy = ny.abs() - (0.90 - r);
+        let sd_box = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r;
+        if sd_box > 0.0 {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
+
+        let grad = (ny + 1.0) * 0.5;
+        let mut cr = mix_f(17.0, 9.0, grad);
+        let mut cg = mix_f(26.0, 14.0, grad);
+        let mut cb = mix_f(46.0, 26.0, grad);
+
+        let glow_dist = nx.hypot(ny + 0.15);
+        let glow = (-glow_dist * glow_dist * 2.8).exp() * 0.30;
+        cr = mix_f(cr, 56.0, glow);
+        cg = mix_f(cg, 189.0, glow);
+        cb = mix_f(cb, 248.0, glow);
+
+        if sd_box > -0.045 {
+            let rim_t = ((sd_box + 0.045) / 0.045).clamp(0.0, 1.0);
+            cr = mix_f(cr, 96.0, 0.48 * rim_t);
+            cg = mix_f(cg, 165.0, 0.48 * rim_t);
+            cb = mix_f(cb, 250.0, 0.48 * rim_t);
+        }
+
+        let d_outer = nx.abs() / 0.58 + ny.abs() / 0.64;
+        if (0.84..=1.0).contains(&d_outer) {
+            let st = (nx + 0.6) / 1.2;
+            cr = mix_f(96.0, 56.0, st);
+            cg = mix_f(165.0, 212.0, st);
+            cb = mix_f(250.0, 248.0, st);
+        } else if d_outer < 0.84 {
+            cr = mix_f(cr, 59.0, 0.22);
+            cg = mix_f(cg, 130.0, 0.22);
+            cb = mix_f(cb, 246.0, 0.22);
+        }
+
+        let d_inner = nx.abs() / 0.32 + ny.abs() / 0.36;
+        if d_inner <= 1.0 {
+            let f = (ny + 0.36) / 0.72;
+            if nx < 0.0 {
+                cr = mix_f(186.0, 96.0, f);
+                cg = mix_f(230.0, 195.0, f);
+                cb = 255.0;
+            } else {
+                cr = mix_f(56.0, 37.0, f);
+                cg = mix_f(189.0, 130.0, f);
+                cb = mix_f(248.0, 246.0, f);
+            }
+        }
+
+        [cr, cg, cb, 255.0]
+    }
+
+    let s = size as usize;
+    let mut rgba = vec![0u8; s * s * 4];
+    const SS: usize = 2;
+    let n = (SS * SS) as f32;
+
+    for y in 0..s {
+        for x in 0..s {
+            let mut acc = [0.0f32; 4];
+            for sy in 0..SS {
+                for sx in 0..SS {
+                    let nx = ((x as f32 + (sx as f32 + 0.5) / SS as f32) / s as f32) * 2.0 - 1.0;
+                    let ny = ((y as f32 + (sy as f32 + 0.5) / SS as f32) / s as f32) * 2.0 - 1.0;
+                    let p = sample(nx, ny);
+                    let a = p[3] / 255.0;
+                    acc[0] += p[0] * a;
+                    acc[1] += p[1] * a;
+                    acc[2] += p[2] * a;
+                    acc[3] += p[3];
+                }
+            }
+            let alpha = acc[3] / n;
+            let idx = (y * s + x) * 4;
+            if alpha > 0.5 {
+                let inv = 255.0 / alpha;
+                rgba[idx] = ((acc[0] / n) * inv).clamp(0.0, 255.0).round() as u8;
+                rgba[idx + 1] = ((acc[1] / n) * inv).clamp(0.0, 255.0).round() as u8;
+                rgba[idx + 2] = ((acc[2] / n) * inv).clamp(0.0, 255.0).round() as u8;
+                rgba[idx + 3] = alpha.clamp(0.0, 255.0).round() as u8;
+            }
+        }
+    }
+    rgba
+}
+
 // ---- Visual Primitives ----
 
 /// Glowing status indicator dot.

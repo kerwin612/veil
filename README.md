@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/veil-256.png" alt="Veil Logo" width="88" height="88" />
+</p>
+
 # Veil
 
 **A pure-Rust Ghost-Surface runtime, AI Agent telemetry dashboard, and composable desktop HUD for Windows (with cross-platform microkernel architecture for macOS & Linux).**
