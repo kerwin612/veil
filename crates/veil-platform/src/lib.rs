@@ -9,7 +9,10 @@ mod windows_impl;
 mod unix_impl;
 
 use std::sync::Arc;
-pub use traits::{InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError};
+pub use traits::{
+    InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
+    SurfaceWindowPolicy,
+};
 
 /// Create the platform-native backend for the current OS.
 pub fn default_backend() -> Arc<dyn PlatformBackend> {

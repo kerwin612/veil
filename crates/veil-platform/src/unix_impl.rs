@@ -4,12 +4,13 @@
 
 use crate::traits::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
+    SurfaceWindowPolicy,
 };
 use raw_window_handle::RawWindowHandle;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
-use veil_protocol::{LockMode, PlatformCapabilitiesDto};
+use veil_protocol::{LockMode, PlatformCapabilitiesDto, SurfaceKind};
 
 pub struct UnixBackend {
     keep_awake_active: AtomicBool,
@@ -50,6 +51,8 @@ impl PlatformBackend for UnixBackend {
                 secure_desktop_detection: false,
                 system_hard_lock_fallback: true,
                 dual_process_watchdog: true,
+                hud_surface: true,
+                desktop_bottom_surface: true,
                 notes: vec![
                     "macOS native NSWindow.sharingType = .none + CGEventTap backend planned for next milestone."
                         .into(),
@@ -67,6 +70,8 @@ impl PlatformBackend for UnixBackend {
                 secure_desktop_detection: false,
                 system_hard_lock_fallback: true,
                 dual_process_watchdog: true,
+                hud_surface: true,
+                desktop_bottom_surface: true,
                 notes: vec![
                     "Linux Wayland/X11 capture exclusion depends on compositor; falls back cleanly to standard soft lock."
                         .into(),
@@ -93,15 +98,19 @@ impl PlatformBackend for UnixBackend {
         Ok(())
     }
 
-    fn configure_overlay_window(
+    fn configure_surface_window(
         &self,
         _handle: RawWindowHandle,
-        _mode: LockMode,
+        _policy: SurfaceWindowPolicy,
     ) -> Result<(), PlatformError> {
         Ok(())
     }
 
-    fn reassert_topmost(&self, _handle: RawWindowHandle) -> Result<(), PlatformError> {
+    fn reassert_surface_z_order(
+        &self,
+        _handle: RawWindowHandle,
+        _surface: SurfaceKind,
+    ) -> Result<(), PlatformError> {
         Ok(())
     }
 

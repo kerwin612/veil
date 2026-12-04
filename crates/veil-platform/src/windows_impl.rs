@@ -4,6 +4,7 @@
 
 use crate::traits::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
+    SurfaceWindowPolicy,
 };
 use raw_window_handle::RawWindowHandle;
 use std::ffi::c_void;
@@ -14,7 +15,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
-use veil_protocol::{LockMode, PlatformCapabilitiesDto};
+use veil_protocol::{LockMode, PlatformCapabilitiesDto, SurfaceKind};
 use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
@@ -37,13 +38,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GetMessageW, GetWindowLongPtrW, HHOOK,
-    HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG,
-    MSLLHOOKSTRUCT, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    HWND_BOTTOM, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA,
+    MSG, MSLLHOOKSTRUCT, PostThreadMessageW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
@@ -129,6 +130,8 @@ impl PlatformBackend for WindowsBackend {
             secure_desktop_detection: true,
             system_hard_lock_fallback: true,
             dual_process_watchdog: true,
+            hud_surface: true,
+            desktop_bottom_surface: true,
             notes: vec![
                 "Ghost mode uses WDA_EXCLUDEFROMCAPTURE + WS_EX_TRANSPARENT + WH_*_LL INJECTED split."
                     .into(),
@@ -195,53 +198,74 @@ impl PlatformBackend for WindowsBackend {
         Ok(())
     }
 
-    fn configure_overlay_window(
+    fn configure_surface_window(
         &self,
         handle: RawWindowHandle,
-        mode: LockMode,
+        policy: SurfaceWindowPolicy,
     ) -> Result<(), PlatformError> {
         let hwnd = extract_hwnd(handle)?;
 
         unsafe {
-            // 1. Visual invisibility to screen capture in Ghost mode.
-            let affinity = match mode {
-                LockMode::Ghost => WDA_EXCLUDEFROMCAPTURE,
-                LockMode::Strict => WDA_NONE,
+            let affinity = if policy.capture_excluded {
+                WDA_EXCLUDEFROMCAPTURE
+            } else {
+                WDA_NONE
             };
             if SetWindowDisplayAffinity(hwnd, affinity) == 0 {
                 let code = GetLastError();
-                warn!(code, ?mode, "SetWindowDisplayAffinity returned error");
+                warn!(code, ?policy, "SetWindowDisplayAffinity returned error");
             }
 
-            // 2. Extended window styles: topmost + hidden from Alt-Tab/Taskbar.
             let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-            ex_style |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+            ex_style |= WS_EX_TOOLWINDOW;
 
             let uses_direct_comp = (ex_style & WS_EX_NOREDIRECTIONBITMAP) != 0;
 
-            match mode {
-                LockMode::Ghost => {
-                    ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+            match policy.surface {
+                SurfaceKind::Lock => {
+                    ex_style |= WS_EX_TOPMOST;
+                    if policy.click_through {
+                        ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+                        if !uses_direct_comp {
+                            ex_style |= WS_EX_LAYERED;
+                        }
+                    } else {
+                        ex_style &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+                    }
+                }
+                SurfaceKind::Hud => {
+                    ex_style |= WS_EX_TOPMOST | WS_EX_NOACTIVATE;
+                    if policy.click_through {
+                        ex_style |= WS_EX_TRANSPARENT;
+                        if !uses_direct_comp {
+                            ex_style |= WS_EX_LAYERED;
+                        }
+                    } else {
+                        ex_style &= !WS_EX_TRANSPARENT;
+                    }
+                }
+                SurfaceKind::Desktop => {
+                    ex_style &= !WS_EX_TOPMOST;
+                    ex_style |= WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
                     if !uses_direct_comp {
                         ex_style |= WS_EX_LAYERED;
                     }
-                }
-                LockMode::Strict => {
-                    ex_style &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
                 }
             }
 
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
 
-            if mode == LockMode::Ghost && !uses_direct_comp {
-                // Ensure newly layered non-DirectComposition windows remain fully visible.
+            if (ex_style & WS_EX_LAYERED) != 0 && !uses_direct_comp {
                 SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
             }
 
-            // 3. Apply frame & Z-order without stealing OS focus.
+            let z_after = match policy.surface {
+                SurfaceKind::Lock | SurfaceKind::Hud => HWND_TOPMOST,
+                SurfaceKind::Desktop => HWND_BOTTOM,
+            };
             SetWindowPos(
                 hwnd,
-                HWND_TOPMOST,
+                z_after,
                 0,
                 0,
                 0,
@@ -250,16 +274,24 @@ impl PlatformBackend for WindowsBackend {
             );
         }
 
-        info!(?mode, "configured Windows overlay HWND");
+        info!(?policy, "configured Windows surface HWND");
         Ok(())
     }
 
-    fn reassert_topmost(&self, handle: RawWindowHandle) -> Result<(), PlatformError> {
+    fn reassert_surface_z_order(
+        &self,
+        handle: RawWindowHandle,
+        surface: SurfaceKind,
+    ) -> Result<(), PlatformError> {
         let hwnd = extract_hwnd(handle)?;
+        let z_after = match surface {
+            SurfaceKind::Lock | SurfaceKind::Hud => HWND_TOPMOST,
+            SurfaceKind::Desktop => HWND_BOTTOM,
+        };
         unsafe {
             SetWindowPos(
                 hwnd,
-                HWND_TOPMOST,
+                z_after,
                 0,
                 0,
                 0,
