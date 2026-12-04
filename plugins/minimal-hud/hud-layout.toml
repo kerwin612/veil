@@ -1,15 +1,15 @@
 background = "transparent"
 opacity = 0.0
-padding = [6.0, 6.0]
+padding = [10.0, 10.0]
 
 [root]
 type = "card"
-padding = 12.0
+padding = 14.0
 width = { kind = "fill" }
 height = { kind = "fill" }
-background = { hex = "#0A0F1AF0" }
-border = "accent"
-radius = 12.0
+background = { hex = "#090E1AEB" }
+border = { hex = "#60A5FA55" }
+radius = 16.0
 
 [root.child]
 type = "column"

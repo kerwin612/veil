@@ -1,12 +1,15 @@
-//! Interactive Veil Control Center (Main Window GUI) for managing surfaces, layouts,
-//! themes, plugins, security passwords, hotkeys, and safe lock screen preview.
+//! Interactive Veil Control Center (Main Window GUI) built on Veil's custom dark design system.
 
-use chrono::Local;
-use iced::widget::{
-    Column, Row, button, column, container, row, scrollable, space, text, text_input, toggler,
+use crate::design::{
+    ButtonTone, FONT_BOLD, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette, badge, card,
+    chip, hairline, hotkey_keycaps, lighten, permission_chip, setting_row, status_dot,
+    styled_button, styled_input, styled_scrollable, styled_toggler, to_color, veil_logo,
+    with_alpha,
 };
-use iced::{Alignment, Border, Color, Element, Length, Padding};
-use veil_core::{HudAnchor, Rgba, VeilConfig, VeilTheme};
+use chrono::Local;
+use iced::widget::{Column, Row, button, column, container, progress_bar, row, space, text};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
+use veil_core::{HudAnchor, VeilConfig, VeilTheme};
 use veil_protocol::{
     ActiveLayoutsDto, AgentStatus, DashboardSnapshot, LayoutSummaryDto, LockMode, LogLevel,
     MonitorRole, PluginActionKind, PluginState, PluginStatusDto, SurfaceKind,
@@ -91,19 +94,15 @@ pub struct ManagerViewData<'a> {
     pub config_path: &'a str,
 }
 
-fn c(rgba: Rgba) -> Color {
-    Color::from_rgba(rgba.r, rgba.g, rgba.b, rgba.a)
-}
-
 pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerAction> {
-    let bg = c(data.theme.bg_primary_rgba());
-    let sidebar = render_sidebar(&data);
+    let pal = Palette::from_theme(data.theme);
+    let sidebar = render_sidebar(&data, pal);
     let main_body = match data.form.tab {
-        ManagerTab::Overview => render_overview(&data),
-        ManagerTab::Surfaces => render_surfaces(&data),
-        ManagerTab::Plugins => render_plugins(&data),
-        ManagerTab::Security => render_security(&data),
-        ManagerTab::Logs => render_logs(&data),
+        ManagerTab::Overview => render_overview(&data, pal),
+        ManagerTab::Surfaces => render_surfaces(&data, pal),
+        ManagerTab::Plugins => render_plugins(&data, pal),
+        ManagerTab::Security => render_security(&data, pal),
+        ManagerTab::Logs => render_logs(&data, pal),
     };
 
     let mut content_col = Column::new()
@@ -112,38 +111,46 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
         .height(Length::Fill);
 
     if let Some((msg, is_err)) = &data.form.notice {
-        let col = if *is_err {
-            c(data.theme.danger_rgba())
-        } else {
-            c(data.theme.success_rgba())
-        };
-        let bg_pill = Color::from_rgba(col.r, col.g, col.b, 0.14);
+        let tone = if *is_err { pal.danger } else { pal.success };
+        let bg = with_alpha(tone, 0.12);
+        let border_col = with_alpha(tone, 0.45);
         content_col = content_col.push(
-            container(text(msg.as_str()).size(13).color(col))
-                .padding(Padding::from([10, 14]))
-                .width(Length::Fill)
-                .style(move |_| container::Style {
-                    background: Some(bg_pill.into()),
-                    border: Border {
-                        color: col,
-                        width: 1.0,
-                        radius: 10.0.into(),
-                    },
-                    ..Default::default()
-                }),
+            container(
+                row![
+                    status_dot(tone, 7.0),
+                    text(msg.as_str()).size(13).font(FONT_SEMIBOLD).color(tone),
+                ]
+                .spacing(10)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([10, 14]))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(bg.into()),
+                border: Border {
+                    color: border_col,
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..Default::default()
+            }),
         );
     }
 
-    content_col = content_col.push(
-        scrollable(main_body)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    );
+    content_col = content_col.push(styled_scrollable(
+        container(main_body).padding(Padding {
+            top: 0.0,
+            right: 10.0,
+            bottom: 16.0,
+            left: 0.0,
+        }),
+        pal,
+    ));
 
     let shell = row![
         sidebar,
         container(content_col)
-            .padding(24)
+            .padding(Padding::from([26, 28]))
             .width(Length::Fill)
             .height(Length::Fill),
     ]
@@ -154,90 +161,186 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(bg.into()),
+            background: Some(pal.canvas.into()),
             ..Default::default()
         })
         .into()
 }
 
-fn render_sidebar<'a>(data: &ManagerViewData<'a>) -> Element<'a, ManagerAction> {
-    let surface = c(data.theme.bg_surface_rgba());
-    let border = c(data.theme.border_rgba());
-    let accent = c(data.theme.accent_rgba());
-    let txt = c(data.theme.text_primary_rgba());
-    let muted = c(data.theme.text_muted_rgba());
+fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
+    let brand = row![
+        veil_logo(pal, 30.0),
+        column![
+            row![
+                text("VEIL").size(16).font(FONT_BOLD).color(pal.text),
+                chip(format!("v{}", data.snapshot.status.version), pal),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text("Ghost Surface Runtime").size(11).color(pal.text_muted),
+        ]
+        .spacing(1),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
 
-    let tabs = [
-        (ManagerTab::Overview, "Overview"),
-        (ManagerTab::Surfaces, "Surfaces & Layouts"),
-        (ManagerTab::Plugins, "Plugins"),
-        (ManagerTab::Security, "Security & Hotkeys"),
-        (ManagerTab::Logs, "Activity Log"),
+    let active_plugins = data.snapshot.status.active_plugins;
+    let log_count = data.snapshot.logs.len();
+
+    let nav_items: [(ManagerTab, &str, Option<String>); 5] = [
+        (ManagerTab::Overview, "Overview", None),
+        (ManagerTab::Surfaces, "Surfaces & Layouts", None),
+        (
+            ManagerTab::Plugins,
+            "Plugins",
+            Some(active_plugins.to_string()),
+        ),
+        (ManagerTab::Security, "Security & Hotkeys", None),
+        (
+            ManagerTab::Logs,
+            "Activity Log",
+            (log_count > 0).then(|| log_count.to_string()),
+        ),
     ];
 
-    let mut nav = Column::new().spacing(6).width(Length::Fill);
-    for (tab, label) in tabs {
+    let mut nav = Column::new().spacing(4).width(Length::Fill);
+    for (tab, label, count) in nav_items {
         let active = data.form.tab == tab;
-        let btn_bg = if active {
-            Color::from_rgba(accent.r, accent.g, accent.b, 0.16)
-        } else {
-            Color::TRANSPARENT
-        };
-        let btn_txt = if active { accent } else { txt };
-        let btn_border = if active {
-            Color::from_rgba(accent.r, accent.g, accent.b, 0.5)
-        } else {
-            Color::TRANSPARENT
-        };
+        let indicator = container(space().width(3).height(16)).style(move |_| container::Style {
+            background: Some(
+                if active {
+                    pal.accent
+                } else {
+                    Color::TRANSPARENT
+                }
+                .into(),
+            ),
+            border: Border {
+                radius: 99.0.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+
+        let mut inner = row![
+            indicator,
+            text(label)
+                .size(13)
+                .font(if active {
+                    FONT_SEMIBOLD
+                } else {
+                    iced::Font::DEFAULT
+                })
+                .color(if active { pal.text } else { pal.text_secondary }),
+            space().width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        if let Some(cnt) = count {
+            inner = inner.push(chip(cnt, pal));
+        }
 
         nav = nav.push(
-            button(text(label).size(14).color(btn_txt))
+            button(inner)
                 .width(Length::Fill)
-                .padding(Padding::from([10, 14]))
-                .style(move |_, _| button::Style {
-                    background: Some(btn_bg.into()),
-                    text_color: btn_txt,
-                    border: Border {
-                        color: btn_border,
-                        width: 1.0,
-                        radius: 10.0.into(),
-                    },
-                    ..Default::default()
+                .padding(Padding::from([9, 10]))
+                .style(move |_theme, status| {
+                    let bg = if active {
+                        with_alpha(pal.accent, 0.13)
+                    } else if matches!(status, button::Status::Hovered) {
+                        with_alpha(pal.elevated, 0.7)
+                    } else {
+                        Color::TRANSPARENT
+                    };
+                    let border_col = if active {
+                        with_alpha(pal.accent, 0.28)
+                    } else {
+                        Color::TRANSPARENT
+                    };
+                    button::Style {
+                        background: Some(bg.into()),
+                        text_color: pal.text,
+                        border: Border {
+                            color: border_col,
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    }
                 })
                 .on_press(ManagerAction::SelectTab(tab)),
         );
     }
 
-    let footer = column![
-        text(format!("Veil v{}", data.snapshot.status.version))
-            .size(12)
-            .color(muted),
-        text("Close window minimizes to tray").size(11).color(muted),
-    ]
-    .spacing(2);
+    let awake_on = data.snapshot.status.keep_awake;
+    let footer_card = container(
+        column![
+            row![
+                status_dot(
+                    if awake_on {
+                        pal.success
+                    } else {
+                        pal.text_muted
+                    },
+                    7.0
+                ),
+                text(if awake_on {
+                    "Keep-Awake Active"
+                } else {
+                    "Keep-Awake Paused"
+                })
+                .size(12)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text(format!(
+                "{} monitor · theme: {}",
+                data.snapshot.status.monitors, data.theme.name
+            ))
+            .size(11)
+            .color(pal.text_muted),
+            space().height(4),
+            text("Closing hides to system tray")
+                .size(11)
+                .color(pal.text_muted),
+        ]
+        .spacing(4),
+    )
+    .padding(12)
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        background: Some(with_alpha(pal.canvas, 0.65).into()),
+        border: Border {
+            color: pal.border_subtle,
+            width: 1.0,
+            radius: 10.0.into(),
+        },
+        ..Default::default()
+    });
 
     let col = column![
-        row![
-            pill("VEIL", accent),
-            text("Control Center").size(16).color(txt),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
+        brand,
         space().height(18),
+        hairline(pal),
+        space().height(14),
         nav,
         space().height(Length::Fill),
-        footer,
+        footer_card,
     ]
-    .padding(20)
-    .width(Length::Fixed(225.0))
+    .padding(18)
+    .width(Length::Fixed(248.0))
     .height(Length::Fill);
 
     container(col)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surface.into()),
+            background: Some(pal.sidebar.into()),
             border: Border {
-                color: border,
+                color: pal.border_subtle,
                 width: 1.0,
                 radius: 0.0.into(),
             },
@@ -246,279 +349,672 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>) -> Element<'a, ManagerAction> 
         .into()
 }
 
-fn render_overview<'a>(data: &ManagerViewData<'a>) -> Element<'a, ManagerAction> {
-    let txt = c(data.theme.text_primary_rgba());
-    let secondary = c(data.theme.text_secondary_rgba());
-    let muted = c(data.theme.text_muted_rgba());
-    let accent = c(data.theme.accent_rgba());
-    let success = c(data.theme.success_rgba());
-    let warn = c(data.theme.warn_rgba());
-    let info = c(data.theme.info_rgba());
-
+fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
     let status = &data.snapshot.status;
     let password_set = data.config.security.password_hash.is_some();
 
-    let header = column![
-        text("Dashboard Overview").size(24).color(txt),
-        text("Ghost Surface Runtime · Lock / Floating HUD / Desktop Ambient Board")
-            .size(13)
-            .color(muted),
+    let header = row![
+        column![
+            text("Overview").size(24).font(FONT_BOLD).color(pal.text),
+            text("Manage live desktop surfaces, monitor AI agent telemetry, and preview lock layouts.")
+                .size(13)
+                .color(pal.text_muted),
+        ]
+        .spacing(4),
+        space().width(Length::Fill),
+        row![
+            styled_button("Push Demo Data", ButtonTone::Secondary, pal, ManagerAction::PushDemoData),
+            styled_button("Safe Preview Lock", ButtonTone::Primary, pal, ManagerAction::OpenLockPreview),
+        ]
+        .spacing(10),
     ]
-    .spacing(4);
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
 
-    let stats = row![
-        stat_card(
-            "AGENTS",
-            format!("{} active", status.active_agents),
+    // 3 Hero Surface Cards side-by-side
+    let lock_card = surface_hero_card(
+        "Lock Screen",
+        if password_set {
+            "Ghost Mode Ready"
+        } else {
+            "Set Password First"
+        },
+        if password_set { pal.success } else { pal.warn },
+        &data.active_layouts.lock_primary,
+        &data.config.general.lock_hotkey,
+        if password_set {
+            styled_button(
+                "Engage Lock",
+                ButtonTone::Tinted(pal.warn),
+                pal,
+                ManagerAction::EngageRealLock(LockMode::Ghost),
+            )
+        } else {
+            styled_button(
+                "Set Password →",
+                ButtonTone::Tinted(pal.warn),
+                pal,
+                ManagerAction::SelectTab(ManagerTab::Security),
+            )
+        },
+        pal,
+    );
+
+    let hud_card = surface_hero_card(
+        "Floating HUD",
+        if status.hud_enabled {
+            "Visible on Desktop"
+        } else {
+            "Hidden"
+        },
+        if status.hud_enabled {
+            pal.accent
+        } else {
+            pal.text_muted
+        },
+        &data.active_layouts.hud,
+        &data.config.general.hud_hotkey,
+        styled_button(
+            if status.hud_enabled {
+                "Hide HUD"
+            } else {
+                "Show HUD"
+            },
+            if status.hud_enabled {
+                ButtonTone::Secondary
+            } else {
+                ButtonTone::Tinted(pal.accent)
+            },
+            pal,
+            ManagerAction::ToggleHud(!status.hud_enabled),
+        ),
+        pal,
+    );
+
+    let desktop_card = surface_hero_card(
+        "Desktop Board",
+        if status.desktop_enabled {
+            "Pinned to Bottom"
+        } else {
+            "Hidden"
+        },
+        if status.desktop_enabled {
+            pal.info
+        } else {
+            pal.text_muted
+        },
+        &data.active_layouts.desktop,
+        &data.config.general.desktop_hotkey,
+        styled_button(
+            if status.desktop_enabled {
+                "Hide Board"
+            } else {
+                "Show Board"
+            },
+            if status.desktop_enabled {
+                ButtonTone::Secondary
+            } else {
+                ButtonTone::Tinted(pal.info)
+            },
+            pal,
+            ManagerAction::ToggleDesktop(!status.desktop_enabled),
+        ),
+        pal,
+    );
+
+    let surfaces_grid = row![lock_card, hud_card, desktop_card]
+        .spacing(14)
+        .width(Length::Fill);
+
+    // Compact KPI telemetry strip
+    let kpis = row![
+        kpi_tile(
+            "ACTIVE AGENTS",
+            status.active_agents.to_string(),
             format!(
-                "{} total · {} alert",
+                "{} total · {} alerts",
                 data.snapshot.agents.len(),
                 status.attention_count
             ),
-            info,
-            data.theme
+            pal.info,
+            pal,
         ),
-        stat_card(
+        kpi_tile(
+            "LIVE WIDGETS",
+            status.widget_count.to_string(),
+            format!("{} custom channels", status.channel_namespaces),
+            pal.success,
+            pal,
+        ),
+        kpi_tile(
             "PLUGINS",
-            format!("{} active", status.active_plugins),
-            format!("{} discovered", data.plugins.len()),
-            accent,
-            data.theme
-        ),
-        stat_card(
-            "SURFACES",
-            format!(
-                "HUD {} · Desk {}",
-                if status.hud_enabled { "ON" } else { "OFF" },
-                if status.desktop_enabled { "ON" } else { "OFF" }
-            ),
-            format!("{} monitor(s)", status.monitors),
-            success,
-            data.theme
-        ),
-        stat_card(
-            "SECURITY",
-            if password_set {
-                "Password Ready"
-            } else {
-                "No Password"
-            },
-            if data.config.security.fallback_lock_on_kill {
-                "Watchdog armed on lock"
-            } else {
-                "Watchdog disabled"
-            },
-            if password_set { success } else { warn },
-            data.theme
+            status.active_plugins.to_string(),
+            format!("{} layouts available", data.layouts.len()),
+            pal.accent,
+            pal,
         ),
     ]
-    .spacing(12)
+    .spacing(14)
     .width(Length::Fill);
 
-    // Quick actions
-    let mut actions_row = row![
-        action_btn(
-            if status.hud_enabled {
-                "Hide Floating HUD"
-            } else {
-                "Show Floating HUD"
-            },
-            accent,
-            ManagerAction::ToggleHud(!status.hud_enabled)
-        ),
-        action_btn(
-            if status.desktop_enabled {
-                "Hide Desktop Board"
-            } else {
-                "Show Desktop Board"
-            },
-            info,
-            ManagerAction::ToggleDesktop(!status.desktop_enabled)
-        ),
-        action_btn(
-            "Safe Preview Lock (RDP-Safe)",
-            success,
-            ManagerAction::OpenLockPreview
-        ),
-        action_btn(
-            "Push Demo Telemetry",
-            secondary,
-            ManagerAction::PushDemoData
-        ),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
-
-    if password_set {
-        actions_row = actions_row.push(action_btn(
-            "Lock Now (Ghost)",
-            warn,
-            ManagerAction::EngageRealLock(LockMode::Ghost),
-        ));
-    }
-
-    let rdp_hint = text(
-        "Tip (Remote Desktop): Floating HUD & Desktop Board are visible in RDP by default. Use `Safe Preview Lock` to test Lock layouts over RDP without hooking keyboard or triggering Win+L.",
-    )
-    .size(12)
-    .color(muted);
-
-    let quick_card = panel_card(
-        "QUICK ACTIONS",
-        column![actions_row, space().height(8), rdp_hint]
-            .spacing(4)
-            .into(),
-        data.theme,
-    );
-
-    // Live agent preview
-    let mut agents_col = Column::new().spacing(8).width(Length::Fill);
+    // Live Agent Feed
+    let mut agent_rows = Column::new().spacing(10).width(Length::Fill);
     if data.snapshot.agents.is_empty() {
-        agents_col = agents_col.push(
-            text("No agents reporting yet — click `Push Demo Telemetry` or run `veil report ...`.")
-                .size(13)
-                .color(muted),
+        agent_rows = agent_rows.push(
+            container(
+                column![
+                    text("No agents reporting yet")
+                        .size(14)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_secondary),
+                    text("Click `Push Demo Data` above or run `veil report` from any CLI/Agent.")
+                        .size(12)
+                        .color(pal.text_muted),
+                ]
+                .spacing(4)
+                .align_x(Alignment::Center),
+            )
+            .padding(24)
+            .width(Length::Fill)
+            .center_x(Length::Fill),
         );
     } else {
         for a in data.snapshot.agents.iter().take(6) {
             let st_col = match a.status {
-                AgentStatus::Running => info,
-                AgentStatus::WaitingAttention => warn,
-                AgentStatus::Done => success,
-                AgentStatus::Failed => c(data.theme.danger_rgba()),
-                _ => muted,
+                AgentStatus::Running => pal.info,
+                AgentStatus::WaitingAttention => pal.warn,
+                AgentStatus::Done => pal.success,
+                AgentStatus::Failed => pal.danger,
+                _ => pal.text_muted,
             };
-            let pct_txt = a
-                .progress
-                .map(|p| format!("{p:.0}%"))
-                .unwrap_or_else(|| "—".into());
-            agents_col = agents_col.push(
+
+            let mut item_col = column![
                 row![
-                    pill(a.status.label(), st_col),
-                    text(a.title.as_str()).size(14).color(txt),
-                    text(a.step.as_deref().unwrap_or("")).size(12).color(muted),
+                    status_dot(st_col, 7.0),
+                    text(a.title.as_str())
+                        .size(14)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text),
+                    badge(a.status.label(), st_col),
                     space().width(Length::Fill),
-                    text(pct_txt).size(13).color(st_col),
+                    text(
+                        a.progress
+                            .map(|p| format!("{p:.0}%"))
+                            .unwrap_or_else(|| "LIVE".into())
+                    )
+                    .size(12)
+                    .font(FONT_MONO_SEMIBOLD)
+                    .color(st_col),
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
-            );
+            ]
+            .spacing(6);
+
+            if let Some(step) = &a.step {
+                item_col = item_col.push(text(step.as_str()).size(12).color(pal.text_secondary));
+            }
+            if let Some(pct) = a.progress {
+                let track = pal.input_bg;
+                item_col =
+                    item_col.push(progress_bar(0.0..=100.0, pct).girth(5).style(move |_| {
+                        progress_bar::Style {
+                            background: track.into(),
+                            bar: st_col.into(),
+                            border: Border {
+                                radius: 99.0.into(),
+                                ..Default::default()
+                            },
+                        }
+                    }));
+            }
+
+            agent_rows =
+                agent_rows.push(container(item_col).padding(12).width(Length::Fill).style(
+                    move |_| container::Style {
+                        background: Some(with_alpha(pal.elevated, 0.55).into()),
+                        border: Border {
+                            color: pal.border_subtle,
+                            width: 1.0,
+                            radius: 10.0.into(),
+                        },
+                        ..Default::default()
+                    },
+                ));
         }
     }
 
-    let agents_card = panel_card("LIVE BUS · std/agents", agents_col.into(), data.theme);
+    let feed_card = card(
+        column![
+            row![
+                text("LIVE AGENT TELEMETRY")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                space().width(Length::Fill),
+                chip("std/agents", pal),
+            ]
+            .align_y(Alignment::Center),
+            space().height(12),
+            agent_rows,
+        ]
+        .into(),
+        pal,
+        18.0,
+    );
 
-    column![header, stats, quick_card, agents_card]
-        .spacing(16)
+    column![header, surfaces_grid, kpis, feed_card]
+        .spacing(18)
         .width(Length::Fill)
         .into()
 }
 
-fn render_surfaces<'a>(data: &ManagerViewData<'a>) -> Element<'a, ManagerAction> {
-    let txt = c(data.theme.text_primary_rgba());
-    let muted = c(data.theme.text_muted_rgba());
-    let accent = c(data.theme.accent_rgba());
+fn surface_hero_card<'a>(
+    title: &'a str,
+    status_text: &'a str,
+    status_color: Color,
+    layout_id: &'a str,
+    hotkey: &'a str,
+    cta: Element<'a, ManagerAction>,
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let body = column![
+        row![
+            status_dot(status_color, 8.0),
+            text(title).size(15).font(FONT_BOLD).color(pal.text),
+            space().width(Length::Fill),
+            hotkey_keycaps(hotkey, pal),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        text(status_text).size(12).color(status_color),
+        space().height(4),
+        row![
+            text("Layout:").size(11).color(pal.text_muted),
+            chip(layout_id, pal),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+        space().height(10),
+        cta,
+    ]
+    .spacing(5)
+    .width(Length::Fill);
 
+    container(body)
+        .padding(16)
+        .width(Length::FillPortion(1))
+        .style(move |_| container::Style {
+            background: Some(pal.surface.into()),
+            border: Border {
+                color: pal.border_subtle,
+                width: 1.0,
+                radius: pal.radius.into(),
+            },
+            shadow: Shadow {
+                color: with_alpha(Color::BLACK, 0.25),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 12.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn kpi_tile<'a>(
+    label: &'a str,
+    value: String,
+    sub: String,
+    accent: Color,
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let bar = container(space().width(3).height(36)).style(move |_| container::Style {
+        background: Some(accent.into()),
+        border: Border {
+            radius: 99.0.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+
+    container(
+        row![
+            bar,
+            column![
+                text(label)
+                    .size(10)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                text(value)
+                    .size(22)
+                    .font(FONT_MONO_SEMIBOLD)
+                    .color(pal.text),
+                text(sub).size(11).color(pal.text_secondary),
+            ]
+            .spacing(2),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .padding(14)
+    .width(Length::FillPortion(1))
+    .style(move |_| container::Style {
+        background: Some(pal.surface.into()),
+        border: Border {
+            color: pal.border_subtle,
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+fn render_surfaces<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
     let header = column![
-        text("Surfaces, Layouts & Themes").size(24).color(txt),
-        text("Control unlocked surfaces (HUD / Desktop) and explicitly arbitrate which layout owns each surface.")
+        text("Surfaces, Layouts & Themes")
+            .size(24)
+            .font(FONT_BOLD)
+            .color(pal.text),
+        text("Configure floating HUD / desktop board behavior, visual themes, and explicit layout bindings.")
             .size(13)
-            .color(muted),
+            .color(pal.text_muted),
     ]
     .spacing(4);
 
-    let anchors = [
-        (HudAnchor::TopLeft, "Top-Left"),
-        (HudAnchor::TopRight, "Top-Right"),
-        (HudAnchor::BottomLeft, "Bottom-Left"),
-        (HudAnchor::BottomRight, "Bottom-Right"),
+    // Visual 2x2 Monitor Corner Picker for HUD
+    let corner_grid = column![
+        text("HUD SCREEN POSITION")
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text_muted),
+        space().height(6),
+        container(
+            column![
+                row![
+                    corner_cell(
+                        "Top Left",
+                        HudAnchor::TopLeft,
+                        data.config.surfaces.hud_anchor,
+                        pal
+                    ),
+                    space().width(Length::Fill),
+                    corner_cell(
+                        "Top Right",
+                        HudAnchor::TopRight,
+                        data.config.surfaces.hud_anchor,
+                        pal
+                    ),
+                ]
+                .width(Length::Fill),
+                space().height(14),
+                row![
+                    corner_cell(
+                        "Bottom Left",
+                        HudAnchor::BottomLeft,
+                        data.config.surfaces.hud_anchor,
+                        pal
+                    ),
+                    space().width(Length::Fill),
+                    corner_cell(
+                        "Bottom Right",
+                        HudAnchor::BottomRight,
+                        data.config.surfaces.hud_anchor,
+                        pal
+                    ),
+                ]
+                .width(Length::Fill),
+            ]
+            .padding(10)
+        )
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.input_bg.into()),
+            border: Border {
+                color: pal.border_subtle,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        }),
     ];
-    let mut anchor_row = Row::new().spacing(8).align_y(Alignment::Center);
-    anchor_row = anchor_row.push(text("HUD Corner:").size(13).color(muted));
-    for (anc, label) in anchors {
-        let selected = data.config.surfaces.hud_anchor == anc;
-        anchor_row = anchor_row.push(choice_btn(
-            label,
-            selected,
-            accent,
-            data.theme,
-            ManagerAction::SetHudAnchor(anc),
-        ));
-    }
 
-    let surface_controls = panel_card(
-        "UNLOCKED SURFACES",
+    let surface_settings = card(
         column![
-            toggler(data.snapshot.status.hud_enabled)
-                .label("Floating Ghost HUD (always-on-top corner overlay while unlocked)")
-                .on_toggle(ManagerAction::ToggleHud),
-            toggler(data.config.surfaces.hud_capture_excluded)
-                .label("Hide HUD from Screen Capture / OBS / Zoom / Remote Desktop (WDA_EXCLUDEFROMCAPTURE)")
-                .on_toggle(ManagerAction::ToggleHudCaptureExcluded),
-            toggler(data.config.surfaces.hud_click_through)
-                .label("HUD Click-Through (mouse clicks pass straight through to windows underneath)")
-                .on_toggle(ManagerAction::ToggleHudClickThrough),
-            anchor_row,
-            space().height(6),
-            toggler(data.snapshot.status.desktop_enabled)
-                .label("Desktop Ambient Board (bottom-most HWND_BOTTOM layer while unlocked)")
-                .on_toggle(ManagerAction::ToggleDesktop),
+            text("UNLOCKED SURFACES")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(12),
+            setting_row(
+                "Floating Ghost HUD",
+                "Always-on-top compact telemetry overlay while working at your desk.",
+                styled_toggler(
+                    data.snapshot.status.hud_enabled,
+                    pal,
+                    ManagerAction::ToggleHud
+                ),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "HUD Click-Through",
+                "Mouse clicks pass straight through the HUD to underlying windows.",
+                styled_toggler(
+                    data.config.surfaces.hud_click_through,
+                    pal,
+                    ManagerAction::ToggleHudClickThrough,
+                ),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Hide HUD from Screen Capture / Sharing",
+                "Applies WDA_EXCLUDEFROMCAPTURE (turn OFF to see HUD in Remote Desktop / OBS).",
+                styled_toggler(
+                    data.config.surfaces.hud_capture_excluded,
+                    pal,
+                    ManagerAction::ToggleHudCaptureExcluded,
+                ),
+                pal,
+            ),
+            hairline(pal),
+            corner_grid,
+            hairline(pal),
+            setting_row(
+                "Desktop Ambient Board",
+                "Bottom-most HWND_BOTTOM dashboard pinned cleanly behind application windows.",
+                styled_toggler(
+                    data.snapshot.status.desktop_enabled,
+                    pal,
+                    ManagerAction::ToggleDesktop,
+                ),
+                pal,
+            ),
         ]
-        .spacing(10)
+        .spacing(12)
         .into(),
-        data.theme,
+        pal,
+        18.0,
     );
 
-    let themes = ["obsidian", "aurora", "amber"];
-    let mut theme_row = Row::new().spacing(10).align_y(Alignment::Center);
-    for preset in themes {
-        let active = data.theme.name.eq_ignore_ascii_case(preset);
-        theme_row = theme_row.push(choice_btn(
-            preset,
-            active,
-            accent,
-            data.theme,
-            ManagerAction::SetTheme(preset.into()),
-        ));
-    }
-    let theme_card = panel_card("THEME PRESET (HOT-RELOAD)", theme_row.into(), data.theme);
+    // Visual Theme Swatches
+    let presets = [
+        ("obsidian", "Obsidian", VeilTheme::obsidian()),
+        ("aurora", "Aurora", VeilTheme::aurora()),
+        ("amber", "Amber Terminal", VeilTheme::amber()),
+    ];
+    let mut swatch_row = Row::new().spacing(12).width(Length::Fill);
+    for (id, label, preset_theme) in presets {
+        let selected = data.theme.name.eq_ignore_ascii_case(id);
+        let c1 = to_color(preset_theme.bg_primary_rgba());
+        let c2 = to_color(preset_theme.bg_surface_rgba());
+        let c3 = to_color(preset_theme.accent_rgba());
 
-    let lock_layouts = render_layout_picker(
-        "LOCK SURFACE (PRIMARY MONITOR)",
+        let swatch_dots = row![color_swatch(c1), color_swatch(c2), color_swatch(c3)].spacing(6);
+        let tile = button(
+            column![
+                row![
+                    swatch_dots,
+                    space().width(Length::Fill),
+                    if selected {
+                        badge("ACTIVE", pal.accent)
+                    } else {
+                        space().into()
+                    }
+                ]
+                .align_y(Alignment::Center),
+                space().height(8),
+                text(label).size(14).font(FONT_SEMIBOLD).color(pal.text),
+            ]
+            .width(Length::Fill),
+        )
+        .width(Length::FillPortion(1))
+        .padding(14)
+        .style(move |_t, status| {
+            let border_col = if selected {
+                pal.accent
+            } else if matches!(status, button::Status::Hovered) {
+                pal.border
+            } else {
+                pal.border_subtle
+            };
+            let bg = if selected {
+                with_alpha(pal.accent, 0.10)
+            } else if matches!(status, button::Status::Hovered) {
+                lighten(pal.elevated, 0.03)
+            } else {
+                pal.elevated
+            };
+            button::Style {
+                background: Some(bg.into()),
+                text_color: pal.text,
+                border: Border {
+                    color: border_col,
+                    width: if selected { 1.5 } else { 1.0 },
+                    radius: 10.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(ManagerAction::SetTheme(id.into()));
+
+        swatch_row = swatch_row.push(tile);
+    }
+
+    let theme_card = card(
+        column![
+            text("THEME PRESETS · INSTANT HOT-RELOAD")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(12),
+            swatch_row,
+        ]
+        .into(),
+        pal,
+        18.0,
+    );
+
+    let lock_picker = render_layout_picker(
+        "LOCK SURFACE LAYOUT (PRIMARY MONITOR)",
         SurfaceKind::Lock,
         MonitorRole::Primary,
         &data.active_layouts.lock_primary,
         data.layouts,
-        data.theme,
+        pal,
     );
-    let hud_layouts = render_layout_picker(
-        "HUD SURFACE (FLOATING)",
+    let hud_picker = render_layout_picker(
+        "FLOATING HUD LAYOUT",
         SurfaceKind::Hud,
         MonitorRole::Primary,
         &data.active_layouts.hud,
         data.layouts,
-        data.theme,
+        pal,
     );
-    let desktop_layouts = render_layout_picker(
-        "DESKTOP SURFACE (BOTTOM-MOST)",
+    let desktop_picker = render_layout_picker(
+        "DESKTOP BOARD LAYOUT",
         SurfaceKind::Desktop,
         MonitorRole::Primary,
         &data.active_layouts.desktop,
         data.layouts,
-        data.theme,
+        pal,
     );
 
     column![
         header,
-        surface_controls,
+        surface_settings,
         theme_card,
-        lock_layouts,
-        hud_layouts,
-        desktop_layouts
+        lock_picker,
+        hud_picker,
+        desktop_picker
     ]
     .spacing(16)
     .width(Length::Fill)
     .into()
+}
+
+fn corner_cell<'a>(
+    label: &'a str,
+    anchor: HudAnchor,
+    current: HudAnchor,
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let selected = anchor == current;
+    button(
+        text(label)
+            .size(12)
+            .font(if selected {
+                FONT_SEMIBOLD
+            } else {
+                iced::Font::DEFAULT
+            })
+            .color(if selected {
+                pal.accent
+            } else {
+                pal.text_secondary
+            }),
+    )
+    .padding(Padding::from([6, 12]))
+    .style(move |_t, status| {
+        let bg = if selected {
+            with_alpha(pal.accent, 0.18)
+        } else if matches!(status, button::Status::Hovered) {
+            pal.elevated
+        } else {
+            with_alpha(pal.surface, 0.9)
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color: pal.text,
+            border: Border {
+                color: if selected {
+                    pal.accent
+                } else {
+                    pal.border_subtle
+                },
+                width: 1.0,
+                radius: 7.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(ManagerAction::SetHudAnchor(anchor))
+    .into()
+}
+
+fn color_swatch<'a>(col: Color) -> Element<'a, ManagerAction> {
+    container(space().width(16).height(16))
+        .style(move |_| container::Style {
+            background: Some(col.into()),
+            border: Border {
+                color: with_alpha(Color::WHITE, 0.22),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn render_layout_picker<'a>(
@@ -527,119 +1023,157 @@ fn render_layout_picker<'a>(
     role: MonitorRole,
     active_id: &'a str,
     layouts: &'a [LayoutSummaryDto],
-    theme: &'a VeilTheme,
+    pal: Palette,
 ) -> Element<'a, ManagerAction> {
-    let accent = c(theme.accent_rgba());
-    let txt = c(theme.text_primary_rgba());
-    let muted = c(theme.text_muted_rgba());
-
     let mut list = Column::new().spacing(8).width(Length::Fill);
     let matching: Vec<&LayoutSummaryDto> =
         layouts.iter().filter(|l| l.surface == surface).collect();
 
-    if matching.is_empty() {
-        list = list.push(
-            text("No layouts registered for this surface.")
-                .size(13)
-                .color(muted),
-        );
-    } else {
-        for l in matching {
-            let is_active = l.id == active_id;
-            list = list.push(
-                row![
-                    choice_btn(
-                        if is_active { "Active" } else { "Use" },
-                        is_active,
-                        accent,
-                        theme,
-                        ManagerAction::UseLayout {
-                            surface,
-                            role,
-                            layout_id: l.id.clone(),
-                        }
-                    ),
-                    column![
-                        text(format!("{}  ({})", l.name, l.id)).size(14).color(txt),
-                        text(format!("provider: {}", l.provider))
+    for l in matching {
+        let is_active = l.id == active_id;
+        let item_btn = button(
+            row![
+                status_dot(if is_active { pal.accent } else { pal.border }, 8.0),
+                column![
+                    text(l.name.as_str())
+                        .size(14)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text),
+                    row![
+                        chip(l.id.as_str(), pal),
+                        text(format!("by {}", l.provider))
                             .size(11)
-                            .color(muted),
+                            .color(pal.text_muted),
                     ]
-                    .spacing(2),
+                    .spacing(8)
+                    .align_y(Alignment::Center),
                 ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            );
-        }
+                .spacing(4),
+                space().width(Length::Fill),
+                if is_active {
+                    badge("ACTIVE", pal.accent)
+                } else {
+                    text("Select").size(12).color(pal.text_muted).into()
+                },
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .padding(12)
+        .style(move |_t, status| {
+            let bg = if is_active {
+                with_alpha(pal.accent, 0.11)
+            } else if matches!(status, button::Status::Hovered) {
+                lighten(pal.elevated, 0.03)
+            } else {
+                with_alpha(pal.elevated, 0.5)
+            };
+            button::Style {
+                background: Some(bg.into()),
+                text_color: pal.text,
+                border: Border {
+                    color: if is_active {
+                        with_alpha(pal.accent, 0.65)
+                    } else {
+                        pal.border_subtle
+                    },
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(ManagerAction::UseLayout {
+            surface,
+            role,
+            layout_id: l.id.clone(),
+        });
+
+        list = list.push(item_btn);
     }
 
-    panel_card(title, list.into(), theme)
+    card(
+        column![
+            text(title)
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(10),
+            list,
+        ]
+        .into(),
+        pal,
+        18.0,
+    )
 }
 
-fn render_plugins<'a>(data: &ManagerViewData<'a>) -> Element<'a, ManagerAction> {
-    let txt = c(data.theme.text_primary_rgba());
-    let muted = c(data.theme.text_muted_rgba());
-    let accent = c(data.theme.accent_rgba());
-    let success = c(data.theme.success_rgba());
-    let warn = c(data.theme.warn_rgba());
-    let danger = c(data.theme.danger_rgba());
-
+fn render_plugins<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
     let header = column![
-        text("Microkernel Plugins").size(24).color(txt),
-        text("All plugins run with explicit least-privilege permissions and zero access to passwords or raw physical keys.")
+        text("Microkernel Plugins")
+            .size(24)
+            .font(FONT_BOLD)
+            .color(pal.text),
+        text("Out-of-process and declarative extensions running with explicit least-privilege permissions.")
             .size(13)
-            .color(muted),
+            .color(pal.text_muted),
     ]
     .spacing(4);
 
-    let mut list = Column::new().spacing(12).width(Length::Fill);
+    let mut list = Column::new().spacing(14).width(Length::Fill);
     if data.plugins.is_empty() {
-        list = list.push(panel_card(
-            "NO PLUGINS DISCOVERED",
-            text("Place plugin folders containing `plugin.toml` into your Veil plugins directory or set `VEIL_PLUGINS_DIR`.")
+        list = list.push(card(
+            text("No plugins discovered in your Veil plugins directory.")
                 .size(13)
-                .color(muted)
+                .color(pal.text_muted)
                 .into(),
-            data.theme,
+            pal,
+            18.0,
         ));
     } else {
         for p in data.plugins {
             let (st_label, st_col) = match p.state {
-                PluginState::Running => ("RUNNING", success),
-                PluginState::StaticLoaded => ("LOADED", accent),
-                PluginState::Disabled => ("DISABLED", muted),
-                PluginState::Stopped => ("STOPPED", warn),
-                PluginState::Crashed => ("CRASHED", danger),
+                PluginState::Running => ("RUNNING", pal.success),
+                PluginState::StaticLoaded => ("LOADED", pal.accent),
+                PluginState::Disabled => ("DISABLED", pal.text_muted),
+                PluginState::Stopped => ("STOPPED", pal.warn),
+                PluginState::Crashed => ("CRASHED", pal.danger),
             };
 
-            let perms = if p.permissions.is_empty() {
-                "none".into()
-            } else {
-                format!("{:?}", p.permissions)
-            };
+            let mut perm_row = Row::new().spacing(6).align_y(Alignment::Center);
+            for &perm in &p.permissions {
+                perm_row = perm_row.push(permission_chip(perm, pal));
+            }
+            for layout_id in &p.provided_layouts {
+                perm_row = perm_row.push(chip(layout_id.as_str(), pal));
+            }
 
-            let mut btns = Row::new().spacing(8);
+            let mut actions = Row::new().spacing(8);
             if p.state == PluginState::Disabled {
-                btns = btns.push(action_btn(
+                actions = actions.push(styled_button(
                     "Enable",
-                    success,
+                    ButtonTone::Tinted(pal.success),
+                    pal,
                     ManagerAction::PluginAction {
                         id: p.id.clone(),
                         action: PluginActionKind::Enable,
                     },
                 ));
             } else {
-                btns = btns.push(action_btn(
+                actions = actions.push(styled_button(
                     "Restart",
-                    accent,
+                    ButtonTone::Secondary,
+                    pal,
                     ManagerAction::PluginAction {
                         id: p.id.clone(),
                         action: PluginActionKind::Restart,
                     },
                 ));
-                btns = btns.push(action_btn(
+                actions = actions.push(styled_button(
                     "Disable",
-                    warn,
+                    ButtonTone::Tinted(pal.warn),
+                    pal,
                     ManagerAction::PluginAction {
                         id: p.id.clone(),
                         action: PluginActionKind::Disable,
@@ -649,175 +1183,261 @@ fn render_plugins<'a>(data: &ManagerViewData<'a>) -> Element<'a, ManagerAction> 
 
             let mut body = column![
                 row![
-                    pill(st_label, st_col),
-                    text(format!("{} ({}) v{}", p.name, p.id, p.version))
-                        .size(15)
-                        .color(txt),
+                    status_dot(st_col, 8.0),
+                    text(p.name.as_str())
+                        .size(16)
+                        .font(FONT_BOLD)
+                        .color(pal.text),
+                    chip(format!("v{}", p.version), pal),
+                    badge(st_label, st_col),
                     space().width(Length::Fill),
-                    btns,
+                    actions,
                 ]
                 .spacing(10)
                 .align_y(Alignment::Center),
                 text(p.description.as_str())
                     .size(13)
-                    .color(c(data.theme.text_secondary_rgba())),
-                text(format!(
-                    "Permissions: {perms}  ·  Layouts: {:?}",
-                    p.provided_layouts
-                ))
-                .size(12)
-                .color(muted),
+                    .color(pal.text_secondary),
+                space().height(4),
+                perm_row,
             ]
             .spacing(6);
 
             if let Some(err) = &p.last_error {
-                body = body.push(text(format!("Last error: {err}")).size(12).color(danger));
+                body = body.push(
+                    text(format!("Last error: {err}"))
+                        .size(12)
+                        .color(pal.danger),
+                );
             }
 
-            list = list.push(panel_card("PLUGIN", body.into(), data.theme));
+            list = list.push(card(body.into(), pal, 18.0));
         }
     }
 
-    column![header, list].spacing(16).width(Length::Fill).into()
+    column![header, list].spacing(18).width(Length::Fill).into()
 }
 
-fn render_security<'a>(data: &ManagerViewData<'a>) -> Element<'a, ManagerAction> {
-    let txt = c(data.theme.text_primary_rgba());
-    let muted = c(data.theme.text_muted_rgba());
-    let accent = c(data.theme.accent_rgba());
-    let success = c(data.theme.success_rgba());
-
+fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
     let header = column![
-        text("Security, Password & Hotkeys").size(24).color(txt),
-        text(format!("Config file: {}", data.config_path))
+        text("Security, Password & Hotkeys")
+            .size(24)
+            .font(FONT_BOLD)
+            .color(pal.text),
+        text(format!("Persisted in {}", data.config_path))
             .size(12)
-            .color(muted),
+            .font(FONT_MONO)
+            .color(pal.text_muted),
     ]
     .spacing(4);
 
-    let pass_status = if data.config.security.password_hash.is_some() {
-        "Password configured (Argon2id salted hash)"
-    } else {
-        "No password configured yet — set one below before using Real Lock"
-    };
-
-    let pass_card = panel_card(
-        "LOCK PASSWORD (ARGON2ID)",
-        column![
-            text(pass_status)
-                .size(13)
-                .color(if data.config.security.password_hash.is_some() {
-                    success
-                } else {
-                    c(data.theme.warn_rgba())
-                }),
-            text_input("New password", &data.form.password_input)
-                .secure(true)
-                .padding(10)
-                .on_input(ManagerAction::PasswordInputChanged),
-            text_input("Confirm password", &data.form.password_confirm)
-                .secure(true)
-                .padding(10)
-                .on_input(ManagerAction::PasswordConfirmChanged),
-            action_btn("Save Password", accent, ManagerAction::SavePassword),
-        ]
-        .spacing(10)
-        .into(),
-        data.theme,
-    );
-
-    let guard_card = panel_card(
-        "SYSTEM GUARDS & FALLBACKS",
-        column![
-            toggler(data.snapshot.status.keep_awake)
-                .label("Keep Computer Awake (replaces PowerToys Awake)")
-                .on_toggle(ManagerAction::ToggleKeepAwake),
-            toggler(data.config.security.fallback_lock_on_kill)
-                .label("Dual-Process Watchdog: trigger Windows Win+L if Veil is killed while locked")
-                .on_toggle(ManagerAction::ToggleWatchdogFallback),
-            toggler(data.config.security.fallback_lock_on_secure_desktop)
-                .label("Secure Desktop Detection: escalate to Win+L if Ctrl+Alt+Del is pressed while locked")
-                .on_toggle(ManagerAction::ToggleSecureDesktopFallback),
-        ]
-        .spacing(10)
-        .into(),
-        data.theme,
-    );
-
-    let hotkey_card = panel_card(
-        "GLOBAL HOTKEYS (SAVED TO CONFIG.TOML)",
+    let pass_set = data.config.security.password_hash.is_some();
+    let pass_card = card(
         column![
             row![
-                text("Lock Screen:")
-                    .width(Length::Fixed(150.0))
-                    .size(13)
-                    .color(muted),
-                text_input("Ctrl+Alt+L", &data.form.lock_hotkey_input)
-                    .padding(8)
-                    .on_input(ManagerAction::LockHotkeyChanged),
+                text("UNLOCK PASSWORD · ARGON2ID")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                space().width(Length::Fill),
+                badge(
+                    if pass_set { "CONFIGURED" } else { "NOT SET" },
+                    if pass_set { pal.success } else { pal.warn }
+                ),
             ]
-            .spacing(10)
             .align_y(Alignment::Center),
+            space().height(6),
             row![
-                text("Toggle Floating HUD:")
-                    .width(Length::Fixed(150.0))
-                    .size(13)
-                    .color(muted),
-                text_input("Ctrl+Alt+H", &data.form.hud_hotkey_input)
-                    .padding(8)
-                    .on_input(ManagerAction::HudHotkeyChanged),
+                styled_input(
+                    "Enter new lock password",
+                    &data.form.password_input,
+                    pal,
+                    true,
+                    ManagerAction::PasswordInputChanged,
+                ),
+                styled_input(
+                    "Confirm password",
+                    &data.form.password_confirm,
+                    pal,
+                    true,
+                    ManagerAction::PasswordConfirmChanged,
+                ),
             ]
-            .spacing(10)
-            .align_y(Alignment::Center),
+            .spacing(12)
+            .width(Length::Fill),
             row![
-                text("Toggle Desktop Board:")
-                    .width(Length::Fixed(150.0))
-                    .size(13)
-                    .color(muted),
-                text_input("Ctrl+Alt+D", &data.form.desktop_hotkey_input)
-                    .padding(8)
-                    .on_input(ManagerAction::DesktopHotkeyChanged),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            row![
-                action_btn("Save Hotkeys", accent, ManagerAction::SaveHotkeys),
-                text("Restart Veil to re-register updated OS global hotkeys.")
+                styled_button(
+                    "Save Password",
+                    ButtonTone::Primary,
+                    pal,
+                    ManagerAction::SavePassword
+                ),
+                text("Stored locally as an Argon2id salted hash. Plugins can never read it.")
                     .size(12)
-                    .color(muted),
+                    .color(pal.text_muted),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(12)
+        .into(),
+        pal,
+        18.0,
+    );
+
+    let guards_card = card(
+        column![
+            text("SYSTEM GUARDS & ANTI-TAMPER FALLBACKS")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(10),
+            setting_row(
+                "Keep Workstation Awake",
+                "Prevents Windows sleep & idle lock so background and CUA agents run uninterrupted.",
+                styled_toggler(
+                    data.snapshot.status.keep_awake,
+                    pal,
+                    ManagerAction::ToggleKeepAwake,
+                ),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Dual-Process Watchdog Fallback",
+                "Triggers Windows Win+L in <1ms if Veil crashes or is killed via Task Manager while locked.",
+                styled_toggler(
+                    data.config.security.fallback_lock_on_kill,
+                    pal,
+                    ManagerAction::ToggleWatchdogFallback,
+                ),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Ctrl+Alt+Del Secure Desktop Escalation",
+                "Immediately escalates to OS Win+L if someone opens the Secure Desktop while locked.",
+                styled_toggler(
+                    data.config.security.fallback_lock_on_secure_desktop,
+                    pal,
+                    ManagerAction::ToggleSecureDesktopFallback,
+                ),
+                pal,
+            ),
+        ]
+        .spacing(12)
+        .into(),
+        pal,
+        18.0,
+    );
+
+    let hotkeys_card = card(
+        column![
+            text("GLOBAL SHORTCUTS")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(10),
+            hotkey_row(
+                "Engage Lock Screen",
+                &data.form.lock_hotkey_input,
+                "Ctrl+Shift+L",
+                pal,
+                ManagerAction::LockHotkeyChanged,
+            ),
+            hotkey_row(
+                "Toggle Floating HUD",
+                &data.form.hud_hotkey_input,
+                "Ctrl+Alt+H",
+                pal,
+                ManagerAction::HudHotkeyChanged,
+            ),
+            hotkey_row(
+                "Toggle Desktop Board",
+                &data.form.desktop_hotkey_input,
+                "Ctrl+Alt+D",
+                pal,
+                ManagerAction::DesktopHotkeyChanged,
+            ),
+            space().height(4),
+            row![
+                styled_button(
+                    "Save Shortcuts",
+                    ButtonTone::Primary,
+                    pal,
+                    ManagerAction::SaveHotkeys
+                ),
+                text("Restart Veil from tray to apply updated OS global shortcuts.")
+                    .size(12)
+                    .color(pal.text_muted),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
         ]
         .spacing(10)
         .into(),
-        data.theme,
+        pal,
+        18.0,
     );
 
-    column![header, pass_card, guard_card, hotkey_card]
+    column![header, pass_card, guards_card, hotkeys_card]
         .spacing(16)
         .width(Length::Fill)
         .into()
 }
 
-fn render_logs<'a>(data: &ManagerViewData<'a>) -> Element<'a, ManagerAction> {
-    let txt = c(data.theme.text_primary_rgba());
-    let muted = c(data.theme.text_muted_rgba());
+fn hotkey_row<'a>(
+    label: &'a str,
+    value: &'a str,
+    placeholder: &'a str,
+    pal: Palette,
+    on_input: fn(String) -> ManagerAction,
+) -> Element<'a, ManagerAction> {
+    row![
+        text(label)
+            .size(13)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text)
+            .width(Length::Fixed(165.0)),
+        container(styled_input(placeholder, value, pal, false, on_input))
+            .width(Length::Fixed(185.0)),
+        space().width(10),
+        hotkey_keycaps(value, pal),
+    ]
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
 
+fn render_logs<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
     let header = row![
-        text("Activity Log (std/logs)").size(24).color(txt),
+        column![
+            text("Activity Log")
+                .size(24)
+                .font(FONT_BOLD)
+                .color(pal.text),
+            text("Real-time telemetry and lifecycle events streamed on std/logs.")
+                .size(13)
+                .color(pal.text_muted),
+        ]
+        .spacing(4),
         space().width(Length::Fill),
-        action_btn(
+        styled_button(
             "Clear Logs",
-            c(data.theme.warn_rgba()),
+            ButtonTone::Danger,
+            pal,
             ManagerAction::ClearLogs
         ),
     ]
     .align_y(Alignment::Center);
 
-    let mut lines = Column::new().spacing(6).width(Length::Fill);
+    let mut lines = Column::new().spacing(8).width(Length::Fill);
     if data.snapshot.logs.is_empty() {
-        lines = lines.push(text("No log entries yet.").size(13).color(muted));
+        lines = lines.push(
+            text("No log entries recorded yet.")
+                .size(13)
+                .color(pal.text_muted),
+        );
     } else {
         for entry in data.snapshot.logs.iter().rev() {
             let ts = entry
@@ -826,166 +1446,26 @@ fn render_logs<'a>(data: &ManagerViewData<'a>) -> Element<'a, ManagerAction> {
                 .format("%H:%M:%S")
                 .to_string();
             let col = match entry.level {
-                LogLevel::Info => c(data.theme.text_secondary_rgba()),
-                LogLevel::Success => c(data.theme.success_rgba()),
-                LogLevel::Warn => c(data.theme.warn_rgba()),
-                LogLevel::Error => c(data.theme.danger_rgba()),
+                LogLevel::Info => pal.text_secondary,
+                LogLevel::Success => pal.success,
+                LogLevel::Warn => pal.warn,
+                LogLevel::Error => pal.danger,
             };
             lines = lines.push(
                 row![
-                    text(ts).size(12).color(muted),
-                    text(format!("[{}]", entry.source)).size(12).color(col),
+                    status_dot(col, 6.0),
+                    text(ts).size(12).font(FONT_MONO).color(pal.text_muted),
+                    chip(entry.source.as_str(), pal),
                     text(entry.message.as_str()).size(13).color(col),
                 ]
-                .spacing(10),
+                .spacing(10)
+                .align_y(Alignment::Center),
             );
         }
     }
 
-    column![header, panel_card("LIVE STREAM", lines.into(), data.theme)]
+    column![header, card(lines.into(), pal, 18.0)]
         .spacing(16)
         .width(Length::Fill)
-        .into()
-}
-
-fn stat_card<'a>(
-    label: &'a str,
-    value: impl Into<String>,
-    sub: impl Into<String>,
-    accent: Color,
-    theme: &'a VeilTheme,
-) -> Element<'a, ManagerAction> {
-    let surface = c(theme.bg_surface_rgba());
-    let border = c(theme.border_rgba());
-    let txt = c(theme.text_primary_rgba());
-    let muted = c(theme.text_muted_rgba());
-
-    container(
-        column![
-            text(label).size(11).color(muted),
-            text(value.into()).size(18).color(txt),
-            text(sub.into()).size(11).color(accent),
-        ]
-        .spacing(4),
-    )
-    .padding(14)
-    .width(Length::FillPortion(1))
-    .style(move |_| container::Style {
-        background: Some(surface.into()),
-        border: Border {
-            color: border,
-            width: 1.0,
-            radius: 12.0.into(),
-        },
-        ..Default::default()
-    })
-    .into()
-}
-
-fn panel_card<'a>(
-    title: &'a str,
-    content: Element<'a, ManagerAction>,
-    theme: &'a VeilTheme,
-) -> Element<'a, ManagerAction> {
-    let surface = c(theme.bg_surface_rgba());
-    let border = c(theme.border_rgba());
-    let secondary = c(theme.text_secondary_rgba());
-
-    container(
-        column![
-            text(title).size(12).color(secondary),
-            space().height(10),
-            content
-        ]
-        .width(Length::Fill),
-    )
-    .padding(18)
-    .width(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(surface.into()),
-        border: Border {
-            color: border,
-            width: 1.0,
-            radius: 12.0.into(),
-        },
-        ..Default::default()
-    })
-    .into()
-}
-
-fn action_btn<'a>(
-    label: impl Into<String>,
-    color: Color,
-    msg: ManagerAction,
-) -> Element<'a, ManagerAction> {
-    let bg = Color::from_rgba(color.r, color.g, color.b, 0.16);
-    let border = Color::from_rgba(color.r, color.g, color.b, 0.55);
-    button(text(label.into()).size(13).color(color))
-        .padding(Padding::from([8, 14]))
-        .style(move |_, _| button::Style {
-            background: Some(bg.into()),
-            text_color: color,
-            border: Border {
-                color: border,
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
-        })
-        .on_press(msg)
-        .into()
-}
-
-fn choice_btn<'a>(
-    label: impl Into<String>,
-    selected: bool,
-    accent: Color,
-    theme: &'a VeilTheme,
-    msg: ManagerAction,
-) -> Element<'a, ManagerAction> {
-    let txt = if selected {
-        accent
-    } else {
-        c(theme.text_secondary_rgba())
-    };
-    let bg = if selected {
-        Color::from_rgba(accent.r, accent.g, accent.b, 0.18)
-    } else {
-        c(theme.bg_elevated_rgba())
-    };
-    let border = if selected {
-        accent
-    } else {
-        c(theme.border_rgba())
-    };
-    button(text(label.into()).size(12).color(txt))
-        .padding(Padding::from([6, 12]))
-        .style(move |_, _| button::Style {
-            background: Some(bg.into()),
-            text_color: txt,
-            border: Border {
-                color: border,
-                width: 1.0,
-                radius: 8.0.into(),
-            },
-            ..Default::default()
-        })
-        .on_press(msg)
-        .into()
-}
-
-fn pill<'a>(label: impl Into<String>, color: Color) -> Element<'a, ManagerAction> {
-    let bg = Color::from_rgba(color.r, color.g, color.b, 0.14);
-    container(text(label.into()).size(11).color(color))
-        .padding(Padding::from([4, 10]))
-        .style(move |_| container::Style {
-            background: Some(bg.into()),
-            border: Border {
-                color: Color::from_rgba(color.r, color.g, color.b, 0.45),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            ..Default::default()
-        })
         .into()
 }

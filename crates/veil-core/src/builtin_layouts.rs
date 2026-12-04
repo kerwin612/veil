@@ -286,15 +286,15 @@ fn hud_default_document() -> LayoutDocument {
     LayoutDocument {
         background: Some(ColorSpec::Transparent),
         opacity: Some(0.0),
-        padding: [8.0, 8.0],
+        padding: [10.0, 10.0],
         root: LayoutNode::Card {
             title: None,
-            padding: 14.0,
+            padding: 15.0,
             width: LayoutLength::Fill,
             height: LayoutLength::Fill,
-            background: Some(ColorSpec::Hex("#0D121EE8".into())),
-            border: Some(ColorSpec::Border),
-            radius: Some(14.0),
+            background: Some(ColorSpec::Hex("#0B101CEB".into())),
+            border: Some(ColorSpec::Hex("#60A5FA44".into())),
+            radius: Some(16.0),
             child: Box::new(LayoutNode::Column {
                 spacing: 10.0,
                 padding: [0.0, 0.0],
@@ -330,7 +330,7 @@ fn hud_default_document() -> LayoutDocument {
                         ],
                     },
                     LayoutNode::Divider {
-                        color: Some(ColorSpec::Border),
+                        color: Some(ColorSpec::Hex("#26314A88".into())),
                         thickness: 1.0,
                     },
                     LayoutNode::SlotAgentList {

@@ -1,0 +1,600 @@
+//! Cohesive custom design system for Veil (Linear / Raycast / macOS dark aesthetic).
+//! Provides unified typography, theme-aware color tokens, vector emblem, and styled
+//! interactive controls (buttons with hover/press, recessed inputs, slim toggles, thin scrollbars).
+
+use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path};
+use iced::widget::{Row, button, container, row, scrollable, space, text, text_input, toggler};
+use iced::{
+    Alignment, Border, Color, Element, Font, Length, Padding, Point, Rectangle, Renderer, Shadow,
+    Theme, Vector, font,
+};
+use veil_core::{Rgba, VeilTheme};
+use veil_protocol::PluginPermission;
+
+pub const FONT_LIGHT: Font = Font {
+    weight: font::Weight::Light,
+    ..Font::DEFAULT
+};
+
+pub const FONT_SEMIBOLD: Font = Font {
+    weight: font::Weight::Semibold,
+    ..Font::DEFAULT
+};
+
+pub const FONT_BOLD: Font = Font {
+    weight: font::Weight::Bold,
+    ..Font::DEFAULT
+};
+
+pub const FONT_MONO: Font = Font::MONOSPACE;
+
+pub const FONT_MONO_SEMIBOLD: Font = Font {
+    weight: font::Weight::Semibold,
+    ..Font::MONOSPACE
+};
+
+/// Theme-derived concrete color tokens used across all windows and widgets.
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub canvas: Color,
+    pub sidebar: Color,
+    pub surface: Color,
+    pub elevated: Color,
+    pub input_bg: Color,
+    pub border: Color,
+    pub border_subtle: Color,
+    pub text: Color,
+    pub text_secondary: Color,
+    pub text_muted: Color,
+    pub accent: Color,
+    pub info: Color,
+    pub success: Color,
+    pub warn: Color,
+    pub danger: Color,
+    pub radius: f32,
+}
+
+impl Palette {
+    pub fn from_theme(theme: &VeilTheme) -> Self {
+        let canvas = to_color(theme.bg_primary_rgba());
+        let surface = to_color(theme.bg_surface_rgba());
+        let elevated = to_color(theme.bg_elevated_rgba());
+        let border = to_color(theme.border_rgba());
+
+        Self {
+            canvas,
+            sidebar: mix(canvas, surface, 0.55),
+            surface,
+            elevated,
+            input_bg: darken(canvas, 0.15),
+            border,
+            border_subtle: Color::from_rgba(border.r, border.g, border.b, 0.45),
+            text: to_color(theme.text_primary_rgba()),
+            text_secondary: to_color(theme.text_secondary_rgba()),
+            text_muted: to_color(theme.text_muted_rgba()),
+            accent: to_color(theme.accent_rgba()),
+            info: to_color(theme.info_rgba()),
+            success: to_color(theme.success_rgba()),
+            warn: to_color(theme.warn_rgba()),
+            danger: to_color(theme.danger_rgba()),
+            radius: theme.card_radius,
+        }
+    }
+}
+
+pub fn to_color(rgba: Rgba) -> Color {
+    Color::from_rgba(rgba.r, rgba.g, rgba.b, rgba.a)
+}
+
+pub fn with_alpha(c: Color, a: f32) -> Color {
+    Color::from_rgba(c.r, c.g, c.b, a.clamp(0.0, 1.0))
+}
+
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color::from_rgba(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
+
+pub fn lighten(c: Color, amount: f32) -> Color {
+    mix(c, Color::WHITE, amount)
+}
+
+pub fn darken(c: Color, amount: f32) -> Color {
+    mix(c, Color::BLACK, amount)
+}
+
+// ---- Crisp Vector Brand Emblem ----
+
+struct VeilLogoProgram {
+    accent: Color,
+    info: Color,
+}
+
+impl<M> canvas::Program<M> for VeilLogoProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let cx = bounds.width / 2.0;
+        let cy = bounds.height / 2.0;
+        let r = (bounds.width.min(bounds.height) / 2.0) - 1.5;
+
+        // Soft ambient glow halo
+        let halo = Path::circle(Point::new(cx, cy), r);
+        frame.fill(&halo, with_alpha(self.accent, 0.14));
+
+        // Outer shield diamond
+        let outer = Path::new(|p| {
+            p.move_to(Point::new(cx, cy - r * 0.85));
+            p.line_to(Point::new(cx + r * 0.82, cy));
+            p.line_to(Point::new(cx, cy + r * 0.85));
+            p.line_to(Point::new(cx - r * 0.82, cy));
+            p.close();
+        });
+        frame.stroke(
+            &outer,
+            canvas::Stroke::default()
+                .with_color(with_alpha(self.accent, 0.9))
+                .with_width(1.6),
+        );
+
+        // Inner translucent veil crystal
+        let inner = Path::new(|p| {
+            p.move_to(Point::new(cx, cy - r * 0.48));
+            p.line_to(Point::new(cx + r * 0.46, cy));
+            p.line_to(Point::new(cx, cy + r * 0.48));
+            p.line_to(Point::new(cx - r * 0.46, cy));
+            p.close();
+        });
+        frame.fill(&inner, with_alpha(self.info, 0.85));
+
+        vec![frame.into_geometry()]
+    }
+}
+
+pub fn veil_logo<'a, M: 'a>(pal: Palette, size: f32) -> Element<'a, M> {
+    Canvas::new(VeilLogoProgram {
+        accent: pal.accent,
+        info: pal.info,
+    })
+    .width(Length::Fixed(size))
+    .height(Length::Fixed(size))
+    .into()
+}
+
+// ---- Visual Primitives ----
+
+/// Glowing status indicator dot.
+pub fn status_dot<'a, M: 'a>(color: Color, size: f32) -> Element<'a, M> {
+    container(space().width(size).height(size))
+        .style(move |_| container::Style {
+            background: Some(color.into()),
+            border: Border {
+                color: with_alpha(color, 0.35),
+                width: 2.0,
+                radius: 999.0.into(),
+            },
+            shadow: Shadow {
+                color: with_alpha(color, 0.45),
+                offset: Vector::new(0.0, 0.0),
+                blur_radius: 6.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Sleek status pill badge with translucent tinted backdrop.
+pub fn badge<'a, M: 'a>(label: impl Into<String>, color: Color) -> Element<'a, M> {
+    let bg = with_alpha(color, 0.13);
+    let border = with_alpha(color, 0.38);
+    container(text(label.into()).size(11).font(FONT_SEMIBOLD).color(color))
+        .padding(Padding::from([3, 9]))
+        .style(move |_| container::Style {
+            background: Some(bg.into()),
+            border: Border {
+                color: border,
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Neutral subtle chip for tags, permissions, or metadata.
+pub fn chip<'a, M: 'a>(label: impl Into<String>, pal: Palette) -> Element<'a, M> {
+    container(
+        text(label.into())
+            .size(11)
+            .font(FONT_MONO)
+            .color(pal.text_secondary),
+    )
+    .padding(Padding::from([3, 8]))
+    .style(move |_| container::Style {
+        background: Some(with_alpha(pal.elevated, 0.9).into()),
+        border: Border {
+            color: pal.border_subtle,
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        ..Default::default()
+    })
+    .into()
+}
+
+/// Render a hotkey string like `"Ctrl+Alt+H"` as sleek keyboard keycaps (`[Ctrl] [Alt] [H]`).
+pub fn hotkey_keycaps<'a, M: 'a>(spec: &str, pal: Palette) -> Element<'a, M> {
+    let mut r = Row::new().spacing(4).align_y(Alignment::Center);
+    for part in spec.split('+').map(str::trim).filter(|s| !s.is_empty()) {
+        let cap = container(
+            text(part.to_string())
+                .size(11)
+                .font(FONT_MONO_SEMIBOLD)
+                .color(pal.text),
+        )
+        .padding(Padding::from([2, 7]))
+        .style(move |_| container::Style {
+            background: Some(pal.elevated.into()),
+            border: Border {
+                color: pal.border,
+                width: 1.0,
+                radius: 5.0.into(),
+            },
+            shadow: Shadow {
+                color: with_alpha(Color::BLACK, 0.45),
+                offset: Vector::new(0.0, 1.5),
+                blur_radius: 0.0,
+            },
+            ..Default::default()
+        });
+        r = r.push(cap);
+    }
+    r.into()
+}
+
+/// Human-friendly label for a plugin permission (no raw Rust Debug strings!).
+pub fn human_permission_label(perm: PluginPermission) -> (&'static str, &'static str) {
+    match perm {
+        PluginPermission::BusPublish => ("Bus Publish", "info"),
+        PluginPermission::BusSubscribe => ("Bus Subscribe", "accent"),
+        PluginPermission::LayoutProvide => ("Layout Provider", "success"),
+        PluginPermission::ThemeProvide => ("Theme Provider", "accent"),
+        PluginPermission::SessionLock => ("Can Lock", "warn"),
+        PluginPermission::KeepAwake => ("Keep Awake", "warn"),
+    }
+}
+
+pub fn permission_chip<'a, M: 'a>(perm: PluginPermission, pal: Palette) -> Element<'a, M> {
+    let (label, tone) = human_permission_label(perm);
+    let col = match tone {
+        "info" => pal.info,
+        "success" => pal.success,
+        "warn" => pal.warn,
+        _ => pal.accent,
+    };
+    badge(label, col)
+}
+
+/// Subtle horizontal hairline divider.
+pub fn hairline<'a, M: 'a>(pal: Palette) -> Element<'a, M> {
+    container(space())
+        .width(Length::Fill)
+        .height(Length::Fixed(1.0))
+        .style(move |_| container::Style {
+            background: Some(pal.border_subtle.into()),
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Elevated surface container with crisp hairline border and subtle ambient shadow.
+pub fn card<'a, M: 'a>(content: Element<'a, M>, pal: Palette, padding: f32) -> Element<'a, M> {
+    container(content)
+        .padding(padding)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.surface.into()),
+            border: Border {
+                color: pal.border_subtle,
+                width: 1.0,
+                radius: pal.radius.into(),
+            },
+            shadow: Shadow {
+                color: with_alpha(Color::BLACK, 0.28),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 14.0,
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+// ---- Interactive Styled Widgets (with real Hover / Active / Focus states) ----
+
+pub enum ButtonTone {
+    Primary,
+    Secondary,
+    Ghost,
+    Tinted(Color),
+    Danger,
+}
+
+pub fn styled_button<'a, M: Clone + 'a>(
+    label: impl Into<String>,
+    tone: ButtonTone,
+    pal: Palette,
+    on_press: M,
+) -> Element<'a, M> {
+    let text_col = match tone {
+        ButtonTone::Primary => Color::from_rgb(0.04, 0.06, 0.10),
+        ButtonTone::Secondary => pal.text,
+        ButtonTone::Ghost => pal.text_secondary,
+        ButtonTone::Tinted(col) => col,
+        ButtonTone::Danger => pal.danger,
+    };
+
+    button(
+        text(label.into())
+            .size(13)
+            .font(FONT_SEMIBOLD)
+            .color(text_col),
+    )
+    .padding(Padding::from([8, 14]))
+    .style(move |_theme, status| button_style(&tone, pal, status))
+    .on_press(on_press)
+    .into()
+}
+
+fn button_style(tone: &ButtonTone, pal: Palette, status: button::Status) -> button::Style {
+    let (base_bg, hover_bg, press_bg, base_border, hover_border, text_col) = match *tone {
+        ButtonTone::Primary => (
+            pal.accent,
+            lighten(pal.accent, 0.12),
+            darken(pal.accent, 0.12),
+            pal.accent,
+            lighten(pal.accent, 0.15),
+            Color::from_rgb(0.04, 0.06, 0.10),
+        ),
+        ButtonTone::Secondary => (
+            pal.elevated,
+            lighten(pal.elevated, 0.07),
+            darken(pal.elevated, 0.06),
+            pal.border_subtle,
+            pal.border,
+            pal.text,
+        ),
+        ButtonTone::Ghost => (
+            Color::TRANSPARENT,
+            with_alpha(pal.elevated, 0.75),
+            with_alpha(pal.elevated, 0.95),
+            Color::TRANSPARENT,
+            pal.border_subtle,
+            pal.text_secondary,
+        ),
+        ButtonTone::Tinted(col) => (
+            with_alpha(col, 0.14),
+            with_alpha(col, 0.24),
+            with_alpha(col, 0.30),
+            with_alpha(col, 0.40),
+            with_alpha(col, 0.72),
+            col,
+        ),
+        ButtonTone::Danger => (
+            with_alpha(pal.danger, 0.14),
+            with_alpha(pal.danger, 0.25),
+            with_alpha(pal.danger, 0.34),
+            with_alpha(pal.danger, 0.45),
+            pal.danger,
+            pal.danger,
+        ),
+    };
+
+    let (bg, border) = match status {
+        button::Status::Active => (base_bg, base_border),
+        button::Status::Hovered => (hover_bg, hover_border),
+        button::Status::Pressed => (press_bg, hover_border),
+        button::Status::Disabled => (with_alpha(base_bg, 0.4), with_alpha(base_border, 0.3)),
+    };
+
+    button::Style {
+        background: Some(bg.into()),
+        text_color: text_col,
+        border: Border {
+            color: border,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+/// Custom recessed dark text input matching Veil's theme with glowing focus border.
+pub fn styled_input<'a, M: Clone + 'a>(
+    placeholder: &str,
+    value: &str,
+    pal: Palette,
+    secure: bool,
+    on_input: impl Fn(String) -> M + 'a,
+) -> Element<'a, M> {
+    text_input(placeholder, value)
+        .secure(secure)
+        .padding(Padding::from([10, 14]))
+        .size(13)
+        .font(if secure { FONT_MONO } else { Font::DEFAULT })
+        .style(move |_theme, status| {
+            let (bg, border_col, border_w) = match status {
+                text_input::Status::Active => (pal.input_bg, pal.border_subtle, 1.0),
+                text_input::Status::Hovered => (lighten(pal.input_bg, 0.02), pal.border, 1.0),
+                text_input::Status::Focused { .. } => (
+                    lighten(pal.input_bg, 0.03),
+                    with_alpha(pal.accent, 0.85),
+                    1.5,
+                ),
+                text_input::Status::Disabled => {
+                    (with_alpha(pal.input_bg, 0.5), pal.border_subtle, 1.0)
+                }
+            };
+            text_input::Style {
+                background: bg.into(),
+                border: Border {
+                    color: border_col,
+                    width: border_w,
+                    radius: 9.0.into(),
+                },
+                icon: pal.text_muted,
+                placeholder: pal.text_muted,
+                value: pal.text,
+                selection: with_alpha(pal.accent, 0.32),
+            }
+        })
+        .on_input(on_input)
+        .into()
+}
+
+/// Custom slim pill toggler matching Veil's obsidian/aurora/amber palette.
+pub fn styled_toggler<'a, M: 'a>(
+    is_checked: bool,
+    pal: Palette,
+    on_toggle: impl Fn(bool) -> M + 'a,
+) -> Element<'a, M> {
+    toggler(is_checked)
+        .size(20.0)
+        .on_toggle(on_toggle)
+        .style(move |_theme, status| {
+            let (bg, border, fg) = match status {
+                toggler::Status::Active { is_toggled } => {
+                    if is_toggled {
+                        (pal.accent, pal.accent, Color::WHITE)
+                    } else {
+                        (pal.input_bg, pal.border, pal.text_secondary)
+                    }
+                }
+                toggler::Status::Hovered { is_toggled } => {
+                    if is_toggled {
+                        (
+                            lighten(pal.accent, 0.1),
+                            lighten(pal.accent, 0.15),
+                            Color::WHITE,
+                        )
+                    } else {
+                        (
+                            lighten(pal.input_bg, 0.06),
+                            lighten(pal.border, 0.15),
+                            pal.text,
+                        )
+                    }
+                }
+                toggler::Status::Disabled { is_toggled } => {
+                    if is_toggled {
+                        (
+                            with_alpha(pal.accent, 0.4),
+                            pal.border_subtle,
+                            pal.text_muted,
+                        )
+                    } else {
+                        (
+                            with_alpha(pal.input_bg, 0.5),
+                            pal.border_subtle,
+                            pal.text_muted,
+                        )
+                    }
+                }
+            };
+
+            toggler::Style {
+                background: bg.into(),
+                background_border_width: 1.0,
+                background_border_color: border,
+                foreground: fg.into(),
+                foreground_border_width: 0.0,
+                foreground_border_color: Color::TRANSPARENT,
+                text_color: Some(pal.text),
+                border_radius: Some(999.0.into()),
+                padding_ratio: 0.16,
+            }
+        })
+        .into()
+}
+
+/// Clean macOS / Linear style setting row: title + subtitle on left, control on right.
+pub fn setting_row<'a, M: 'a>(
+    title: impl Into<String>,
+    subtitle: impl Into<String>,
+    control: Element<'a, M>,
+    pal: Palette,
+) -> Element<'a, M> {
+    row![
+        iced::widget::column![
+            text(title.into())
+                .size(13)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text),
+            text(subtitle.into()).size(12).color(pal.text_muted),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        space().width(16),
+        control,
+    ]
+    .align_y(Alignment::Center)
+    .width(Length::Fill)
+    .into()
+}
+
+/// Sleek thin translucent scrollable matching Veil's dark palette.
+pub fn styled_scrollable<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    pal: Palette,
+) -> Element<'a, M> {
+    scrollable(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(move |_theme, status| {
+            let scroller_color = match status {
+                scrollable::Status::Active { .. } => with_alpha(pal.border, 0.45),
+                scrollable::Status::Hovered { .. } => with_alpha(pal.text_muted, 0.70),
+                scrollable::Status::Dragged { .. } => with_alpha(pal.accent, 0.85),
+            };
+            let rail = scrollable::Rail {
+                background: Some(Color::TRANSPARENT.into()),
+                border: Border::default(),
+                scroller: scrollable::Scroller {
+                    background: scroller_color.into(),
+                    border: Border {
+                        radius: 999.0.into(),
+                        ..Default::default()
+                    },
+                },
+            };
+            scrollable::Style {
+                container: container::Style::default(),
+                vertical_rail: rail,
+                horizontal_rail: rail,
+                gap: None,
+                auto_scroll: scrollable::AutoScroll {
+                    background: pal.elevated.into(),
+                    border: Border {
+                        color: pal.border,
+                        width: 1.0,
+                        radius: 999.0.into(),
+                    },
+                    shadow: Shadow::default(),
+                    icon: pal.text,
+                },
+            }
+        })
+        .into()
+}

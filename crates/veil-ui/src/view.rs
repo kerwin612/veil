@@ -1,9 +1,13 @@
 //! Universal native GPU `LayoutDocument` renderer for all 3 Veil surfaces (`Lock`, `Hud`, `Desktop`).
-//! Both official built-in layouts and third-party Layout plugins render through this exact same pipeline.
+//! Uses Veil's unified typography, glowing status indicators, shadows, and thin scrollbars.
 
+use crate::design::{
+    FONT_LIGHT, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette, badge, chip, status_dot,
+    styled_scrollable, to_color, veil_logo, with_alpha,
+};
 use chrono::{DateTime, Local, Utc};
-use iced::widget::{Column, Row, column, container, progress_bar, row, scrollable, space, text};
-use iced::{Alignment, Border, Color, Element, Length, Padding};
+use iced::widget::{Column, Row, column, container, progress_bar, row, space, text};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
 use veil_core::{Rgba, VeilConfig, VeilTheme};
 use veil_protocol::{
     AgentReport, AgentStatus, ColorSpec, DashboardSnapshot, LayoutAlign, LayoutDocument,
@@ -23,26 +27,22 @@ pub struct ViewContext<'a> {
     pub monitor_name: &'a str,
 }
 
-fn c(rgba: Rgba) -> Color {
-    Color::from_rgba(rgba.r, rgba.g, rgba.b, rgba.a)
-}
-
 fn resolve_color(spec: &ColorSpec, theme: &VeilTheme) -> Color {
     match spec {
-        ColorSpec::BgPrimary => c(theme.bg_primary_rgba()),
-        ColorSpec::BgSurface => c(theme.bg_surface_rgba()),
-        ColorSpec::BgElevated => c(theme.bg_elevated_rgba()),
-        ColorSpec::Border => c(theme.border_rgba()),
-        ColorSpec::TextPrimary => c(theme.text_primary_rgba()),
-        ColorSpec::TextSecondary => c(theme.text_secondary_rgba()),
-        ColorSpec::TextMuted => c(theme.text_muted_rgba()),
-        ColorSpec::Accent => c(theme.accent_rgba()),
-        ColorSpec::Info => c(theme.info_rgba()),
-        ColorSpec::Success => c(theme.success_rgba()),
-        ColorSpec::Warn => c(theme.warn_rgba()),
-        ColorSpec::Danger => c(theme.danger_rgba()),
+        ColorSpec::BgPrimary => to_color(theme.bg_primary_rgba()),
+        ColorSpec::BgSurface => to_color(theme.bg_surface_rgba()),
+        ColorSpec::BgElevated => to_color(theme.bg_elevated_rgba()),
+        ColorSpec::Border => to_color(theme.border_rgba()),
+        ColorSpec::TextPrimary => to_color(theme.text_primary_rgba()),
+        ColorSpec::TextSecondary => to_color(theme.text_secondary_rgba()),
+        ColorSpec::TextMuted => to_color(theme.text_muted_rgba()),
+        ColorSpec::Accent => to_color(theme.accent_rgba()),
+        ColorSpec::Info => to_color(theme.info_rgba()),
+        ColorSpec::Success => to_color(theme.success_rgba()),
+        ColorSpec::Warn => to_color(theme.warn_rgba()),
+        ColorSpec::Danger => to_color(theme.danger_rgba()),
         ColorSpec::Transparent => Color::TRANSPARENT,
-        ColorSpec::Hex(hex) => Rgba::from_hex(hex).map(c).unwrap_or(Color::WHITE),
+        ColorSpec::Hex(hex) => Rgba::from_hex(hex).map(to_color).unwrap_or(Color::WHITE),
     }
 }
 
@@ -68,6 +68,7 @@ pub fn render_surface<'a, M: 'a>(
     ctx: &ViewContext<'a>,
     document: &'a LayoutDocument,
 ) -> Element<'a, M> {
+    let pal = Palette::from_theme(ctx.theme);
     let default_alpha = match ctx.surface {
         SurfaceKind::Lock => ctx.config.display.opacity.clamp(0.5, 1.0),
         SurfaceKind::Hud | SurfaceKind::Desktop => 0.0,
@@ -80,18 +81,17 @@ pub fn render_surface<'a, M: 'a>(
             col.a = alpha;
             col
         }
-        None => c(ctx.theme.bg_primary_rgba().with_alpha(alpha)),
+        None => with_alpha(pal.canvas, alpha),
     };
 
-    let mut content = render_node(ctx, &document.root);
+    let mut content = render_node(ctx, pal, &document.root);
 
-    // Kernel Security Guarantee: a third-party Lock Layout Plugin can NEVER lock the user out
-    // by omitting `SlotUnlockHud` on the primary monitor.
+    // Kernel Security Guarantee: primary Lock screen ALWAYS renders a safety Unlock HUD.
     if ctx.surface == SurfaceKind::Lock && ctx.is_primary && !document.contains_unlock_hud() {
         content = column![
             container(content).width(Length::Fill).height(Length::Fill),
             space().height(12),
-            render_unlock_hud(ctx),
+            render_unlock_hud(ctx, pal),
         ]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -115,7 +115,11 @@ pub fn render_surface<'a, M: 'a>(
         .into()
 }
 
-fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Element<'a, M> {
+fn render_node<'a, M: 'a>(
+    ctx: &ViewContext<'a>,
+    pal: Palette,
+    node: &'a LayoutNode,
+) -> Element<'a, M> {
     match node {
         LayoutNode::Column {
             spacing,
@@ -132,7 +136,7 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
                 .height(resolve_length(*height))
                 .align_x(resolve_align(*align));
             for child in children {
-                col = col.push(render_node(ctx, child));
+                col = col.push(render_node(ctx, pal, child));
             }
             col.into()
         }
@@ -151,7 +155,7 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
                 .height(resolve_length(*height))
                 .align_y(resolve_align(*align));
             for child in children {
-                r = r.push(render_node(ctx, child));
+                r = r.push(render_node(ctx, pal, child));
             }
             r.into()
         }
@@ -168,26 +172,27 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
             let bg = background
                 .as_ref()
                 .map(|s| resolve_color(s, ctx.theme))
-                .unwrap_or_else(|| c(ctx.theme.bg_surface_rgba()));
+                .unwrap_or(pal.surface);
             let border_col = border
                 .as_ref()
                 .map(|s| resolve_color(s, ctx.theme))
-                .unwrap_or_else(|| c(ctx.theme.border_rgba()));
-            let rad = radius.unwrap_or(ctx.theme.card_radius);
+                .unwrap_or(pal.border_subtle);
+            let rad = radius.unwrap_or(pal.radius);
 
             let inner: Element<'a, M> = if let Some(t) = title {
                 let heading = interpolate_template(t, ctx);
                 column![
                     text(heading)
-                        .size(12)
-                        .color(c(ctx.theme.text_secondary_rgba())),
-                    space().height(8),
-                    render_node(ctx, child),
+                        .size(11)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_muted),
+                    space().height(10),
+                    render_node(ctx, pal, child),
                 ]
                 .width(Length::Fill)
                 .into()
             } else {
-                render_node(ctx, child)
+                render_node(ctx, pal, child)
             };
 
             container(inner)
@@ -201,6 +206,11 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
                         width: 1.0,
                         radius: rad.into(),
                     },
+                    shadow: Shadow {
+                        color: with_alpha(Color::BLACK, 0.35),
+                        offset: Vector::new(0.0, 6.0),
+                        blur_radius: 18.0,
+                    },
                     ..Default::default()
                 })
                 .into()
@@ -209,7 +219,7 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
             width,
             height,
             child,
-        } => scrollable(render_node(ctx, child))
+        } => container(styled_scrollable(render_node(ctx, pal, child), pal))
             .width(resolve_length(*width))
             .height(resolve_length(*height))
             .into(),
@@ -221,7 +231,7 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
             let col = color
                 .as_ref()
                 .map(|s| resolve_color(s, ctx.theme))
-                .unwrap_or_else(|| c(ctx.theme.border_rgba()));
+                .unwrap_or(pal.border_subtle);
             container(space())
                 .width(Length::Fill)
                 .height(Length::Fixed(thickness.max(1.0)))
@@ -240,16 +250,23 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
             let col = color
                 .as_ref()
                 .map(|s| resolve_color(s, ctx.theme))
-                .unwrap_or_else(|| c(ctx.theme.text_primary_rgba()));
-            text(rendered).size(*size).color(col).into()
+                .unwrap_or(pal.text);
+            let font = if content.contains("{{now.") {
+                FONT_MONO_SEMIBOLD
+            } else if *size <= 12.0 {
+                FONT_SEMIBOLD
+            } else {
+                iced::Font::DEFAULT
+            };
+            text(rendered).size(*size).font(font).color(col).into()
         }
         LayoutNode::Badge { label, color } => {
             let rendered = interpolate_template(label, ctx);
             let col = color
                 .as_ref()
                 .map(|s| resolve_color(s, ctx.theme))
-                .unwrap_or_else(|| c(ctx.theme.accent_rgba()));
-            pill(rendered, col)
+                .unwrap_or(pal.accent);
+            badge(rendered, col)
         }
         LayoutNode::ProgressBar {
             value,
@@ -259,40 +276,47 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
             let col = color
                 .as_ref()
                 .map(|s| resolve_color(s, ctx.theme))
-                .unwrap_or_else(|| c(ctx.theme.accent_rgba()));
-            let bg = c(ctx.theme.bg_elevated_rgba());
+                .unwrap_or(pal.accent);
+            let bg = pal.input_bg;
             progress_bar(0.0..=100.0, value.clamp(0.0, 100.0))
                 .girth(*girth)
                 .style(move |_| progress_bar::Style {
                     background: bg.into(),
                     bar: col.into(),
                     border: Border {
-                        radius: (girth / 2.0).into(),
+                        radius: 99.0.into(),
                         ..Default::default()
                     },
                 })
                 .into()
         }
-        LayoutNode::SlotStatusBar => render_top_status_bar(ctx),
+        LayoutNode::SlotStatusBar => render_top_status_bar(ctx, pal),
         LayoutNode::SlotClock {
             size,
             show_date,
             show_seconds,
             align,
         } => {
-            let txt = c(ctx.theme.text_primary_rgba());
-            let secondary = c(ctx.theme.text_secondary_rgba());
             let use_secs = *show_seconds && ctx.config.display.show_seconds;
             let time_str = ctx
                 .now
                 .format(if use_secs { "%H:%M:%S" } else { "%H:%M" })
                 .to_string();
-            let mut col = column![text(time_str).size(*size).color(txt)]
-                .align_x(resolve_align(*align))
-                .spacing(2);
+            let mut col = column![
+                text(time_str)
+                    .size(*size)
+                    .font(if *size >= 48.0 {
+                        FONT_LIGHT
+                    } else {
+                        FONT_MONO_SEMIBOLD
+                    })
+                    .color(pal.text)
+            ]
+            .align_x(resolve_align(*align))
+            .spacing(4);
             if *show_date {
                 let date_str = ctx.now.format("%A, %B %d, %Y").to_string();
-                col = col.push(text(date_str).size(15).color(secondary));
+                col = col.push(text(date_str).size(14).color(pal.text_secondary));
             }
             col.into()
         }
@@ -304,6 +328,7 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
             show_empty_hint,
         } => render_agent_list_slot(
             ctx,
+            pal,
             *compact,
             *max_items,
             filter_source.as_deref(),
@@ -311,18 +336,18 @@ fn render_node<'a, M: 'a>(ctx: &ViewContext<'a>, node: &'a LayoutNode) -> Elemen
             *show_empty_hint,
         ),
         LayoutNode::SlotWidgetGrid { max_items, compact } => {
-            render_widget_grid_slot(ctx, *max_items, *compact)
+            render_widget_grid_slot(ctx, pal, *max_items, *compact)
         }
         LayoutNode::SlotLogStream {
             limit,
             filter_source,
-        } => render_log_panel(ctx, *limit, filter_source.as_deref()),
-        LayoutNode::SlotUnlockHud => render_unlock_hud(ctx),
+        } => render_log_panel(ctx, pal, *limit, filter_source.as_deref()),
+        LayoutNode::SlotUnlockHud => render_unlock_hud(ctx, pal),
         LayoutNode::SlotChannelView {
             namespace,
             title,
             max_items,
-        } => render_channel_view_slot(ctx, namespace, title.as_deref(), *max_items),
+        } => render_channel_view_slot(ctx, pal, namespace, title.as_deref(), *max_items),
     }
 }
 
@@ -372,7 +397,6 @@ pub fn interpolate_template(template: &str, ctx: &ViewContext<'_>) -> String {
         )
         .replace("{{status.locked_elapsed}}", &locked_elapsed);
 
-    // Resolve `{{channel.<namespace>.<key>}}` tokens dynamically from custom Bus channels.
     while let Some(start) = out.find("{{channel.") {
         let rest = &out[start + 10..];
         let Some(end) = rest.find("}}") else {
@@ -403,42 +427,48 @@ fn format_json_value(v: &serde_json::Value) -> String {
     }
 }
 
-fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
-    let accent = c(ctx.theme.accent_rgba());
-    let success = c(ctx.theme.success_rgba());
-    let warn = c(ctx.theme.warn_rgba());
-    let muted = c(ctx.theme.text_muted_rgba());
-
+fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, M> {
     let (mode_label, mode_color) = match ctx.snapshot.status.lock_mode {
-        LockMode::Ghost => ("GHOST OVERLAY · CUA PASSTHROUGH", accent),
-        LockMode::Strict => ("STRICT OVERLAY · ALL INPUT BLOCKED", warn),
-    };
-
-    let watchdog_pill = if ctx.snapshot.status.watchdog_armed {
-        pill("WATCHDOG ARMED", success)
-    } else {
-        pill("WATCHDOG OFF", muted)
-    };
-
-    let awake_pill = if ctx.snapshot.status.keep_awake {
-        pill("KEEP-AWAKE ON", success)
-    } else {
-        pill("KEEP-AWAKE OFF", muted)
+        LockMode::Ghost => ("GHOST · CUA PASSTHROUGH", pal.accent),
+        LockMode::Strict => ("STRICT LOCK", pal.warn),
     };
 
     let mut left_pills = row![
-        pill("VEIL", accent),
-        pill(mode_label, mode_color),
-        watchdog_pill,
-        awake_pill,
+        veil_logo(pal, 22.0),
+        text("VEIL").size(13).font(FONT_SEMIBOLD).color(pal.text),
+        badge(mode_label, mode_color),
+        badge(
+            if ctx.snapshot.status.watchdog_armed {
+                "WATCHDOG ARMED"
+            } else {
+                "WATCHDOG STANDBY"
+            },
+            if ctx.snapshot.status.watchdog_armed {
+                pal.success
+            } else {
+                pal.text_muted
+            }
+        ),
+        badge(
+            if ctx.snapshot.status.keep_awake {
+                "AWAKE"
+            } else {
+                "SLEEP NORMAL"
+            },
+            if ctx.snapshot.status.keep_awake {
+                pal.success
+            } else {
+                pal.text_muted
+            }
+        ),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
 
     if ctx.snapshot.status.attention_count > 0 {
-        left_pills = left_pills.push(pill(
-            format!("{} NEEDS ATTENTION", ctx.snapshot.status.attention_count),
-            warn,
+        left_pills = left_pills.push(badge(
+            format!("{} ATTENTION", ctx.snapshot.status.attention_count),
+            pal.warn,
         ));
     }
 
@@ -450,14 +480,15 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
         .unwrap_or_else(|| "0s".into());
 
     let right_meta = text(format!(
-        "Locked {} · {} monitor(s) · {} plugin(s) · theme: {}",
+        "Locked {}  ·  {} display  ·  {} plugins  ·  {}",
         lock_elapsed,
         ctx.snapshot.status.monitors,
         ctx.snapshot.status.active_plugins,
         ctx.theme.name
     ))
-    .size(13)
-    .color(muted);
+    .size(12)
+    .font(FONT_MONO)
+    .color(pal.text_muted);
 
     row![left_pills, space().width(Length::Fill), right_meta]
         .width(Length::Fill)
@@ -467,18 +498,13 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
 
 fn render_agent_list_slot<'a, M: 'a>(
     ctx: &ViewContext<'a>,
+    pal: Palette,
     compact: bool,
     max_items: Option<usize>,
     filter_source: Option<&str>,
     only_active: bool,
     show_empty_hint: bool,
 ) -> Element<'a, M> {
-    let secondary = c(ctx.theme.text_secondary_rgba());
-    let muted = c(ctx.theme.text_muted_rgba());
-    let surface = c(ctx.theme.bg_surface_rgba());
-    let border = c(ctx.theme.border_rgba());
-    let radius = ctx.theme.card_radius;
-
     let filtered: Vec<&AgentReport> = ctx
         .snapshot
         .agents
@@ -502,21 +528,21 @@ fn render_agent_list_slot<'a, M: 'a>(
 
     if filtered.is_empty() {
         if !show_empty_hint {
-            return text("No active agents").size(12).color(muted).into();
+            return text("No active agents")
+                .size(12)
+                .color(pal.text_muted)
+                .into();
         }
         return container(
             column![
-                text("No active agents reporting yet")
-                    .size(18)
-                    .color(secondary),
-                space().height(8),
-                text("Push live status from any CLI, Plugin (e.g. agent-radar), or HTTP endpoint:")
-                    .size(13)
-                    .color(muted),
+                text("No active agents reporting")
+                    .size(16)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_secondary),
                 space().height(6),
-                text("veil report --id claude-1 --title \"Claude Code\" --status running --progress 65 --step \"Running tests\"")
+                text("Plugins like agent-radar or CLI calls (`veil report ...`) stream here live.")
                     .size(12)
-                    .color(c(ctx.theme.accent_rgba())),
+                    .color(pal.text_muted),
             ]
             .align_x(Alignment::Center)
             .spacing(2),
@@ -526,11 +552,11 @@ fn render_agent_list_slot<'a, M: 'a>(
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surface.into()),
+            background: Some(with_alpha(pal.surface, 0.85).into()),
             border: Border {
-                color: border,
+                color: pal.border_subtle,
                 width: 1.0,
-                radius: radius.into(),
+                radius: pal.radius.into(),
             },
             ..Default::default()
         })
@@ -538,137 +564,130 @@ fn render_agent_list_slot<'a, M: 'a>(
     }
 
     let mut list = Column::new()
-        .spacing(if compact { 8 } else { 12 })
+        .spacing(if compact { 7 } else { 12 })
         .width(Length::Fill);
     for agent in filtered {
-        list = list.push(render_agent_card(agent, ctx.theme, compact));
+        list = list.push(render_agent_card(agent, pal, compact));
     }
 
     if compact {
         list.into()
     } else {
-        scrollable(list)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
+        styled_scrollable(list, pal)
     }
 }
 
 fn render_agent_card<'a, M: 'a>(
     agent: &'a AgentReport,
-    theme: &'a VeilTheme,
+    pal: Palette,
     compact: bool,
 ) -> Element<'a, M> {
-    let surface = c(theme.bg_surface_rgba());
-    let txt = c(theme.text_primary_rgba());
-    let secondary = c(theme.text_secondary_rgba());
-    let muted = c(theme.text_muted_rgba());
-    let radius = if compact { 10.0 } else { theme.card_radius };
-
+    let radius = if compact { 9.0 } else { pal.radius };
     let status_color = match agent.status {
-        AgentStatus::Running => c(theme.info_rgba()),
-        AgentStatus::WaitingAttention => c(theme.warn_rgba()),
-        AgentStatus::Done => c(theme.success_rgba()),
-        AgentStatus::Failed => c(theme.danger_rgba()),
-        AgentStatus::Pending => c(theme.text_secondary_rgba()),
-        AgentStatus::Stale => c(theme.text_muted_rgba()),
+        AgentStatus::Running => pal.info,
+        AgentStatus::WaitingAttention => pal.warn,
+        AgentStatus::Done => pal.success,
+        AgentStatus::Failed => pal.danger,
+        AgentStatus::Pending => pal.text_secondary,
+        AgentStatus::Stale => pal.text_muted,
     };
 
     let border_color = if agent.status.needs_attention() {
-        status_color
+        with_alpha(status_color, 0.72)
     } else {
-        c(theme.border_rgba())
-    };
-    let border_width = if agent.status.needs_attention() {
-        1.5
-    } else {
-        1.0
+        pal.border_subtle
     };
 
     let mut header = Row::new()
-        .spacing(if compact { 6 } else { 10 })
+        .spacing(if compact { 7 } else { 10 })
         .align_y(Alignment::Center);
-    header = header.push(pill(agent.status.label(), status_color));
+    header = header.push(status_dot(status_color, if compact { 6.0 } else { 7.5 }));
     header = header.push(
         text(agent.title.as_str())
-            .size(if compact { 13 } else { 16 })
-            .color(txt),
+            .size(if compact { 12 } else { 15 })
+            .font(FONT_SEMIBOLD)
+            .color(pal.text),
     );
-    if !compact && let Some(src) = &agent.source {
-        header = header.push(text(format!("[{src}]")).size(12).color(muted));
-    }
-    if !compact && agent.pinned {
-        header = header.push(text("PINNED").size(11).color(c(theme.accent_rgba())));
+    if !compact {
+        header = header.push(badge(agent.status.label(), status_color));
+        if let Some(src) = &agent.source {
+            header = header.push(chip(src.as_str(), pal));
+        }
     }
     header = header.push(space().width(Length::Fill));
     header = header.push(
         text(if compact {
-            format_elapsed(agent.started_at)
+            agent
+                .progress
+                .map(|p| format!("{p:.0}%"))
+                .unwrap_or_else(|| format_elapsed(agent.started_at))
         } else {
-            format!(
-                "elapsed {} · updated {} ago",
-                format_elapsed(agent.started_at),
-                format_elapsed(agent.updated_at)
-            )
+            format!("{} elapsed", format_elapsed(agent.started_at))
         })
-        .size(if compact { 11 } else { 12 })
-        .color(muted),
+        .size(11)
+        .font(FONT_MONO)
+        .color(if compact {
+            status_color
+        } else {
+            pal.text_muted
+        }),
     );
 
-    let mut card = Column::new()
+    let mut card_col = Column::new()
         .spacing(if compact { 4 } else { 8 })
         .push(header);
 
     if let Some(step) = &agent.step {
-        card = card.push(
+        card_col = card_col.push(
             text(step.as_str())
-                .size(if compact { 11 } else { 14 })
-                .color(secondary),
+                .size(if compact { 11 } else { 13 })
+                .color(pal.text_secondary),
         );
     }
 
     if let Some(pct) = agent.progress {
-        let bar_bg = c(theme.bg_elevated_rgba());
+        let track = pal.input_bg;
         let bar = progress_bar(0.0..=100.0, pct)
-            .girth(if compact { 5 } else { 8 })
+            .girth(if compact { 4 } else { 6 })
             .style(move |_| progress_bar::Style {
-                background: bar_bg.into(),
+                background: track.into(),
                 bar: status_color.into(),
                 border: Border {
-                    radius: 4.0.into(),
+                    radius: 99.0.into(),
                     ..Default::default()
                 },
             });
-        card = card.push(
-            row![
-                bar,
-                space().width(8),
-                text(format!("{pct:.0}%"))
-                    .size(if compact { 11 } else { 13 })
-                    .color(status_color),
-            ]
-            .align_y(Alignment::Center),
-        );
+        if compact {
+            card_col = card_col.push(bar);
+        } else {
+            card_col = card_col.push(
+                row![
+                    bar,
+                    space().width(10),
+                    text(format!("{pct:.0}%"))
+                        .size(12)
+                        .font(FONT_MONO_SEMIBOLD)
+                        .color(status_color),
+                ]
+                .align_y(Alignment::Center),
+            );
+        }
     }
 
-    if !compact && !agent.tags.is_empty() {
-        let tags_line = agent
-            .tags
-            .iter()
-            .map(|t| format!("#{t}"))
-            .collect::<Vec<_>>()
-            .join("  ");
-        card = card.push(text(tags_line).size(11).color(muted));
-    }
+    let bg = if compact {
+        with_alpha(pal.elevated, 0.55)
+    } else {
+        pal.surface
+    };
 
-    container(card)
-        .padding(if compact { 10 } else { 16 })
+    container(card_col)
+        .padding(if compact { 9 } else { 16 })
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surface.into()),
+            background: Some(bg.into()),
             border: Border {
                 color: border_color,
-                width: border_width,
+                width: 1.0,
                 radius: radius.into(),
             },
             ..Default::default()
@@ -678,31 +697,27 @@ fn render_agent_card<'a, M: 'a>(
 
 fn render_widget_grid_slot<'a, M: 'a>(
     ctx: &ViewContext<'a>,
+    pal: Palette,
     max_items: Option<usize>,
     compact: bool,
 ) -> Element<'a, M> {
-    let muted = c(ctx.theme.text_muted_rgba());
-    let surface = c(ctx.theme.bg_surface_rgba());
-    let border = c(ctx.theme.border_rgba());
-    let radius = ctx.theme.card_radius;
-
     if ctx.snapshot.widgets.is_empty() {
         if compact {
             return space().height(0).into();
         }
         return container(
-            text("No custom widgets pushed (`veil widget set ...`)")
+            text("No custom metrics yet (`veil widget set ...`)")
                 .size(12)
-                .color(muted),
+                .color(pal.text_muted),
         )
         .padding(14)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surface.into()),
+            background: Some(pal.surface.into()),
             border: Border {
-                color: border,
+                color: pal.border_subtle,
                 width: 1.0,
-                radius: radius.into(),
+                radius: pal.radius.into(),
             },
             ..Default::default()
         })
@@ -718,38 +733,32 @@ fn render_widget_grid_slot<'a, M: 'a>(
         .iter()
         .take(max_items.unwrap_or(usize::MAX))
     {
-        w_col = w_col.push(render_widget_card(w, ctx.theme, compact));
+        w_col = w_col.push(render_widget_card(w, pal, compact));
     }
     w_col.into()
 }
 
-fn render_widget_card<'a, M: 'a>(
-    w: &'a WidgetItem,
-    theme: &'a VeilTheme,
-    compact: bool,
-) -> Element<'a, M> {
-    let surface = c(theme.bg_surface_rgba());
-    let txt = c(theme.text_primary_rgba());
-    let muted = c(theme.text_muted_rgba());
-    let radius = if compact { 8.0 } else { theme.card_radius };
-
+fn render_widget_card<'a, M: 'a>(w: &'a WidgetItem, pal: Palette, compact: bool) -> Element<'a, M> {
+    let radius = if compact { 9.0 } else { pal.radius };
     let tone_color = match w.tone {
-        WidgetTone::Neutral => c(theme.text_secondary_rgba()),
-        WidgetTone::Info => c(theme.info_rgba()),
-        WidgetTone::Success => c(theme.success_rgba()),
-        WidgetTone::Warn => c(theme.warn_rgba()),
-        WidgetTone::Danger => c(theme.danger_rgba()),
+        WidgetTone::Neutral => pal.text_secondary,
+        WidgetTone::Info => pal.info,
+        WidgetTone::Success => pal.success,
+        WidgetTone::Warn => pal.warn,
+        WidgetTone::Danger => pal.danger,
     };
 
     let mut content = column![
         row![
             text(w.label.as_str())
-                .size(if compact { 11 } else { 12 })
-                .color(muted),
+                .size(if compact { 10 } else { 11 })
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
             space().width(Length::Fill),
             text(w.value.as_str())
-                .size(if compact { 14 } else { 18 })
-                .color(txt),
+                .size(if compact { 13 } else { 17 })
+                .font(FONT_MONO_SEMIBOLD)
+                .color(pal.text),
         ]
         .align_y(Alignment::Center),
     ]
@@ -760,29 +769,34 @@ fn render_widget_card<'a, M: 'a>(
     }
 
     if let Some(pct) = w.progress {
-        let bar_bg = c(theme.bg_elevated_rgba());
+        let track = pal.input_bg;
         content = content.push(
             progress_bar(0.0..=100.0, pct)
-                .girth(if compact { 4 } else { 6 })
+                .girth(if compact { 4 } else { 5 })
                 .style(move |_| progress_bar::Style {
-                    background: bar_bg.into(),
+                    background: track.into(),
                     bar: tone_color.into(),
                     border: Border {
-                        radius: 3.0.into(),
+                        radius: 99.0.into(),
                         ..Default::default()
                     },
                 }),
         );
     }
 
-    let border = c(theme.border_rgba());
+    let bg = if compact {
+        with_alpha(pal.elevated, 0.55)
+    } else {
+        pal.surface
+    };
+
     container(content)
-        .padding(if compact { 10 } else { 14 })
+        .padding(if compact { 9 } else { 14 })
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surface.into()),
+            background: Some(bg.into()),
             border: Border {
-                color: border,
+                color: pal.border_subtle,
                 width: 1.0,
                 radius: radius.into(),
             },
@@ -793,14 +807,10 @@ fn render_widget_card<'a, M: 'a>(
 
 fn render_log_panel<'a, M: 'a>(
     ctx: &ViewContext<'a>,
+    pal: Palette,
     limit: usize,
     filter_source: Option<&str>,
 ) -> Element<'a, M> {
-    let surface = c(ctx.theme.bg_surface_rgba());
-    let border = c(ctx.theme.border_rgba());
-    let muted = c(ctx.theme.text_muted_rgba());
-    let radius = ctx.theme.card_radius;
-
     let filtered: Vec<&LogEntry> = ctx
         .snapshot
         .logs
@@ -813,84 +823,83 @@ fn render_log_panel<'a, M: 'a>(
     let skip = total.saturating_sub(limit);
 
     if total == 0 {
-        lines = lines.push(text("Waiting for events...").size(12).color(muted));
+        lines = lines.push(text("Waiting for events...").size(12).color(pal.text_muted));
     } else {
         for entry in filtered.into_iter().skip(skip) {
-            lines = lines.push(render_log_line(entry, ctx.theme));
+            let ts = entry
+                .timestamp
+                .with_timezone(&Local)
+                .format("%H:%M:%S")
+                .to_string();
+            let lvl_color = match entry.level {
+                LogLevel::Info => pal.text_secondary,
+                LogLevel::Success => pal.success,
+                LogLevel::Warn => pal.warn,
+                LogLevel::Error => pal.danger,
+            };
+            lines = lines.push(
+                row![
+                    status_dot(lvl_color, 5.0),
+                    text(ts).size(11).font(FONT_MONO).color(pal.text_muted),
+                    text(entry.source.as_str())
+                        .size(11)
+                        .font(FONT_MONO_SEMIBOLD)
+                        .color(lvl_color),
+                    text(entry.message.as_str())
+                        .size(12)
+                        .color(pal.text_secondary),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
         }
     }
 
-    container(scrollable(lines).width(Length::Fill).height(Length::Fill))
+    container(styled_scrollable(lines, pal))
         .padding(14)
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surface.into()),
+            background: Some(pal.surface.into()),
             border: Border {
-                color: border,
+                color: pal.border_subtle,
                 width: 1.0,
-                radius: radius.into(),
+                radius: pal.radius.into(),
             },
             ..Default::default()
         })
         .into()
 }
 
-fn render_log_line<'a, M: 'a>(entry: &'a LogEntry, theme: &'a VeilTheme) -> Element<'a, M> {
-    let ts = entry
-        .timestamp
-        .with_timezone(&Local)
-        .format("%H:%M:%S")
-        .to_string();
-    let lvl_color = match entry.level {
-        LogLevel::Info => c(theme.text_secondary_rgba()),
-        LogLevel::Success => c(theme.success_rgba()),
-        LogLevel::Warn => c(theme.warn_rgba()),
-        LogLevel::Error => c(theme.danger_rgba()),
-    };
-    let muted = c(theme.text_muted_rgba());
-
-    row![
-        text(ts).size(11).color(muted),
-        text(format!("[{}]", entry.source))
-            .size(11)
-            .color(lvl_color),
-        text(entry.message.as_str()).size(12).color(lvl_color),
-    ]
-    .spacing(8)
-    .into()
-}
-
 fn render_channel_view_slot<'a, M: 'a>(
     ctx: &ViewContext<'a>,
+    pal: Palette,
     namespace: &str,
     title: Option<&str>,
     max_items: usize,
 ) -> Element<'a, M> {
-    let surface = c(ctx.theme.bg_surface_rgba());
-    let border = c(ctx.theme.border_rgba());
-    let txt = c(ctx.theme.text_primary_rgba());
-    let secondary = c(ctx.theme.text_secondary_rgba());
-    let muted = c(ctx.theme.text_muted_rgba());
-    let radius = ctx.theme.card_radius;
-
     let heading = title
         .map(str::to_string)
         .unwrap_or_else(|| format!("CHANNEL · custom/{namespace}"));
 
-    let mut col = Column::new()
-        .spacing(6)
-        .width(Length::Fill)
-        .push(text(heading).size(12).color(secondary));
+    let mut col = Column::new().spacing(8).width(Length::Fill).push(
+        text(heading)
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text_muted),
+    );
 
     match ctx.snapshot.channels.get(namespace) {
         Some(map) if !map.is_empty() => {
             for (k, entry) in map.iter().take(max_items) {
                 col = col.push(
                     row![
-                        text(k.as_str()).size(12).color(muted),
+                        text(k.as_str()).size(12).color(pal.text_secondary),
                         space().width(Length::Fill),
-                        text(format_json_value(&entry.value)).size(12).color(txt),
+                        text(format_json_value(&entry.value))
+                            .size(12)
+                            .font(FONT_MONO_SEMIBOLD)
+                            .color(pal.text),
                     ]
                     .align_y(Alignment::Center),
                 );
@@ -898,9 +907,9 @@ fn render_channel_view_slot<'a, M: 'a>(
         }
         _ => {
             col = col.push(
-                text(format!("No messages on custom/{namespace} yet"))
+                text(format!("No data on custom/{namespace} yet"))
                     .size(12)
-                    .color(muted),
+                    .color(pal.text_muted),
             );
         }
     }
@@ -909,81 +918,78 @@ fn render_channel_view_slot<'a, M: 'a>(
         .padding(14)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surface.into()),
+            background: Some(pal.surface.into()),
             border: Border {
-                color: border,
+                color: pal.border_subtle,
                 width: 1.0,
-                radius: radius.into(),
+                radius: pal.radius.into(),
             },
             ..Default::default()
         })
         .into()
 }
 
-fn render_unlock_hud<'a, M: 'a>(ctx: &ViewContext<'a>) -> Element<'a, M> {
-    let surface = c(ctx.theme.bg_elevated_rgba());
-    let accent = c(ctx.theme.accent_rgba());
-    let danger = c(ctx.theme.danger_rgba());
-    let muted = c(ctx.theme.text_muted_rgba());
-    let radius = ctx.theme.card_radius;
-
+fn render_unlock_hud<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, M> {
     let border_color = if ctx.feedback_is_error {
-        danger
+        pal.danger
     } else if ctx.password_len > 0 {
-        accent
+        pal.accent
     } else {
-        c(ctx.theme.border_rgba())
+        pal.border
     };
 
     let dots = if ctx.password_len == 0 {
-        "Type unlock password + Enter  (Esc clears)".to_string()
+        "Type unlock password + Enter  ·  Esc clears".to_string()
     } else {
         "● ".repeat(ctx.password_len.min(32)).trim_end().to_string()
     };
 
-    let dots_color = if ctx.password_len == 0 {
-        muted
-    } else {
-        c(ctx.theme.text_primary_rgba())
-    };
-
-    let feedback_color = if ctx.feedback_is_error { danger } else { muted };
-
     let bar = row![
-        text("UNLOCK").size(12).color(accent),
-        space().width(16),
-        text(dots).size(16).color(dots_color),
+        status_dot(
+            if ctx.feedback_is_error {
+                pal.danger
+            } else {
+                pal.accent
+            },
+            7.5
+        ),
+        text("UNLOCK")
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(pal.accent),
+        space().width(10),
+        text(dots)
+            .size(if ctx.password_len > 0 { 16 } else { 13 })
+            .color(if ctx.password_len > 0 {
+                pal.text
+            } else {
+                pal.text_muted
+            }),
         space().width(Length::Fill),
-        text(ctx.feedback).size(13).color(feedback_color),
+        text(ctx.feedback).size(12).color(if ctx.feedback_is_error {
+            pal.danger
+        } else {
+            pal.text_muted
+        }),
     ]
+    .spacing(8)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
     container(bar)
-        .padding(Padding::from([14, 20]))
+        .padding(Padding::from([14, 22]))
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surface.into()),
+            background: Some(with_alpha(pal.elevated, 0.92).into()),
             border: Border {
                 color: border_color,
                 width: 1.2,
-                radius: radius.into(),
-            },
-            ..Default::default()
-        })
-        .into()
-}
-
-fn pill<'a, M: 'a>(label: impl Into<String>, color: Color) -> Element<'a, M> {
-    let bg = Color::from_rgba(color.r, color.g, color.b, 0.14);
-    container(text(label.into()).size(11).color(color))
-        .padding(Padding::from([4, 10]))
-        .style(move |_| container::Style {
-            background: Some(bg.into()),
-            border: Border {
-                color: Color::from_rgba(color.r, color.g, color.b, 0.45),
-                width: 1.0,
                 radius: 999.0.into(),
+            },
+            shadow: Shadow {
+                color: with_alpha(Color::BLACK, 0.40),
+                offset: Vector::new(0.0, 6.0),
+                blur_radius: 18.0,
             },
             ..Default::default()
         })

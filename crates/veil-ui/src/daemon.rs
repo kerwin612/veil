@@ -144,6 +144,7 @@ pub fn run_daemon(runtime: DaemonRuntime) -> iced::Result {
     )
     .title(VeilDaemon::title)
     .theme(VeilDaemon::theme)
+    .style(VeilDaemon::style)
     .subscription(VeilDaemon::subscription)
     .run()
 }
@@ -272,6 +273,15 @@ impl VeilDaemon {
         Theme::Dark
     }
 
+    /// Clear swapchain to `Color::TRANSPARENT` so `Hud` & `Desktop` surfaces have ZERO
+    /// solid grey rectangular backing plate (Manager & Lock paint their own canvas containers).
+    fn style(&self, _theme: &Theme) -> iced::theme::Style {
+        iced::theme::Style {
+            background_color: Color::TRANSPARENT,
+            text_color: Color::WHITE,
+        }
+    }
+
     fn subscription(&self) -> Subscription<Message> {
         let tick = iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick);
         let hub_sub = Subscription::run_with(HubSubData(self.hub.clone()), build_hub_stream);
@@ -291,19 +301,27 @@ impl VeilDaemon {
             Message::ClosePreview => self.close_preview_windows(),
             Message::Tick => self.handle_tick(),
             Message::WindowOpened(id) => {
-                let Some(WindowRole::Surface { policy, .. }) = self.windows.get(&id).cloned()
-                else {
-                    return Task::none();
-                };
                 let backend = Arc::clone(&self.backend);
-                window::run(id, move |win| {
-                    if let Ok(handle) = win.window_handle()
-                        && let Err(err) = backend.configure_surface_window(handle.as_raw(), policy)
-                    {
-                        warn!(%err, ?policy, "failed to configure surface window");
+                match self.windows.get(&id).cloned() {
+                    Some(WindowRole::Surface { policy, .. }) => window::run(id, move |win| {
+                        if let Ok(handle) = win.window_handle()
+                            && let Err(err) =
+                                backend.configure_surface_window(handle.as_raw(), policy)
+                        {
+                            warn!(%err, ?policy, "failed to configure surface window");
+                        }
+                        Message::WindowConfigured(id)
+                    }),
+                    Some(WindowRole::Manager | WindowRole::LockPreview) => {
+                        window::run(id, move |win| {
+                            if let Ok(handle) = win.window_handle() {
+                                let _ = backend.style_app_window(handle.as_raw());
+                            }
+                            Message::WindowConfigured(id)
+                        })
                     }
-                    Message::WindowConfigured(id)
-                })
+                    None => Task::none(),
+                }
             }
             Message::WindowConfigured(_id) => Task::none(),
             Message::WindowCloseRequested(id) => match self.windows.get(&id) {
