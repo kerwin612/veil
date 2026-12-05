@@ -1346,17 +1346,12 @@ impl VeilDaemon {
                 self.manager_form.notice = Some((format!("{verb} plugin `{id}`"), false));
                 Task::none()
             }
-            ManagerAction::TogglePluginControls(id) => {
-                if self.manager_form.expanded_plugin_controls.as_deref() == Some(id.as_str()) {
-                    self.manager_form.expanded_plugin_controls = None;
-                } else {
-                    self.manager_form.expanded_plugin_controls = Some(id);
-                }
+            ManagerAction::OpenPluginControls(id) => {
+                self.manager_form.expanded_plugin_controls = Some(id);
                 Task::none()
             }
-            ManagerAction::OpenPluginControls(id) => {
-                self.manager_form.tab = ManagerTab::Plugins;
-                self.manager_form.expanded_plugin_controls = Some(id);
+            ManagerAction::ClosePluginControls => {
+                self.manager_form.expanded_plugin_controls = None;
                 Task::none()
             }
             ManagerAction::PluginControlFieldChanged {
@@ -1665,6 +1660,7 @@ impl VeilDaemon {
                 self.manager_form.notice = None;
                 Task::none()
             }
+            ManagerAction::Noop => Task::none(),
         }
     }
 

@@ -9,7 +9,9 @@ use crate::design::{
     veil_logo, with_alpha,
 };
 use chrono::Local;
-use iced::widget::{Column, Row, button, column, container, progress_bar, row, space, stack, text};
+use iced::widget::{
+    Column, Row, button, column, container, mouse_area, progress_bar, row, space, stack, text,
+};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
 use std::collections::HashMap;
 use veil_core::{
@@ -88,8 +90,8 @@ pub enum ManagerAction {
         id: String,
         action: PluginActionKind,
     },
-    TogglePluginControls(String),
     OpenPluginControls(String),
+    ClosePluginControls,
     PluginControlFieldChanged {
         control_key: String,
         field: String,
@@ -132,6 +134,7 @@ pub enum ManagerAction {
     ClearCompletedAgents,
     ClearLogs,
     DismissNotice,
+    Noop,
 }
 
 pub struct ManagerFormState {
@@ -219,8 +222,19 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
         pal,
     );
 
-    // Floating bottom-right Toast overlay so notifications NEVER push forms up/down.
-    let main_pane: Element<'a, ManagerAction> = if let Some((msg, is_err)) = &data.form.notice {
+    // IMPORTANT: Keep a stable 3-slot `stack![scroll_pane, modal_layer, toast_layer]` on EVERY
+    // frame so Iced's widget tree diff NEVER recreates `scroll_pane` (which would snap scroll back to top).
+    let modal_layer: Element<'a, ManagerAction> = if let Some(plugin_id) =
+        data.form.expanded_plugin_controls.as_deref()
+        && let Some(plugin) = data.plugins.iter().find(|p| {
+            p.id == plugin_id && p.state != PluginState::Disabled && !p.controls.is_empty()
+        }) {
+        render_plugin_controls_modal(plugin, &data, pal)
+    } else {
+        space().width(0).height(0).into()
+    };
+
+    let toast_layer: Element<'a, ManagerAction> = if let Some((msg, is_err)) = &data.form.notice {
         let tone = if *is_err { pal.danger } else { pal.success };
         let bg = lighten(pal.elevated, 0.02);
         let border_col = with_alpha(tone, 0.55);
@@ -281,35 +295,36 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
             ..Default::default()
         });
 
-        let toast_overlay = container(toast)
+        container(toast)
             .width(Length::Fill)
             .height(Length::Fill)
             .align_x(iced::alignment::Horizontal::Right)
             .align_y(iced::alignment::Vertical::Bottom)
             .padding(Padding {
                 top: 0.0,
-                right: 12.0,
-                bottom: 4.0,
-                left: 12.0,
-            });
-
-        stack![scroll_pane, toast_overlay]
-            .width(Length::Fill)
-            .height(Length::Fill)
+                right: 28.0,
+                bottom: 22.0,
+                left: 28.0,
+            })
             .into()
     } else {
-        scroll_pane
+        space().width(0).height(0).into()
     };
 
-    let shell = row![
-        sidebar,
-        container(main_pane)
+    let main_pane = stack![
+        container(scroll_pane)
             .padding(Padding::from([26, 28]))
             .width(Length::Fill)
             .height(Length::Fill),
+        modal_layer,
+        toast_layer,
     ]
     .width(Length::Fill)
     .height(Length::Fill);
+
+    let shell = row![sidebar, main_pane]
+        .width(Length::Fill)
+        .height(Length::Fill);
 
     container(shell)
         .width(Length::Fill)
@@ -1857,24 +1872,13 @@ fn render_plugins<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
                 perm_row = perm_row.push(chip(layout_id.as_str(), pal));
             }
 
-            let controls_open =
-                data.form.expanded_plugin_controls.as_deref() == Some(p.id.as_str());
-
             let mut actions = Row::new().spacing(8);
             if p.state != PluginState::Disabled && !p.controls.is_empty() {
                 actions = actions.push(styled_button(
-                    if controls_open {
-                        "Hide Controls"
-                    } else {
-                        "Controls"
-                    },
-                    if controls_open {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Tinted(pal.accent)
-                    },
+                    "Controls",
+                    ButtonTone::Tinted(pal.accent),
                     pal,
-                    ManagerAction::TogglePluginControls(p.id.clone()),
+                    ManagerAction::OpenPluginControls(p.id.clone()),
                 ));
             }
             if p.state == PluginState::Disabled {
@@ -1938,18 +1942,125 @@ fn render_plugins<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
                 );
             }
 
-            if controls_open && p.state != PluginState::Disabled && !p.controls.is_empty() {
-                body = body.push(space().height(6)).push(hairline(pal));
-                for ctrl in &p.controls {
-                    body = body.push(render_plugin_control_panel(&p.id, ctrl, data, pal));
-                }
-            }
-
             list = list.push(card(body.into(), pal, 18.0));
         }
     }
 
     column![header, list].spacing(18).width(Length::Fill).into()
+}
+
+fn render_plugin_controls_modal<'a>(
+    plugin: &'a PluginStatusDto,
+    data: &ManagerViewData<'a>,
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let mut forms = Column::new().spacing(14).width(Length::Fill);
+    for ctrl in &plugin.controls {
+        forms = forms.push(render_plugin_control_panel(&plugin.id, ctrl, data, pal));
+    }
+
+    let modal_header = row![
+        column![
+            row![
+                text(plugin.name.as_str())
+                    .size(17)
+                    .font(FONT_BOLD)
+                    .color(pal.text),
+                chip(format!("v{}", plugin.version), pal),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text(plugin.description.as_str())
+                .size(12)
+                .color(pal.text_muted),
+        ]
+        .spacing(3)
+        .width(Length::Fill),
+        button(
+            container(close_icon(pal.text_secondary, 14.0))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .center_x(Length::Fill)
+                .center_y(Length::Fill),
+        )
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .padding(0)
+        .style(move |_, status| button::Style {
+            background: Some(
+                if matches!(status, button::Status::Hovered) {
+                    with_alpha(pal.elevated, 0.95)
+                } else {
+                    Color::TRANSPARENT
+                }
+                .into(),
+            ),
+            text_color: pal.text,
+            border: Border {
+                color: pal.border_subtle,
+                width: 1.0,
+                radius: 7.0.into(),
+            },
+            ..Default::default()
+        })
+        .on_press(ManagerAction::ClosePluginControls),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let modal_card = mouse_area(
+        container(
+            column![
+                modal_header,
+                hairline(pal),
+                container(styled_scrollable(
+                    container(forms).padding(Padding {
+                        top: 0.0,
+                        right: 6.0,
+                        bottom: 4.0,
+                        left: 0.0,
+                    }),
+                    pal,
+                ))
+                .max_height(460.0),
+            ]
+            .spacing(14)
+            .width(Length::Fill),
+        )
+        .padding(20)
+        .width(Length::Fixed(600.0))
+        .style(move |_| container::Style {
+            background: Some(pal.surface.into()),
+            border: Border {
+                color: pal.border,
+                width: 1.0,
+                radius: 14.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.62),
+                offset: Vector::new(0.0, 14.0),
+                blur_radius: 34.0,
+            },
+            ..Default::default()
+        }),
+    )
+    .on_press(ManagerAction::Noop);
+
+    mouse_area(
+        container(modal_card)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(24)
+            .style(|_| container::Style {
+                background: Some(Color::from_rgba(0.02, 0.03, 0.06, 0.68).into()),
+                ..Default::default()
+            }),
+    )
+    .on_press(ManagerAction::ClosePluginControls)
+    .into()
 }
 
 fn render_plugin_control_panel<'a>(
@@ -2819,7 +2930,7 @@ fn render_module_composer<'a>(
         let mut mod_controls = Row::new().spacing(6).align_y(Alignment::Center);
         if has_controls && entry.enabled {
             mod_controls = mod_controls.push(styled_button(
-                "Input →",
+                "Input",
                 ButtonTone::Tinted(pal.accent),
                 pal,
                 ManagerAction::OpenPluginControls(provider.to_string()),
