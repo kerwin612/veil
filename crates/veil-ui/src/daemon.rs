@@ -8,6 +8,7 @@ use crate::design::{FONT_SEMIBOLD, Palette, build_app_icon_rgba, status_dot, wit
 use crate::manager::{
     ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, render_manager,
 };
+use crate::share::{ShareOptions, save_and_copy_shot, screenshots_dir};
 use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
 use crate::view::{SurfaceUiEvent, ViewContext, render_surface};
 use crate::watcher::spawn_config_watcher;
@@ -55,7 +56,10 @@ pub struct DaemonRuntime {
 #[derive(Clone)]
 enum WindowRole {
     Manager,
-    LockPreview,
+    LockPreview {
+        is_primary: bool,
+        monitor_name: String,
+    },
     Surface {
         surface: SurfaceKind,
         monitor: MonitorRect,
@@ -73,6 +77,15 @@ enum Message {
     DragResizeSurfaceWindow(window::Id, window::Direction),
     FinishSurfaceEdit(SurfaceKind),
     SurfaceBoundsCaptured(SurfaceKind, Option<(i32, i32, u32, u32)>),
+    SetPreviewRole(window::Id, bool),
+    OpenAllLockPreviews,
+    RequestWindowCapture(window::Id, String),
+    RunWindowCapture(window::Id, String),
+    ScreenshotCaptured {
+        id: window::Id,
+        slug: String,
+        shot: window::Screenshot,
+    },
     ClosePreview,
     Tick,
     WindowOpened(window::Id),
@@ -109,6 +122,8 @@ struct VeilDaemon {
     desktop_enabled: bool,
     hud_editing: bool,
     desktop_editing: bool,
+    capturing_window: Option<window::Id>,
+    preview_notice: Option<String>,
     windows: HashMap<window::Id, WindowRole>,
     auth_gate: AuthGate,
     password_buf: String,
@@ -236,6 +251,8 @@ impl VeilDaemon {
             desktop_enabled,
             hud_editing: false,
             desktop_editing: false,
+            capturing_window: None,
+            preview_notice: None,
             windows: HashMap::new(),
             auth_gate,
             password_buf: String::new(),
@@ -299,7 +316,13 @@ impl VeilDaemon {
     fn title(&self, window: window::Id) -> String {
         match self.windows.get(&window) {
             Some(WindowRole::Manager) => "Veil Control Center".into(),
-            Some(WindowRole::LockPreview) => "Veil · Safe Lock Screen Preview".into(),
+            Some(WindowRole::LockPreview {
+                is_primary,
+                monitor_name,
+            }) => {
+                let role = if *is_primary { "Primary" } else { "Secondary" };
+                format!("Veil · Safe Lock Preview ({role} · {monitor_name})")
+            }
             Some(WindowRole::Surface {
                 surface: SurfaceKind::Hud,
                 ..
@@ -373,6 +396,77 @@ impl VeilDaemon {
                 }
                 self.reapply_surface_policy(surface)
             }
+            Message::SetPreviewRole(id, is_primary) => {
+                if let Some(WindowRole::LockPreview {
+                    is_primary: slot, ..
+                }) = self.windows.get_mut(&id)
+                {
+                    *slot = is_primary;
+                }
+                Task::none()
+            }
+            Message::OpenAllLockPreviews => self.open_all_lock_previews(),
+            Message::RequestWindowCapture(id, slug) => self.schedule_window_capture(id, slug, 80),
+            Message::RunWindowCapture(id, slug) => {
+                if !self.windows.contains_key(&id) {
+                    if self.capturing_window == Some(id) {
+                        self.capturing_window = None;
+                    }
+                    return Task::none();
+                }
+                window::screenshot(id).map(move |shot| Message::ScreenshotCaptured {
+                    id,
+                    slug: slug.clone(),
+                    shot,
+                })
+            }
+            Message::ScreenshotCaptured { id, slug, shot } => {
+                if self.capturing_window == Some(id) {
+                    self.capturing_window = None;
+                }
+                let opts = ShareOptions {
+                    card_style: self.manager_form.share_card_style,
+                    watermark: self.manager_form.share_watermark,
+                    surface_slug: slug.clone(),
+                    theme: self.theme.clone(),
+                };
+                match save_and_copy_shot(
+                    shot.rgba.as_ref(),
+                    shot.size.width,
+                    shot.size.height,
+                    &opts,
+                    &self.config_path,
+                    self.backend.as_ref(),
+                ) {
+                    Ok(saved) => {
+                        let name = saved
+                            .path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| saved.path.display().to_string());
+                        let clip_hint = if saved.copied_to_clipboard {
+                            "Copied to clipboard (Ctrl+V ready) & saved"
+                        } else {
+                            "Saved"
+                        };
+                        let msg = format!("{clip_hint}: {name} ({}×{})", saved.width, saved.height);
+                        self.manager_form.notice = Some((msg.clone(), false));
+                        self.preview_notice = Some(msg.clone());
+                        self.hub.push_log(LogEntry {
+                            timestamp: Utc::now(),
+                            source: "share".into(),
+                            level: LogLevel::Success,
+                            message: format!("{msg} -> {}", saved.path.display()),
+                        });
+                    }
+                    Err(err) => {
+                        let msg = format!("Snapshot capture failed: {err}");
+                        self.manager_form.notice = Some((msg.clone(), true));
+                        self.preview_notice = Some(msg);
+                    }
+                }
+                Task::none()
+            }
             Message::ClosePreview => self.close_preview_windows(),
             Message::Tick => self.handle_tick(),
             Message::WindowOpened(id) => {
@@ -387,7 +481,7 @@ impl VeilDaemon {
                         }
                         Message::WindowConfigured(id)
                     }),
-                    Some(WindowRole::Manager | WindowRole::LockPreview) => {
+                    Some(WindowRole::Manager | WindowRole::LockPreview { .. }) => {
                         window::run(id, move |win| {
                             if let Ok(handle) = win.window_handle() {
                                 let _ = backend.style_app_window(handle.as_raw());
@@ -400,8 +494,11 @@ impl VeilDaemon {
             }
             Message::WindowConfigured(_id) => Task::none(),
             Message::WindowCloseRequested(id) => match self.windows.get(&id) {
-                Some(WindowRole::Manager | WindowRole::LockPreview) => {
+                Some(WindowRole::Manager | WindowRole::LockPreview { .. }) => {
                     self.windows.remove(&id);
+                    if self.capturing_window == Some(id) {
+                        self.capturing_window = None;
+                    }
                     window::close(id)
                 }
                 _ => Task::none(),
@@ -447,10 +544,14 @@ impl VeilDaemon {
                 config_path: &self.config_path_display,
             })
             .map(Message::Manager),
-            Some(WindowRole::LockPreview) => {
+            Some(WindowRole::LockPreview {
+                is_primary,
+                monitor_name,
+            }) => {
+                let is_primary = *is_primary;
                 let doc = self
                     .cached_layouts
-                    .get(&(SurfaceKind::Lock, true))
+                    .get(&(SurfaceKind::Lock, is_primary))
                     .expect("lock layout");
                 let ctx = ViewContext {
                     surface: SurfaceKind::Lock,
@@ -459,46 +560,172 @@ impl VeilDaemon {
                     theme: &self.theme,
                     now: self.now,
                     password_len: 4,
-                    feedback: "SAFE PREVIEW MODE · No keyboard hook or Watchdog active",
+                    feedback: if is_primary {
+                        "SAFE PREVIEW · Live config & modules · No hooks armed"
+                    } else {
+                        "SAFE PREVIEW (SECONDARY MONITOR)"
+                    },
                     feedback_is_error: false,
-                    is_primary: true,
-                    monitor_name: "PREVIEW",
+                    is_primary,
+                    monitor_name: monitor_name.as_str(),
                 };
-                let banner = container(
-                    row![
-                        text("SAFE LOCK SCREEN PREVIEW (RDP-Visible · No Hooks Armed)")
-                            .size(13)
-                            .color(Color::from_rgb(0.98, 0.75, 0.14)),
-                        space().width(Length::Fill),
+                let surface_view = container(render_surface(&ctx, doc).map(Message::SurfaceUi))
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(|_| container::Style {
+                        // Subtle bright-slate preview desktop tone so Shield Opacity changes are
+                        // visibly reflected live while dragging the opacity slider.
+                        background: Some(Color::from_rgb(0.22, 0.30, 0.42).into()),
+                        ..Default::default()
+                    });
+
+                // Hide the preview toolbar for 1 frame while capturing a clean screenshot.
+                if self.capturing_window == Some(window_id) {
+                    return surface_view.into();
+                }
+
+                let pal = Palette::from_theme(&self.theme);
+                let role_pill = |label: &'static str, active: bool, target_primary: bool| {
+                    button(
+                        text(label)
+                            .size(12)
+                            .font(FONT_SEMIBOLD)
+                            .color(if active {
+                                Color::from_rgb(0.04, 0.06, 0.10)
+                            } else {
+                                Color::from_rgb(0.86, 0.90, 0.96)
+                            })
+                            .wrapping(text::Wrapping::None),
+                    )
+                    .padding(Padding::from([5, 11]))
+                    .style(move |_, status| {
+                        let bg = if active {
+                            pal.accent
+                        } else if matches!(status, button::Status::Hovered) {
+                            with_alpha(pal.elevated, 0.9)
+                        } else {
+                            with_alpha(pal.elevated, 0.45)
+                        };
+                        button::Style {
+                            background: Some(bg.into()),
+                            text_color: Color::WHITE,
+                            border: Border {
+                                color: if active {
+                                    pal.accent
+                                } else {
+                                    pal.border_subtle
+                                },
+                                width: 1.0,
+                                radius: 7.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(Message::SetPreviewRole(window_id, target_primary))
+                };
+
+                let slug = if is_primary {
+                    "lock-primary".to_string()
+                } else {
+                    "lock-secondary".to_string()
+                };
+                let mut bar_row = row![
+                    status_dot(pal.warn, 7.0),
+                    text(format!("SAFE PREVIEW · {monitor_name}"))
+                        .size(12)
+                        .font(FONT_SEMIBOLD)
+                        .color(Color::from_rgb(0.98, 0.78, 0.24)),
+                    role_pill("Primary", is_primary, true),
+                    role_pill("Secondary", !is_primary, false),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center);
+
+                if self.snapshot.status.monitors > 1 {
+                    bar_row = bar_row.push(
+                        button(
+                            text(format!("All Screens ({})", self.snapshot.status.monitors))
+                                .size(12)
+                                .font(FONT_SEMIBOLD)
+                                .color(Color::from_rgb(0.82, 0.91, 1.0))
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding(Padding::from([5, 11]))
+                        .style(move |_, _| button::Style {
+                            background: Some(with_alpha(pal.info, 0.22).into()),
+                            text_color: Color::WHITE,
+                            border: Border {
+                                color: with_alpha(pal.info, 0.48),
+                                width: 1.0,
+                                radius: 7.0.into(),
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(Message::OpenAllLockPreviews),
+                    );
+                }
+
+                if let Some(notice) = &self.preview_notice {
+                    bar_row = bar_row.push(
+                        text(notice.as_str())
+                            .size(11)
+                            .color(pal.success)
+                            .wrapping(text::Wrapping::None),
+                    );
+                }
+
+                bar_row = bar_row
+                    .push(space().width(Length::Fill))
+                    .push(
+                        button(
+                            text("Capture Shot")
+                                .size(12)
+                                .font(FONT_SEMIBOLD)
+                                .color(Color::from_rgb(0.04, 0.06, 0.10))
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding(Padding::from([6, 13]))
+                        .style(move |_, _| button::Style {
+                            background: Some(pal.accent.into()),
+                            text_color: Color::from_rgb(0.04, 0.06, 0.10),
+                            border: Border {
+                                radius: 7.0.into(),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        })
+                        .on_press(Message::RequestWindowCapture(window_id, slug)),
+                    )
+                    .push(
                         button(
                             text("Exit Preview")
-                                .size(13)
+                                .size(12)
+                                .font(FONT_SEMIBOLD)
                                 .color(Color::WHITE)
                                 .wrapping(text::Wrapping::None),
                         )
-                        .padding(Padding::from([6, 14]))
+                        .padding(Padding::from([6, 13]))
                         .style(|_, _| button::Style {
                             background: Some(Color::from_rgb(0.82, 0.25, 0.25).into()),
                             text_color: Color::WHITE,
                             border: Border {
-                                radius: 8.0.into(),
+                                radius: 7.0.into(),
                                 ..Default::default()
                             },
                             ..Default::default()
                         })
                         .on_press(Message::ClosePreview),
-                    ]
-                    .align_y(Alignment::Center)
-                    .width(Length::Fill),
-                )
-                .padding(Padding::from([10, 20]))
-                .width(Length::Fill)
-                .style(|_| container::Style {
-                    background: Some(Color::from_rgb(0.14, 0.11, 0.05).into()),
-                    ..Default::default()
-                });
+                    );
 
-                column![banner, render_surface(&ctx, doc).map(Message::SurfaceUi)]
+                let banner = container(bar_row.width(Length::Fill))
+                    .padding(Padding::from([8, 16]))
+                    .width(Length::Fill)
+                    .style(|_| container::Style {
+                        background: Some(Color::from_rgb(0.11, 0.10, 0.07).into()),
+                        ..Default::default()
+                    });
+
+                column![banner, surface_view]
                     .width(Length::Fill)
                     .height(Length::Fill)
                     .into()
@@ -528,11 +755,12 @@ impl VeilDaemon {
                 };
                 let body = render_surface(&ctx, doc).map(Message::SurfaceUi);
 
-                let is_editing = match surface {
-                    SurfaceKind::Hud => self.hud_editing,
-                    SurfaceKind::Desktop => self.desktop_editing,
-                    SurfaceKind::Lock => false,
-                };
+                let is_editing = self.capturing_window != Some(window_id)
+                    && match surface {
+                        SurfaceKind::Hud => self.hud_editing,
+                        SurfaceKind::Desktop => self.desktop_editing,
+                        SurfaceKind::Lock => false,
+                    };
 
                 if is_editing {
                     let pal = Palette::from_theme(&self.theme);
@@ -792,7 +1020,9 @@ impl VeilDaemon {
                 self.reapply_surface_policy(SurfaceKind::Desktop)
             }
             ManagerAction::HeadlineChanged(s) => {
-                self.manager_form.headline_input = s;
+                self.manager_form.headline_input = s.clone();
+                // Reflect headline immediately in live Lock Preview & surfaces before disk save.
+                self.config.general.headline = s;
                 Task::none()
             }
             ManagerAction::IdleMinsChanged(s) => {
@@ -1056,7 +1286,27 @@ impl VeilDaemon {
                 ));
                 Task::none()
             }
-            ManagerAction::OpenLockPreview => self.open_lock_preview_window(),
+            ManagerAction::OpenLockPreview => self.open_lock_preview_window(true),
+            ManagerAction::OpenSecondaryLockPreview => self.open_lock_preview_window(false),
+            ManagerAction::OpenAllLockPreviews => self.open_all_lock_previews(),
+            ManagerAction::CaptureSurface(surface) => self.capture_surface(surface),
+            ManagerAction::ToggleShareCardStyle(enabled) => {
+                self.manager_form.share_card_style = enabled;
+                Task::none()
+            }
+            ManagerAction::ToggleShareWatermark(enabled) => {
+                self.manager_form.share_watermark = enabled;
+                Task::none()
+            }
+            ManagerAction::OpenScreenshotsDir => {
+                let dir = screenshots_dir(&self.config_path);
+                let _ = std::fs::create_dir_all(&dir);
+                if let Err(err) = self.backend.open_directory(&dir) {
+                    self.manager_form.notice =
+                        Some((format!("Could not open {}: {err}", dir.display()), true));
+                }
+                Task::none()
+            }
             ManagerAction::EngageRealLock(mode) => self.enter_lock(mode),
             ManagerAction::PushDemoData => {
                 seed_demo_data(&self.hub);
@@ -1224,14 +1474,27 @@ impl VeilDaemon {
         task.map(Message::WindowOpened)
     }
 
-    fn open_lock_preview_window(&mut self) -> Task<Message> {
-        for (&id, role) in &self.windows {
-            if matches!(role, WindowRole::LockPreview) {
+    fn open_lock_preview_window(&mut self, is_primary: bool) -> Task<Message> {
+        self.preview_notice = None;
+        for (&id, role) in &mut self.windows {
+            if let WindowRole::LockPreview {
+                is_primary: slot, ..
+            } = role
+            {
+                *slot = is_primary;
                 return window::gain_focus(id);
             }
         }
+        let monitors = self.backend.list_monitors();
+        self.hub.set_monitors(monitors.len());
+        let monitor_name = monitors
+            .iter()
+            .find(|m| m.is_primary == is_primary)
+            .or_else(|| monitors.first())
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| "DISPLAY1".into());
         let settings = window::Settings {
-            size: Size::new(1280.0, 780.0),
+            size: Size::new(1240.0, 760.0),
             position: window::Position::Centered,
             decorations: true,
             transparent: false,
@@ -1241,20 +1504,135 @@ impl VeilDaemon {
             ..Default::default()
         };
         let (id, task) = window::open(settings);
-        self.windows.insert(id, WindowRole::LockPreview);
+        self.windows.insert(
+            id,
+            WindowRole::LockPreview {
+                is_primary,
+                monitor_name,
+            },
+        );
         task.map(Message::WindowOpened)
+    }
+
+    fn open_all_lock_previews(&mut self) -> Task<Message> {
+        self.preview_notice = None;
+        let close_existing = self.close_preview_windows();
+        let monitors = self.backend.list_monitors();
+        self.hub.set_monitors(monitors.len());
+        let mut open_tasks = Vec::new();
+
+        for monitor in monitors {
+            let logical = logical_monitor_rect(&monitor);
+            let w = (logical.width as f32 * 0.82).clamp(720.0, 1440.0);
+            let h = (logical.height as f32 * 0.82).clamp(480.0, 900.0);
+            let x = logical.x as f32 + (logical.width as f32 - w) * 0.5;
+            let y = logical.y as f32 + (logical.height as f32 - h) * 0.5;
+
+            let settings = window::Settings {
+                size: Size::new(w, h),
+                position: window::Position::Specific(Point::new(x, y)),
+                decorations: true,
+                transparent: false,
+                resizable: true,
+                icon: window::icon::from_rgba(build_app_icon_rgba(32), 32, 32).ok(),
+                exit_on_close_request: false,
+                ..Default::default()
+            };
+            let (id, task) = window::open(settings);
+            self.windows.insert(
+                id,
+                WindowRole::LockPreview {
+                    is_primary: monitor.is_primary,
+                    monitor_name: monitor.name,
+                },
+            );
+            open_tasks.push(task.map(Message::WindowOpened));
+        }
+
+        close_existing.chain(Task::batch(open_tasks))
+    }
+
+    fn schedule_window_capture(
+        &mut self,
+        id: window::Id,
+        slug: String,
+        delay_ms: u64,
+    ) -> Task<Message> {
+        self.capturing_window = Some(id);
+        Task::perform(
+            async move {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            },
+            move |_| Message::RunWindowCapture(id, slug.clone()),
+        )
+    }
+
+    fn capture_surface(&mut self, surface: SurfaceKind) -> Task<Message> {
+        match surface {
+            SurfaceKind::Lock => {
+                if let Some((&id, WindowRole::LockPreview { is_primary, .. })) = self
+                    .windows
+                    .iter()
+                    .find(|(_, r)| matches!(r, WindowRole::LockPreview { .. }))
+                {
+                    let slug = if *is_primary {
+                        "lock-primary"
+                    } else {
+                        "lock-secondary"
+                    };
+                    return self.schedule_window_capture(id, slug.into(), 90);
+                }
+                // Open Safe Lock Preview first, then auto-capture cleanly after first GPU frame.
+                let open_task = self.open_lock_preview_window(true);
+                if let Some(&id) = self
+                    .windows
+                    .iter()
+                    .find(|(_, r)| matches!(r, WindowRole::LockPreview { .. }))
+                    .map(|(id, _)| id)
+                {
+                    let cap_task = self.schedule_window_capture(id, "lock-primary".into(), 260);
+                    return Task::batch([open_task, cap_task]);
+                }
+                open_task
+            }
+            SurfaceKind::Hud | SurfaceKind::Desktop => {
+                let target_id = self
+                    .windows
+                    .iter()
+                    .find(|(_, r)| matches!(r, WindowRole::Surface { surface: s, .. } if *s == surface))
+                    .map(|(&id, _)| id);
+                let Some(id) = target_id else {
+                    let name = surface_display_name(surface);
+                    self.manager_form.notice = Some((
+                        format!("Turn on {name} first before capturing a snapshot."),
+                        true,
+                    ));
+                    return Task::none();
+                };
+                let slug = match surface {
+                    SurfaceKind::Hud => "hud",
+                    SurfaceKind::Desktop => "desktop",
+                    SurfaceKind::Lock => "lock",
+                };
+                self.schedule_window_capture(id, slug.into(), 90)
+            }
+        }
     }
 
     fn close_preview_windows(&mut self) -> Task<Message> {
         let ids: Vec<window::Id> = self
             .windows
             .iter()
-            .filter(|(_, r)| matches!(r, WindowRole::LockPreview))
+            .filter(|(_, r)| matches!(r, WindowRole::LockPreview { .. }))
             .map(|(id, _)| *id)
             .collect();
         for id in &ids {
             self.windows.remove(id);
+            if self.capturing_window == Some(*id) {
+                self.capturing_window = None;
+            }
         }
+        self.preview_notice = None;
         Task::batch(ids.into_iter().map(window::close))
     }
 
@@ -1290,7 +1668,7 @@ impl VeilDaemon {
             }
             HubEvent::PreviewLockRequested => {
                 if !self.locked {
-                    self.open_lock_preview_window()
+                    self.open_lock_preview_window(true)
                 } else {
                     self.feedback = "Screen is already locked".into();
                     self.feedback_is_error = false;

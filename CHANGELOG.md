@@ -5,6 +5,8 @@ All notable changes to **Veil** will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Native Surface Capture & Share (`Lock`, `Hud`, `Desktop`)**: One-click GPU framebuffer capture (`iced::window::screenshot`, works even when `WDA_EXCLUDEFROMCAPTURE` is enabled and over RDP) with Raycast-style **Share Card** framing (theme-matched gradient backdrop, soft shadow, rounded frame, optional `VEIL  GITHUB.COM/KERWIN612/VEIL` footer watermark) or **1:1 Raw PNG**, automatic Windows clipboard image copy (`CF_DIB`, `Ctrl+V` ready), and PNG archive under `Pictures\Veil\`.
+- **Real-Time Multi-Screen Safe Lock Preview**: Live `Primary` / `Secondary` switcher pills right in the preview toolbar, **`All Screens (N)`** multi-monitor preview launch across all physical monitors, live `Shield Opacity` visualization over a simulated desktop backdrop, instant live `Headline` typing sync, and a clean toolbar-free **`Capture Shot`** button inside the preview window.
 - **Official `plugins/away-notice/` Declarative Plugin**: Zero-code large-print Away Notice Board (`away-notice:banner` composable module + `away-notice:lock` full-screen layout) driven live via `custom/notice/*`.
 - Generic `{{channel.<namespace>.<key>|<fallback>}}` template default-value syntax (with empty-string collapse) for declarative layouts & modules.
 - Dedicated **Quit Veil** button in Control Center sidebar footer.

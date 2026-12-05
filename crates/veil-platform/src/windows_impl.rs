@@ -18,16 +18,22 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use veil_protocol::{LockMode, PlatformCapabilitiesDto, SurfaceKind};
-use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM};
+use windows_sys::Win32::Foundation::{
+    GetLastError, GlobalFree, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
+};
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
-    EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, HDC, HMONITOR, MONITORINFOEXW,
-    ReleaseDC, SRCCOPY, SelectObject,
+    BI_RGB, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC,
+    DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, HDC, HMONITOR,
+    MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject,
 };
+use windows_sys::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+};
+use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
 };
@@ -427,6 +433,103 @@ impl PlatformBackend for WindowsBackend {
                 &corner_pref as *const _ as *const c_void,
                 size_of::<u32>() as u32,
             );
+        }
+        Ok(())
+    }
+
+    fn copy_image_to_clipboard(
+        &self,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<(), PlatformError> {
+        const CF_DIB: u32 = 8;
+
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .unwrap_or(0);
+        if width == 0 || height == 0 || rgba.len() < expected {
+            return Err(PlatformError::InvalidWindowHandle);
+        }
+
+        let header_size = size_of::<BITMAPINFOHEADER>();
+        let total_bytes = header_size + expected;
+
+        unsafe {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, total_bytes);
+            if hmem.is_null() {
+                return Err(PlatformError::OsError {
+                    api: "GlobalAlloc",
+                    code: GetLastError(),
+                });
+            }
+
+            let ptr = GlobalLock(hmem) as *mut u8;
+            if ptr.is_null() {
+                GlobalFree(hmem);
+                return Err(PlatformError::OsError {
+                    api: "GlobalLock",
+                    code: GetLastError(),
+                });
+            }
+
+            let header = BITMAPINFOHEADER {
+                biSize: header_size as u32,
+                biWidth: width as i32,
+                biHeight: height as i32, // Positive = bottom-up DIB (universal CF_DIB compatibility)
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: expected as u32,
+                biXPelsPerMeter: 0,
+                biYPelsPerMeter: 0,
+                biClrUsed: 0,
+                biClrImportant: 0,
+            };
+            std::ptr::copy_nonoverlapping(&header as *const _ as *const u8, ptr, header_size);
+
+            let dst = std::slice::from_raw_parts_mut(ptr.add(header_size), expected);
+            let row_bytes = width as usize * 4;
+            for y in 0..(height as usize) {
+                let src_row = &rgba[(height as usize - 1 - y) * row_bytes..][..row_bytes];
+                let dst_row = &mut dst[y * row_bytes..][..row_bytes];
+                for (s, d) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+                    // Convert RGBA -> BGRA (pre-flattened over opaque canvas).
+                    d[0] = s[2];
+                    d[1] = s[1];
+                    d[2] = s[0];
+                    d[3] = 255;
+                }
+            }
+            GlobalUnlock(hmem);
+
+            let mut opened = false;
+            for _ in 0..4 {
+                if OpenClipboard(std::ptr::null_mut()) != 0 {
+                    opened = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            if !opened {
+                GlobalFree(hmem);
+                return Err(PlatformError::OsError {
+                    api: "OpenClipboard",
+                    code: GetLastError(),
+                });
+            }
+
+            EmptyClipboard();
+            let set_res = SetClipboardData(CF_DIB, hmem);
+            CloseClipboard();
+            if set_res.is_null() {
+                GlobalFree(hmem);
+                return Err(PlatformError::OsError {
+                    api: "SetClipboardData",
+                    code: GetLastError(),
+                });
+            }
         }
         Ok(())
     }

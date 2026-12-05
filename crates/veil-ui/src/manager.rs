@@ -93,6 +93,12 @@ pub enum ManagerAction {
     DesktopHotkeyChanged(String),
     SaveHotkeys,
     OpenLockPreview,
+    OpenSecondaryLockPreview,
+    OpenAllLockPreviews,
+    CaptureSurface(SurfaceKind),
+    ToggleShareCardStyle(bool),
+    ToggleShareWatermark(bool),
+    OpenScreenshotsDir,
     EngageRealLock(LockMode),
     PushDemoData,
     ClearDemoData,
@@ -112,6 +118,8 @@ pub struct ManagerFormState {
     pub desktop_hotkey_input: String,
     pub headline_input: String,
     pub idle_mins_input: String,
+    pub share_card_style: bool,
+    pub share_watermark: bool,
     pub notice: Option<(String, bool)>,
 }
 
@@ -127,6 +135,8 @@ impl ManagerFormState {
             desktop_hotkey_input: cfg.general.desktop_hotkey.clone(),
             headline_input: cfg.general.headline.clone(),
             idle_mins_input: (cfg.general.idle_auto_lock_secs / 60).to_string(),
+            share_card_style: true,
+            share_watermark: true,
             notice: None,
         }
     }
@@ -870,6 +880,31 @@ fn render_surface_lock_tab<'a>(
 ) -> Element<'a, ManagerAction> {
     let lock_opacity_pct = (data.config.display.opacity * 100.0).round() as u32;
 
+    let mut preview_btns = row![
+        styled_button(
+            "Preview Primary",
+            ButtonTone::Primary,
+            pal,
+            ManagerAction::OpenLockPreview,
+        ),
+        styled_button(
+            "Preview Secondary",
+            ButtonTone::Secondary,
+            pal,
+            ManagerAction::OpenSecondaryLockPreview,
+        ),
+    ]
+    .spacing(8);
+
+    if data.snapshot.status.monitors > 1 {
+        preview_btns = preview_btns.push(styled_button(
+            format!("All Screens ({})", data.snapshot.status.monitors),
+            ButtonTone::Tinted(pal.info),
+            pal,
+            ManagerAction::OpenAllLockPreviews,
+        ));
+    }
+
     let settings = card(
         column![
             row![
@@ -878,12 +913,7 @@ fn render_surface_lock_tab<'a>(
                     .font(FONT_SEMIBOLD)
                     .color(pal.text_muted),
                 space().width(Length::Fill),
-                styled_button(
-                    "Safe Preview Lock",
-                    ButtonTone::Primary,
-                    pal,
-                    ManagerAction::OpenLockPreview,
-                ),
+                preview_btns,
             ]
             .align_y(Alignment::Center),
             space().height(10),
@@ -994,10 +1024,18 @@ fn render_surface_lock_tab<'a>(
         pal,
     );
 
-    column![settings, module_composer, primary_picker, secondary_picker]
-        .spacing(16)
-        .width(Length::Fill)
-        .into()
+    let share_bar = render_share_bar(SurfaceKind::Lock, data, pal);
+
+    column![
+        settings,
+        share_bar,
+        module_composer,
+        primary_picker,
+        secondary_picker
+    ]
+    .spacing(16)
+    .width(Length::Fill)
+    .into()
 }
 
 fn render_surface_hud_tab<'a>(
@@ -1142,7 +1180,9 @@ fn render_surface_hud_tab<'a>(
         pal,
     );
 
-    column![controls, module_composer, picker]
+    let share_bar = render_share_bar(SurfaceKind::Hud, data, pal);
+
+    column![controls, share_bar, module_composer, picker]
         .spacing(16)
         .width(Length::Fill)
         .into()
@@ -1282,10 +1322,110 @@ fn render_surface_desktop_tab<'a>(
         pal,
     );
 
-    column![controls, module_composer, picker]
+    let share_bar = render_share_bar(SurfaceKind::Desktop, data, pal);
+
+    column![controls, share_bar, module_composer, picker]
         .spacing(16)
         .width(Length::Fill)
         .into()
+}
+
+fn render_share_bar<'a>(
+    surface: SurfaceKind,
+    data: &ManagerViewData<'a>,
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let (cta_label, subtitle) = match surface {
+        SurfaceKind::Lock => (
+            "Capture Lock Shot",
+            "Captures the live GPU framebuffer directly (works even with capture protection on), copies to clipboard (Ctrl+V), and saves PNG to Pictures\\Veil.",
+        ),
+        SurfaceKind::Hud => (
+            "Capture HUD Shot",
+            "Captures the live Floating HUD cleanly without drag handles, copies to clipboard (Ctrl+V), and saves PNG to Pictures\\Veil.",
+        ),
+        SurfaceKind::Desktop => (
+            "Capture Desktop Shot",
+            "Captures the live Desktop Board cleanly, copies to clipboard (Ctrl+V), and saves PNG to Pictures\\Veil.",
+        ),
+    };
+
+    let options_row = row![
+        row![
+            styled_toggler(
+                data.form.share_card_style,
+                pal,
+                ManagerAction::ToggleShareCardStyle,
+            ),
+            text("Share Card Frame")
+                .size(12)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text)
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        row![
+            styled_toggler(
+                data.form.share_watermark,
+                pal,
+                ManagerAction::ToggleShareWatermark,
+            ),
+            text("Veil Footer Watermark")
+                .size(12)
+                .color(if data.form.share_card_style {
+                    pal.text_secondary
+                } else {
+                    pal.text_muted
+                })
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+        space().width(Length::Fill),
+        styled_button(
+            "Open Shots",
+            ButtonTone::Ghost,
+            pal,
+            ManagerAction::OpenScreenshotsDir,
+        ),
+        styled_button(
+            cta_label,
+            ButtonTone::Tinted(pal.accent),
+            pal,
+            ManagerAction::CaptureSurface(surface),
+        ),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    card(
+        column![
+            row![
+                text("CAPTURE & SHARE")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                chip(
+                    if data.form.share_card_style {
+                        "Share Card PNG"
+                    } else {
+                        "1:1 Raw PNG"
+                    },
+                    pal,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+            text(subtitle).size(12).color(pal.text_muted),
+            options_row,
+        ]
+        .spacing(10)
+        .into(),
+        pal,
+        16.0,
+    )
 }
 
 fn render_appearance<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {

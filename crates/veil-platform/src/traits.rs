@@ -179,6 +179,16 @@ pub trait PlatformBackend: Send + Sync {
         Err(PlatformError::Unsupported("open_directory"))
     }
 
+    /// Copy an RGBA image directly into the OS clipboard so the user can paste (`Ctrl+V`) into apps.
+    fn copy_image_to_clipboard(
+        &self,
+        _rgba: &[u8],
+        _width: u32,
+        _height: u32,
+    ) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("copy_image_to_clipboard"))
+    }
+
     /// Convenience wrapper configuring a `Lock` overlay window.
     fn configure_overlay_window(
         &self,
