@@ -210,6 +210,20 @@ impl ManagerFormState {
             notice: None,
         }
     }
+
+    /// Re-synchronize all config-backed form fields from the latest effective `VeilConfig`
+    /// (called on `reload_config` and when reopening Control Center) without resetting
+    /// the active tab, monitor selection, or toast state.
+    pub fn sync_from_config(&mut self, cfg: &VeilConfig) {
+        self.lock_hotkey_input = cfg.general.lock_hotkey.clone();
+        self.hud_hotkey_input = cfg.general.hud_hotkey.clone();
+        self.desktop_hotkey_input = cfg.general.desktop_hotkey.clone();
+        self.headline_input = cfg.general.headline.clone();
+        self.idle_mins_input = (cfg.general.idle_auto_lock_secs / 60).to_string();
+        self.blackout_mins_input = cfg.display.blackout_after_mins.to_string();
+        self.pulse_interval_mins_input = cfg.display.pulse_interval_mins.to_string();
+        self.pulse_duration_secs_input = cfg.display.pulse_duration_secs.to_string();
+    }
 }
 
 pub struct ManagerViewData<'a> {
@@ -3624,4 +3638,69 @@ fn render_lock_display_content_card<'a>(
     }
 
     card(body.into(), pal, 18.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn form_state_initializes_and_syncs_screen_care_and_behavior_from_config() {
+        let initial_toml = r#"
+[general]
+headline = "INITIAL HEADLINE"
+idle_auto_lock_secs = 600
+lock_hotkey = "Ctrl+Alt+L"
+
+[display]
+screen_care_mode = "soft_blackout"
+blackout_after_mins = 5
+pulse_interval_mins = 10
+pulse_duration_secs = 120
+"#;
+        let cfg: VeilConfig = toml::from_str(initial_toml).expect("parse initial config");
+        let mut form = ManagerFormState::from_config(&cfg);
+        assert_eq!(form.headline_input, "INITIAL HEADLINE");
+        assert_eq!(form.idle_mins_input, "10");
+        assert_eq!(form.blackout_mins_input, "5");
+        assert_eq!(form.pulse_interval_mins_input, "10");
+        assert_eq!(form.pulse_duration_secs_input, "120");
+
+        // Navigate away and reload an externally edited config.toml -> all 8 form fields must
+        // update while preserving UI navigation state.
+        form.tab = ManagerTab::Surfaces;
+        form.surface_sub = SurfaceSubTab::Lock;
+        form.lock_monitor_target = LockMonitorTarget::SecondaryDefault;
+
+        let reloaded_toml = r#"
+[general]
+headline = "UPDATED HEADLINE"
+idle_auto_lock_secs = 900
+lock_hotkey = "Ctrl+Shift+L"
+hud_hotkey = "Ctrl+Shift+H"
+desktop_hotkey = "Ctrl+Shift+D"
+
+[display]
+screen_care_mode = "soft_blackout"
+blackout_after_mins = 12
+pulse_interval_mins = 15
+pulse_duration_secs = 45
+"#;
+        let reloaded: VeilConfig = toml::from_str(reloaded_toml).expect("parse reloaded config");
+        form.sync_from_config(&reloaded);
+
+        assert_eq!(form.headline_input, "UPDATED HEADLINE");
+        assert_eq!(form.idle_mins_input, "15");
+        assert_eq!(form.lock_hotkey_input, "Ctrl+Shift+L");
+        assert_eq!(form.hud_hotkey_input, "Ctrl+Shift+H");
+        assert_eq!(form.desktop_hotkey_input, "Ctrl+Shift+D");
+        assert_eq!(form.blackout_mins_input, "12");
+        assert_eq!(form.pulse_interval_mins_input, "15");
+        assert_eq!(form.pulse_duration_secs_input, "45");
+        assert_eq!(form.tab, ManagerTab::Surfaces);
+        assert_eq!(
+            form.lock_monitor_target,
+            LockMonitorTarget::SecondaryDefault
+        );
+    }
 }

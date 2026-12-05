@@ -1263,8 +1263,9 @@ impl VeilDaemon {
                     .idle_mins_input
                     .trim()
                     .parse()
-                    .unwrap_or(0);
+                    .unwrap_or(self.config.general.idle_auto_lock_secs / 60);
                 self.config.general.idle_auto_lock_secs = mins.saturating_mul(60);
+                self.manager_form.idle_mins_input = mins.to_string();
                 let _ = self.config.save(&self.config_path);
                 self.manager_form.notice =
                     Some(("Saved Lock Screen headline & idle policy".into(), false));
@@ -1301,21 +1302,21 @@ impl VeilDaemon {
                     .blackout_mins_input
                     .trim()
                     .parse::<u32>()
-                    .unwrap_or(5)
+                    .unwrap_or(self.config.display.blackout_after_mins)
                     .clamp(1, 120);
                 let pulse_interval = self
                     .manager_form
                     .pulse_interval_mins_input
                     .trim()
                     .parse::<u32>()
-                    .unwrap_or(0)
+                    .unwrap_or(self.config.display.pulse_interval_mins)
                     .min(240);
                 let pulse_duration = self
                     .manager_form
                     .pulse_duration_secs_input
                     .trim()
                     .parse::<u32>()
-                    .unwrap_or(20)
+                    .unwrap_or(self.config.display.pulse_duration_secs)
                     .clamp(5, 300);
 
                 self.config.display.blackout_after_mins = blackout_mins;
@@ -2084,6 +2085,8 @@ impl VeilDaemon {
                 return window::gain_focus(id);
             }
         }
+        // Re-sync form inputs from effective config when freshly opening/reopening Control Center.
+        self.manager_form.sync_from_config(&self.config);
         let settings = window::Settings {
             size: Size::new(1080.0, 720.0),
             position: window::Position::Centered,
@@ -3206,7 +3209,18 @@ impl VeilDaemon {
                         cfg.general.keep_awake_display,
                     );
                 }
+                let hotkeys_changed = cfg.general.lock_hotkey != self.config.general.lock_hotkey
+                    || cfg.general.hud_hotkey != self.config.general.hud_hotkey
+                    || cfg.general.desktop_hotkey != self.config.general.desktop_hotkey;
                 self.config = cfg;
+                self.manager_form.sync_from_config(&self.config);
+                if hotkeys_changed {
+                    self.hub.emit(HubEvent::HotkeysUpdated {
+                        lock_hotkey: self.config.general.lock_hotkey.clone(),
+                        hud_hotkey: self.config.general.hud_hotkey.clone(),
+                        desktop_hotkey: self.config.general.desktop_hotkey.clone(),
+                    });
+                }
                 self.refresh_cached_state();
                 let notice_msg = format!("Reloaded config.toml and theme `{}`", self.theme.name);
                 self.manager_form.notice = Some((notice_msg.clone(), false));

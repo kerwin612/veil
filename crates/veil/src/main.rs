@@ -1299,8 +1299,22 @@ async fn run_cli_command(
             }
         }
         Commands::Quit => {
-            let resp = send_request(&pipe, IpcRequest::Shutdown, token).await?;
+            let resp = send_request(&pipe, IpcRequest::Shutdown, token.clone()).await?;
+            let ok = matches!(resp, IpcResponse::Ok { .. });
             print_response(resp)?;
+            if ok {
+                // Wait for the daemon's IPC pipe to close so an immediate restart (`veil quit && veil`)
+                // never races the single-instance guard against the exiting process.
+                for _ in 0..30 {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    if send_request(&pipe, IpcRequest::Ping, token.clone())
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
         }
     }
 
