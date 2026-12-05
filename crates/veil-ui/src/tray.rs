@@ -115,7 +115,11 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
                     };
                     rebind_hotkeys(&hotkey_manager, &mut bound, &next, &hub);
                 }
-                Ok(HubEvent::ShutdownRequested) => return,
+                Ok(HubEvent::ShutdownRequested) => {
+                    if !hub.is_locked() {
+                        return;
+                    }
+                }
                 Ok(_) => continue,
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
                 Err(_) => break,
@@ -128,7 +132,6 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
                 button_state: MouseButtonState::Up,
                 ..
             } = ev
-                && !hub.is_locked()
             {
                 hub.emit(HubEvent::OpenManagerRequested);
             }
@@ -136,13 +139,9 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
 
         while let Ok(ev) = menu_rx.try_recv() {
             if ev.id == item_open_manager.id() {
-                if !hub.is_locked() {
-                    hub.emit(HubEvent::OpenManagerRequested);
-                }
+                hub.emit(HubEvent::OpenManagerRequested);
             } else if ev.id == item_preview_lock.id() {
-                if !hub.is_locked() {
-                    hub.emit(HubEvent::PreviewLockRequested);
-                }
+                hub.emit(HubEvent::PreviewLockRequested);
             } else if ev.id == item_lock_ghost.id() {
                 hub.emit(HubEvent::LockRequested {
                     mode: LockMode::Ghost,
@@ -170,9 +169,12 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
                 hub.set_keep_awake(!current);
             } else if ev.id == item_reload.id() {
                 hub.emit(HubEvent::ConfigReloadRequested);
-            } else if ev.id == item_quit.id() && !hub.is_locked() {
+            } else if ev.id == item_quit.id() {
+                let was_locked = hub.is_locked();
                 hub.emit(HubEvent::ShutdownRequested);
-                return;
+                if !was_locked {
+                    return;
+                }
             }
         }
 

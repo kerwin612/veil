@@ -587,6 +587,27 @@ fn start_daemon(
                         &disabled_plugins,
                     );
                     host.start_all().await;
+
+                    // Cleanly stop all plugin child processes when Veil shuts down.
+                    let mut shutdown_rx = ipc_hub.subscribe();
+                    let shutdown_hub = ipc_hub.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            match shutdown_rx.recv().await {
+                                Ok(veil_core::HubEvent::ShutdownRequested)
+                                    if !shutdown_hub.is_locked() =>
+                                {
+                                    host.stop_all().await;
+                                    break;
+                                }
+                                Ok(_)
+                                | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                    continue;
+                                }
+                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                            }
+                        }
+                    });
                 }
 
                 if let Err(err) = serve_ipc(pipe_name, ipc_hub, default_mode, auth_token).await {

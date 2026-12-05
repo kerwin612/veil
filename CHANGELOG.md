@@ -4,7 +4,14 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Official `plugins/away-notice/` Declarative Plugin**: Zero-code large-print Away Notice Board (`away-notice:banner` composable module + `away-notice:lock` full-screen layout) driven live via `custom/notice/*`.
+- Generic `{{channel.<namespace>.<key>|<fallback>}}` template default-value syntax (with empty-string collapse) for declarative layouts & modules.
+- Dedicated **Quit Veil** button in Control Center sidebar footer.
+
 ### Fixed & Changed
+- Fixed tray **Quit Veil** reliability: cleanly stops all `PluginHost` child processes, releases Keep-Awake, closes all open windows before `iced::exit()`, and adds a shutdown failsafe for RDP/DX12 teardown; when locked, displays clear lock-screen feedback instead of failing silently.
+- Audited and eliminated silent no-op UI actions: trying to lock without a password now automatically opens Control Center on the **Security & Hotkeys** tab with a warning banner; config reload errors, Keep-Awake toggles, input-gate errors, and plugins-folder open errors all surface visible feedback.
 - Fixed cross-platform CI (`ubuntu-latest` / `macos-latest` clippy warnings and `windows-latest` Cargo test binary plugin staging).
 - Refined README, repo metadata, and docs to focus on core Ghost-Surface & AI Agent value proposition.
 - Added [RELEASING.md](RELEASING.md) release SOP, versioning contract, and evolution roadmap.

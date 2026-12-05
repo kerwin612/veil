@@ -5,7 +5,9 @@
 //!   persisted multi-monitor-clamped bounds, and live opacity updates
 
 use crate::design::{FONT_SEMIBOLD, Palette, build_app_icon_rgba, status_dot, with_alpha};
-use crate::manager::{ManagerAction, ManagerFormState, ManagerViewData, render_manager};
+use crate::manager::{
+    ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, render_manager,
+};
 use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
 use crate::view::{SurfaceUiEvent, ViewContext, render_surface};
 use crate::watcher::spawn_config_watcher;
@@ -936,7 +938,10 @@ impl VeilDaemon {
             ManagerAction::OpenPluginsDir => {
                 if let Some(dir) = self.config_path.parent().map(|p| p.join("plugins")) {
                     let _ = std::fs::create_dir_all(&dir);
-                    let _ = self.backend.open_directory(&dir);
+                    if let Err(err) = self.backend.open_directory(&dir) {
+                        self.manager_form.notice =
+                            Some((format!("Could not open {}: {err}", dir.display()), true));
+                    }
                 }
                 Task::none()
             }
@@ -1102,6 +1107,10 @@ impl VeilDaemon {
             ManagerAction::DismissNotice => {
                 self.manager_form.notice = None;
                 Task::none()
+            }
+            ManagerAction::QuitApp => {
+                self.hub.emit(HubEvent::ShutdownRequested);
+                self.perform_shutdown()
             }
         }
     }
@@ -1274,6 +1283,8 @@ impl VeilDaemon {
                 if !self.locked {
                     self.open_manager_window()
                 } else {
+                    self.feedback = "Screen is locked — enter your password to unlock first".into();
+                    self.feedback_is_error = true;
                     Task::none()
                 }
             }
@@ -1281,6 +1292,8 @@ impl VeilDaemon {
                 if !self.locked {
                     self.open_lock_preview_window()
                 } else {
+                    self.feedback = "Screen is already locked".into();
+                    self.feedback_is_error = false;
                     Task::none()
                 }
             }
@@ -1297,6 +1310,24 @@ impl VeilDaemon {
                 let _ = self
                     .backend
                     .set_keep_awake(enabled, self.config.general.keep_awake_display);
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "veil".into(),
+                    level: LogLevel::Info,
+                    message: if enabled {
+                        "Keep-Awake enabled (system & display stay active)".into()
+                    } else {
+                        "Keep-Awake disabled".into()
+                    },
+                });
+                self.manager_form.notice = Some((
+                    if enabled {
+                        "Keep-Awake enabled".into()
+                    } else {
+                        "Keep-Awake disabled".into()
+                    },
+                    false,
+                ));
                 self.refresh_cached_state();
                 Task::none()
             }
@@ -1325,14 +1356,7 @@ impl VeilDaemon {
                 Task::none()
             }
             HubEvent::ConfigReloadRequested => self.reload_config(),
-            HubEvent::ShutdownRequested => {
-                if self.locked {
-                    warn!("ignoring shutdown request while locked");
-                    Task::none()
-                } else {
-                    iced::exit()
-                }
-            }
+            HubEvent::ShutdownRequested => self.perform_shutdown(),
         }
     }
 
@@ -1569,8 +1593,9 @@ impl VeilDaemon {
 
         if self.config.security.password_hash.is_none() {
             warn!("refusing to lock: no password configured yet");
+            self.manager_form.tab = ManagerTab::Security;
             self.manager_form.notice = Some((
-                "Cannot lock: set a password in Security & Hotkeys first!".into(),
+                "Cannot lock yet: set a lock password below first (or run `veil passwd`).".into(),
                 true,
             ));
             self.hub.push_log(LogEntry {
@@ -1581,7 +1606,7 @@ impl VeilDaemon {
                     "Cannot lock: no password configured. Set one in Security tab or `veil passwd`."
                         .into(),
             });
-            return Task::none();
+            return self.open_manager_window();
         }
 
         self.hud_editing = false;
@@ -1615,7 +1640,15 @@ impl VeilDaemon {
                 if let Some(wd) = self.watchdog.take() {
                     wd.disarm();
                 }
-                return Task::none();
+                self.manager_form.notice =
+                    Some((format!("Cannot engage lock screen: {err}"), true));
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "security".into(),
+                    level: LogLevel::Error,
+                    message: format!("Failed to install input gate: {err}"),
+                });
+                return self.open_manager_window();
             }
         }
 
@@ -1799,6 +1832,14 @@ impl VeilDaemon {
                 }
                 self.config = cfg;
                 self.refresh_cached_state();
+                let notice_msg = format!("Reloaded config.toml and theme `{}`", self.theme.name);
+                self.manager_form.notice = Some((notice_msg.clone(), false));
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "veil".into(),
+                    level: LogLevel::Info,
+                    message: notice_msg,
+                });
                 info!(theme = %self.theme.name, "reloaded Veil config, surfaces, and theme");
                 if !self.locked {
                     return self.sync_unlocked_surfaces();
@@ -1806,9 +1847,51 @@ impl VeilDaemon {
             }
             Err(err) => {
                 warn!(%err, "failed to reload config.toml");
+                let err_msg = format!("Failed to reload config.toml: {err}");
+                self.manager_form.notice = Some((err_msg.clone(), true));
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "veil".into(),
+                    level: LogLevel::Error,
+                    message: err_msg,
+                });
+                if !self.locked {
+                    return self.open_manager_window();
+                }
             }
         }
         Task::none()
+    }
+
+    fn perform_shutdown(&mut self) -> Task<Message> {
+        if self.locked {
+            warn!("ignoring shutdown request while locked");
+            self.feedback = "Cannot quit while locked — enter your password to unlock first".into();
+            self.feedback_is_error = true;
+            self.hub.push_log(LogEntry {
+                timestamp: Utc::now(),
+                source: "security".into(),
+                level: LogLevel::Warn,
+                message: "Blocked quit request while screen is locked".into(),
+            });
+            return Task::none();
+        }
+
+        let _ = self.backend.set_keep_awake(false, false);
+
+        // Failsafe: if winit/wgpu DX12 teardown stalls (e.g. over RDP display drivers),
+        // guarantee clean process exit after allowing PluginHost & Iced teardown to finish.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(1200));
+            std::process::exit(0);
+        });
+
+        let close_tasks: Vec<Task<Message>> = self
+            .windows
+            .drain()
+            .map(|(id, _)| window::close(id))
+            .collect();
+        Task::batch(close_tasks).chain(iced::exit())
     }
 }
 
