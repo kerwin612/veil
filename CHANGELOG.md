@@ -4,6 +4,8 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-05
+
 ### Added
 - **`veil capture <lock|hud|desktop> [--secondary] [--raw] [--no-watermark] [--out <path>]` CLI Command**: Trigger GPU surface capture directly from scripts or AI agents (works both while unlocked via temporary Safe Lock Preview and while actively locked) and prints the saved PNG path.
 - **Generic Declarative Plugin Controls (`[[controls]]`) & Multi-Source `SlotChannelFeed`**:
