@@ -4,6 +4,8 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-05
+
 ### Added & Improved
 - **Automatic N-Monitor Lock Screen Support (`1..N` Displays) & 100% Symmetric `Modular` / `Standalone Preset` per Display**:
   - Automatically detects all connected physical monitors (`Display 1 · Primary`, `Display 2`, `Display 3`, `Display 4`, …) — or shows `Display 1 · Primary` + `Extra Monitors (Default)` on single-display PCs.
