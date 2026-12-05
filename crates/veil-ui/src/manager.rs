@@ -1064,22 +1064,15 @@ fn render_surface_lock_tab<'a>(
         18.0,
     );
 
-    let module_composer = render_module_composer(
+    let primary_content = render_surface_content_card(
+        "PRIMARY MONITOR CONTENT",
         SurfaceKind::Lock,
         &data.active_layouts.lock_primary,
         BUILTIN_LOCK_DEFAULT,
         data.lock_modules,
         data.modules,
-        data.plugins,
-        pal,
-    );
-
-    let primary_picker = render_layout_picker(
-        "PRIMARY MONITOR LAYOUT",
-        SurfaceKind::Lock,
-        MonitorRole::Primary,
-        &data.active_layouts.lock_primary,
         data.layouts,
+        data.plugins,
         pal,
     );
 
@@ -1098,10 +1091,9 @@ fn render_surface_lock_tab<'a>(
 
     column![
         settings,
+        primary_content,
         screen_care,
         share_bar,
-        module_composer,
-        primary_picker,
         secondary_picker
     ]
     .spacing(16)
@@ -1411,28 +1403,21 @@ fn render_surface_hud_tab<'a>(
         18.0,
     );
 
-    let module_composer = render_module_composer(
+    let hud_content = render_surface_content_card(
+        "FLOATING HUD CONTENT",
         SurfaceKind::Hud,
         &data.active_layouts.hud,
         BUILTIN_HUD_DEFAULT,
         data.hud_modules,
         data.modules,
-        data.plugins,
-        pal,
-    );
-
-    let picker = render_layout_picker(
-        "FLOATING HUD LAYOUT",
-        SurfaceKind::Hud,
-        MonitorRole::Primary,
-        &data.active_layouts.hud,
         data.layouts,
+        data.plugins,
         pal,
     );
 
     let share_bar = render_share_bar(SurfaceKind::Hud, data, pal);
 
-    column![controls, share_bar, module_composer, picker]
+    column![controls, hud_content, share_bar]
         .spacing(16)
         .width(Length::Fill)
         .into()
@@ -1554,28 +1539,21 @@ fn render_surface_desktop_tab<'a>(
         18.0,
     );
 
-    let module_composer = render_module_composer(
+    let desktop_content = render_surface_content_card(
+        "DESKTOP BOARD CONTENT",
         SurfaceKind::Desktop,
         &data.active_layouts.desktop,
         BUILTIN_DESKTOP_DEFAULT,
         data.desktop_modules,
         data.modules,
-        data.plugins,
-        pal,
-    );
-
-    let picker = render_layout_picker(
-        "DESKTOP BOARD LAYOUT",
-        SurfaceKind::Desktop,
-        MonitorRole::Primary,
-        &data.active_layouts.desktop,
         data.layouts,
+        data.plugins,
         pal,
     );
 
     let share_bar = render_share_bar(SurfaceKind::Desktop, data, pal);
 
-    column![controls, share_bar, module_composer, picker]
+    column![controls, desktop_content, share_bar]
         .spacing(16)
         .width(Length::Fill)
         .into()
@@ -2764,236 +2742,366 @@ fn color_swatch<'a>(col: Color) -> Element<'a, ManagerAction> {
         .into()
 }
 
+/// Unified surface content selector with explicit two-mode hierarchy:
+/// - `Modular`: freely mix, toggle, and reorder built-in & plugin modules.
+/// - `Standalone Preset`: replace the entire surface with one dedicated layout (hides dead module toggles).
 #[allow(clippy::too_many_arguments)]
-fn render_module_composer<'a>(
+fn render_surface_content_card<'a>(
+    title: &'a str,
     surface: SurfaceKind,
     active_layout_id: &'a str,
     composable_default_id: &'a str,
     ordered: &'a [SurfaceModuleConfig],
     registry: &'a [ModuleSummaryDto],
+    layouts: &'a [LayoutSummaryDto],
     plugins: &'a [PluginStatusDto],
     pal: Palette,
 ) -> Element<'a, ManagerAction> {
-    let using_default = active_layout_id == composable_default_id;
-    let total = ordered.len();
+    let is_modular = active_layout_id == composable_default_id;
+    let standalone_layouts: Vec<&LayoutSummaryDto> = layouts
+        .iter()
+        .filter(|l| l.surface == surface && l.id != composable_default_id)
+        .collect();
+    let enabled_count = ordered.iter().filter(|m| m.enabled).count();
 
-    let mut body = Column::new().spacing(10).width(Length::Fill);
+    let first_standalone_id = standalone_layouts
+        .first()
+        .map(|l| l.id.clone())
+        .unwrap_or_else(|| active_layout_id.to_string());
 
-    body = body.push(
-        row![
-            column![
-                text("CONTENT MODULES · ORDER & VISIBILITY")
-                    .size(11)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text_muted),
-                text(if surface == SurfaceKind::Lock {
-                    "Reorder and toggle built-in or plugin modules. The #1 enabled module fills the wide left column."
+    let mut mode_pills = row![styled_button(
+        "Modular",
+        if is_modular {
+            ButtonTone::Primary
+        } else {
+            ButtonTone::Secondary
+        },
+        pal,
+        ManagerAction::UseLayout {
+            surface,
+            role: MonitorRole::Primary,
+            layout_id: composable_default_id.into(),
+        },
+    )]
+    .spacing(8);
+
+    if !standalone_layouts.is_empty() {
+        mode_pills = mode_pills.push(styled_button(
+            "Standalone Preset",
+            if !is_modular {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Secondary
+            },
+            pal,
+            ManagerAction::UseLayout {
+                surface,
+                role: MonitorRole::Primary,
+                layout_id: if is_modular {
+                    first_standalone_id
                 } else {
-                    "Reorder and toggle built-in or plugin modules stacked inside this surface (changes apply live)."
-                })
-                .size(12)
+                    active_layout_id.to_string()
+                },
+            },
+        ));
+    }
+
+    let mode_chip = if is_modular {
+        format!("Modular · {enabled_count} active")
+    } else {
+        let name = standalone_layouts
+            .iter()
+            .find(|l| l.id == active_layout_id)
+            .map(|l| l.name.as_str())
+            .unwrap_or(active_layout_id);
+        format!("Preset · {name}")
+    };
+
+    let mut body = Column::new().spacing(12).width(Length::Fill).push(
+        row![
+            text(title)
+                .size(11)
+                .font(FONT_SEMIBOLD)
                 .color(pal.text_muted),
-            ]
-            .spacing(3)
-            .width(Length::Fill),
-            styled_button(
-                "Reset Order",
-                ButtonTone::Ghost,
-                pal,
-                ManagerAction::ResetSurfaceModules(surface),
-            ),
+            chip(mode_chip, pal),
+            space().width(Length::Fill),
+            mode_pills,
         ]
-        .spacing(12)
+        .spacing(8)
         .align_y(Alignment::Center)
         .width(Length::Fill),
     );
 
-    if !using_default {
+    if is_modular {
+        let total = ordered.len();
         body = body.push(
-            container(
+            row![
+                text(if surface == SurfaceKind::Lock {
+                    "Freely toggle and reorder built-in & plugin modules. With 4+ active modules, Veil balances them across both columns automatically."
+                } else {
+                    "Freely toggle and reorder built-in & plugin modules stacked inside this surface (changes apply live)."
+                })
+                .size(12)
+                .color(pal.text_muted)
+                .width(Length::Fill),
+                styled_button(
+                    "Reset Order",
+                    ButtonTone::Ghost,
+                    pal,
+                    ManagerAction::ResetSurfaceModules(surface),
+                ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        );
+
+        let first_enabled_idx = ordered.iter().position(|m| m.enabled);
+        let mut rows = Column::new().spacing(8).width(Length::Fill);
+
+        for (idx, entry) in ordered.iter().enumerate() {
+            let meta = registry.iter().find(|m| m.id == entry.id);
+            let name = meta.map(|m| m.name.as_str()).unwrap_or(entry.id.as_str());
+            let desc = meta.map(|m| m.description.as_str()).unwrap_or("");
+            let provider = meta.map(|m| m.provider.as_str()).unwrap_or("plugin");
+
+            let mut title_row = row![
+                chip(format!("#{}", idx + 1), pal),
+                text(name)
+                    .size(13)
+                    .font(FONT_SEMIBOLD)
+                    .color(if entry.enabled {
+                        pal.text
+                    } else {
+                        pal.text_muted
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            if provider != "builtin" {
+                title_row = title_row.push(badge(provider, pal.accent));
+            }
+            if surface == SurfaceKind::Lock && enabled_count <= 3 && Some(idx) == first_enabled_idx
+            {
+                title_row = title_row.push(badge("PRIMARY COL", pal.info));
+            }
+
+            let up_btn: Element<'a, ManagerAction> = if idx > 0 {
+                styled_button(
+                    "↑",
+                    ButtonTone::Secondary,
+                    pal,
+                    ManagerAction::MoveSurfaceModule {
+                        surface,
+                        id: entry.id.clone(),
+                        delta: -1,
+                    },
+                )
+            } else {
+                container(
+                    text("↑")
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(with_alpha(pal.text_muted, 0.35))
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding(Padding::from([8, 14]))
+                .into()
+            };
+
+            let down_btn: Element<'a, ManagerAction> = if idx + 1 < total {
+                styled_button(
+                    "↓",
+                    ButtonTone::Secondary,
+                    pal,
+                    ManagerAction::MoveSurfaceModule {
+                        surface,
+                        id: entry.id.clone(),
+                        delta: 1,
+                    },
+                )
+            } else {
+                container(
+                    text("↓")
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(with_alpha(pal.text_muted, 0.35))
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding(Padding::from([8, 14]))
+                .into()
+            };
+
+            let has_controls = provider != "builtin"
+                && plugins
+                    .iter()
+                    .any(|p| p.id == provider && !p.controls.is_empty());
+
+            let mut mod_controls = Row::new().spacing(6).align_y(Alignment::Center);
+            if has_controls && entry.enabled {
+                mod_controls = mod_controls.push(styled_button(
+                    "Input",
+                    ButtonTone::Tinted(pal.accent),
+                    pal,
+                    ManagerAction::OpenPluginControls(provider.to_string()),
+                ));
+            }
+            let mod_id = entry.id.clone();
+            mod_controls = mod_controls
+                .push(up_btn)
+                .push(down_btn)
+                .push(space().width(4))
+                .push(styled_toggler(entry.enabled, pal, move |val| {
+                    ManagerAction::ToggleSurfaceModule {
+                        surface,
+                        id: mod_id.clone(),
+                        enabled: val,
+                    }
+                }));
+
+            let item = container(
                 row![
-                    status_dot(pal.warn, 6.5),
-                    text("Currently using a custom whole-surface layout. Switch to the Composable Default layout to apply this module order.")
-                        .size(12)
-                        .color(pal.warn)
-                        .width(Length::Fill),
-                    styled_button(
-                        "Use Default Layout",
-                        ButtonTone::Tinted(pal.warn),
-                        pal,
-                        ManagerAction::UseLayout {
-                            surface,
-                            role: MonitorRole::Primary,
-                            layout_id: composable_default_id.into(),
-                        },
-                    ),
+                    column![
+                        title_row,
+                        text(desc).size(11.5).color(if entry.enabled {
+                            pal.text_secondary
+                        } else {
+                            pal.text_muted
+                        }),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                    mod_controls,
                 ]
-                .spacing(10)
+                .spacing(12)
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
             )
             .padding(Padding::from([10, 12]))
             .width(Length::Fill)
             .style(move |_| container::Style {
-                background: Some(with_alpha(pal.warn, 0.10).into()),
+                background: Some(
+                    if entry.enabled {
+                        with_alpha(pal.elevated, 0.62)
+                    } else {
+                        with_alpha(pal.elevated, 0.25)
+                    }
+                    .into(),
+                ),
                 border: Border {
-                    color: with_alpha(pal.warn, 0.35),
+                    color: if entry.enabled {
+                        pal.border_subtle
+                    } else {
+                        with_alpha(pal.border_subtle, 0.5)
+                    },
                     width: 1.0,
-                    radius: 9.0.into(),
+                    radius: 10.0.into(),
                 },
                 ..Default::default()
-            }),
+            });
+
+            rows = rows.push(item);
+        }
+
+        body = body.push(rows);
+    } else {
+        body = body.push(
+            text("Replaces this surface with one dedicated layout. Switch back to Modular anytime to mix multiple modules together.")
+                .size(12)
+                .color(pal.text_muted),
         );
-    }
 
-    let first_enabled_idx = ordered.iter().position(|m| m.enabled);
-    let mut rows = Column::new().spacing(8).width(Length::Fill);
+        let mut list = Column::new().spacing(8).width(Length::Fill);
+        for l in standalone_layouts {
+            let is_active = l.id == active_layout_id;
+            let has_controls = l.provider != "builtin"
+                && plugins
+                    .iter()
+                    .any(|p| p.id == l.provider && !p.controls.is_empty());
 
-    for (idx, entry) in ordered.iter().enumerate() {
-        let meta = registry.iter().find(|m| m.id == entry.id);
-        let name = meta.map(|m| m.name.as_str()).unwrap_or(entry.id.as_str());
-        let desc = meta.map(|m| m.description.as_str()).unwrap_or("");
-        let provider = meta.map(|m| m.provider.as_str()).unwrap_or("plugin");
-
-        let mut title_row = row![
-            chip(format!("#{}", idx + 1), pal),
-            text(name)
-                .size(13)
-                .font(FONT_SEMIBOLD)
-                .color(if entry.enabled {
-                    pal.text
-                } else {
-                    pal.text_muted
-                }),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-
-        if provider != "builtin" {
-            title_row = title_row.push(badge(provider, pal.accent));
-        }
-        if surface == SurfaceKind::Lock && Some(idx) == first_enabled_idx {
-            title_row = title_row.push(badge("PRIMARY COL", pal.info));
-        }
-
-        let up_btn: Element<'a, ManagerAction> = if idx > 0 {
-            styled_button(
-                "↑",
-                ButtonTone::Secondary,
-                pal,
-                ManagerAction::MoveSurfaceModule {
-                    surface,
-                    id: entry.id.clone(),
-                    delta: -1,
-                },
-            )
-        } else {
-            container(
-                text("↑")
-                    .size(13)
-                    .font(FONT_SEMIBOLD)
-                    .color(with_alpha(pal.text_muted, 0.35))
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding(Padding::from([8, 14]))
-            .into()
-        };
-
-        let down_btn: Element<'a, ManagerAction> = if idx + 1 < total {
-            styled_button(
-                "↓",
-                ButtonTone::Secondary,
-                pal,
-                ManagerAction::MoveSurfaceModule {
-                    surface,
-                    id: entry.id.clone(),
-                    delta: 1,
-                },
-            )
-        } else {
-            container(
-                text("↓")
-                    .size(13)
-                    .font(FONT_SEMIBOLD)
-                    .color(with_alpha(pal.text_muted, 0.35))
-                    .wrapping(text::Wrapping::None),
-            )
-            .padding(Padding::from([8, 14]))
-            .into()
-        };
-
-        let has_controls = provider != "builtin"
-            && plugins
-                .iter()
-                .any(|p| p.id == provider && !p.controls.is_empty());
-
-        let mut mod_controls = Row::new().spacing(6).align_y(Alignment::Center);
-        if has_controls && entry.enabled {
-            mod_controls = mod_controls.push(styled_button(
-                "Input",
-                ButtonTone::Tinted(pal.accent),
-                pal,
-                ManagerAction::OpenPluginControls(provider.to_string()),
-            ));
-        }
-        let mod_id = entry.id.clone();
-        mod_controls = mod_controls
-            .push(up_btn)
-            .push(down_btn)
-            .push(space().width(4))
-            .push(styled_toggler(entry.enabled, pal, move |val| {
-                ManagerAction::ToggleSurfaceModule {
-                    surface,
-                    id: mod_id.clone(),
-                    enabled: val,
-                }
-            }));
-
-        let item = container(
-            row![
-                column![
-                    title_row,
-                    text(desc).size(11.5).color(if entry.enabled {
-                        pal.text_secondary
+            let select_btn = button(
+                row![
+                    status_dot(if is_active { pal.accent } else { pal.border }, 8.0),
+                    column![
+                        text(l.name.as_str())
+                            .size(14)
+                            .font(FONT_SEMIBOLD)
+                            .color(pal.text),
+                        row![
+                            chip(l.id.as_str(), pal),
+                            text(format!("by {}", l.provider))
+                                .size(11)
+                                .color(pal.text_muted),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(4),
+                    space().width(Length::Fill),
+                    if is_active {
+                        badge("ACTIVE", pal.accent)
                     } else {
-                        pal.text_muted
-                    }),
+                        text("Select").size(12).color(pal.text_muted).into()
+                    },
                 ]
-                .spacing(3)
+                .spacing(12)
+                .align_y(Alignment::Center)
                 .width(Length::Fill),
-                mod_controls,
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .padding(Padding::from([10, 12]))
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(
-                if entry.enabled {
-                    with_alpha(pal.elevated, 0.62)
+            )
+            .width(Length::Fill)
+            .padding(12)
+            .style(move |_t, status| {
+                let bg = if is_active {
+                    with_alpha(pal.accent, 0.11)
+                } else if matches!(status, button::Status::Hovered) {
+                    lighten(pal.elevated, 0.03)
                 } else {
-                    with_alpha(pal.elevated, 0.25)
+                    with_alpha(pal.elevated, 0.5)
+                };
+                button::Style {
+                    background: Some(bg.into()),
+                    text_color: pal.text,
+                    border: Border {
+                        color: if is_active {
+                            with_alpha(pal.accent, 0.65)
+                        } else {
+                            pal.border_subtle
+                        },
+                        width: 1.0,
+                        radius: 10.0.into(),
+                    },
+                    ..Default::default()
                 }
-                .into(),
-            ),
-            border: Border {
-                color: if entry.enabled {
-                    pal.border_subtle
-                } else {
-                    with_alpha(pal.border_subtle, 0.5)
-                },
-                width: 1.0,
-                radius: 10.0.into(),
-            },
-            ..Default::default()
-        });
+            })
+            .on_press(ManagerAction::UseLayout {
+                surface,
+                role: MonitorRole::Primary,
+                layout_id: l.id.clone(),
+            });
 
-        rows = rows.push(item);
+            if is_active && has_controls {
+                list = list.push(
+                    row![
+                        select_btn,
+                        styled_button(
+                            "Input",
+                            ButtonTone::Tinted(pal.accent),
+                            pal,
+                            ManagerAction::OpenPluginControls(l.provider.clone()),
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                );
+            } else {
+                list = list.push(select_btn);
+            }
+        }
+        body = body.push(list);
     }
 
-    body = body.push(rows);
     card(body.into(), pal, 18.0)
 }
 

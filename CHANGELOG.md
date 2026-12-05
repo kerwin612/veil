@@ -13,7 +13,8 @@ All notable changes to **Veil** will be documented in this file.
 - **Lock Screen Care & OLED Protection (`Always On` / `Soft Blackout`)**: Pure `#000000` software blackout after configurable physical inactivity (default off; 100% agent-safe — Windows display, DWM, Computer-Use agents, and Remote Desktop stay awake while OLED pixels turn off), instant wake on physical mouse/keyboard touch (ignoring `INJECTED` agent/RDP input), optional **Periodic Pulse** wake schedule, **Auto-Wake on Agent Attention**, **OLED Pixel Shift** (±12px micro-drift every minute), and an opt-in **Allow OS Hardware Display Sleep (CLI Agents Only)** toggle.
 
 ### Fixed
-- Replaced the layout-shifting top notice banner in Control Center with an auto-dismissing **floating bottom-right Toast overlay** (`0px` layout jump when toggling settings or saving forms).
+- **Unified `Modular` vs `Standalone Preset` Surface Content IA**: Eliminated the confusing overlap between module toggles and whole-surface layouts across Lock, HUD, and Desktop — switching to a Standalone Preset cleanly hides inactive module toggles (and exposes a direct **`Input`** button on presets whose plugin declares controls), while `Modular` mode balances 4+ enabled modules across both Lock Screen columns.
+- Replaced the layout-shifting top notice banner in Control Center with an auto-dismissing **floating bottom-right Toast overlay** (`0px` layout jump when toggling settings or saving forms) and fixed Iced `Scrollable` state preservation with permanent `Stack` slots.
 - Exempted Veil's Windows Lock window from DWM Aero Peek (`DWMWA_EXCLUDED_FROM_PEEK` + `DWMWA_DISALLOW_PEEK`) so hovering over taskbar thumbnails in a remote session cannot fade or hide the physical lock shield.
 
 ## [0.1.3] - 2026-12-05
