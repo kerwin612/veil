@@ -1,7 +1,6 @@
 type = "slot_channel_feed"
 namespace = "notice"
-title = "NOTICE BOARD"
-empty_text = "No notices yet · click Input → to post yours, or run: veil channel publish notice <source> '\"Message\"'"
+empty_text = "No notices yet · click Input to post yours, or run: veil channel publish notice <source> '\"Message\"'"
 max_items = 6
-hero_size = 22.0
+hero_size = 20.0
 item_size = 13.5

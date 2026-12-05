@@ -141,10 +141,34 @@ pub fn compose_lock_document(
             let id = enabled_ids[0];
             build_lock_hero_column(id, registry, 100)
         }
-        _ => {
+        2 | 3 => {
             let left = build_lock_hero_column(enabled_ids[0], registry, 62);
             let right_ids = &enabled_ids[1..];
             let right = build_lock_side_column(right_ids, registry, 38);
+            LayoutNode::Row {
+                spacing: 20.0,
+                padding: [0.0, 0.0],
+                width: LayoutLength::Fill,
+                height: LayoutLength::Fill,
+                align: LayoutAlign::Start,
+                children: vec![left, right],
+            }
+        }
+        _ => {
+            // Balance 4+ enabled modules across BOTH columns so plugin modules (e.g. Notice Board,
+            // Busy Coder) stay visible on one lock screen without overflowing off-screen.
+            let left_ids: Vec<&str> = enabled_ids
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &id)| (i % 2 == 0).then_some(id))
+                .collect();
+            let right_ids: Vec<&str> = enabled_ids
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &id)| (i % 2 == 1).then_some(id))
+                .collect();
+            let left = build_lock_side_column(&left_ids, registry, 54);
+            let right = build_lock_side_column(&right_ids, registry, 46);
             LayoutNode::Row {
                 spacing: 20.0,
                 padding: [0.0, 0.0],
@@ -364,7 +388,7 @@ fn build_lock_side_column(
                 "WIDGETS & METRICS".to_string(),
                 LayoutNode::SlotWidgetGrid {
                     max_items: Some(12),
-                    compact: false,
+                    compact: ids.len() >= 2,
                 },
             ),
             BUILTIN_MOD_LOGS => (
@@ -372,7 +396,7 @@ fn build_lock_side_column(
                 LayoutNode::SlotLogStream {
                     limit: 18,
                     filter_source: None,
-                    height: LayoutLength::Fixed(210.0),
+                    height: LayoutLength::Fixed(if ids.len() >= 3 { 150.0 } else { 200.0 }),
                 },
             ),
             other => {
