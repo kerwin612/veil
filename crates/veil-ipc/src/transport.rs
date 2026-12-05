@@ -3,7 +3,9 @@
 use crate::dispatcher::dispatch_envelope;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tracing::{debug, info};
+#[cfg(target_os = "windows")]
+use tracing::debug;
+use tracing::info;
 use veil_core::StateHub;
 use veil_protocol::{IpcRequest, IpcResponse, LockMode, RequestEnvelope};
 

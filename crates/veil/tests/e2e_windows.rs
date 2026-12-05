@@ -18,6 +18,14 @@ fn veil_exe() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_veil"))
 }
 
+fn plugin_bin(stem: &str) -> PathBuf {
+    let bin_name = format!("{stem}{}", std::env::consts::EXE_SUFFIX);
+    veil_exe()
+        .parent()
+        .expect("veil binary directory")
+        .join(bin_name)
+}
+
 fn workspace_plugins_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -80,6 +88,18 @@ async fn http_gateway_plugin_enforces_token_ingests_agents_and_blocks_privileged
     let gw_dir = tmp_root.join("http-gateway");
     let _ = std::fs::remove_dir_all(&tmp_root);
     std::fs::create_dir_all(&gw_dir).expect("create temp plugin dir");
+
+    let gw_bin = plugin_bin("veil-plugin-http-gateway");
+    assert!(
+        gw_bin.exists(),
+        "expected compiled plugin binary at {} (run `cargo build --workspace --bins` before tests)",
+        gw_bin.display()
+    );
+    std::fs::copy(
+        &gw_bin,
+        gw_dir.join(gw_bin.file_name().expect("plugin bin filename")),
+    )
+    .expect("stage http-gateway plugin binary");
 
     let manifest = format!(
         r#"id = "http-gateway"
@@ -184,6 +204,17 @@ VEIL_HTTP_TOKEN = "secret-tok"
     // and pushing `done` triggers `busy-coder` -> `SHIPPED!`.
     let pet_dir = tmp_root.join("busy-coder");
     std::fs::create_dir_all(&pet_dir).expect("create temp busy-coder dir");
+    let pet_bin = plugin_bin("veil-plugin-busy-coder");
+    assert!(
+        pet_bin.exists(),
+        "expected compiled plugin binary at {}",
+        pet_bin.display()
+    );
+    std::fs::copy(
+        &pet_bin,
+        pet_dir.join(pet_bin.file_name().expect("plugin bin filename")),
+    )
+    .expect("stage busy-coder plugin binary");
     std::fs::write(
         pet_dir.join("plugin.toml"),
         r#"id = "busy-coder"

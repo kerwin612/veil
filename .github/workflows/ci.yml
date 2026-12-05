@@ -38,6 +38,9 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Build workspace binaries (daemon + official plugins)
+        run: cargo build --workspace --bins
+
       - name: Run unit and integration tests
         run: cargo test --workspace
 

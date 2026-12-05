@@ -418,6 +418,7 @@ fn scan_processes(
 }
 
 /// Parsed Linux process row from `ps -eo pid=,rss=,pcpu=,args=`.
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, PartialEq)]
 struct LinuxProcRow {
     rss_bytes: u64,
@@ -425,6 +426,7 @@ struct LinuxProcRow {
     argv: Vec<String>,
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn parse_ps_output(raw: &str) -> Vec<LinuxProcRow> {
     let mut rows = Vec::new();
     for line in raw.lines() {
@@ -455,6 +457,7 @@ fn parse_ps_output(raw: &str) -> Vec<LinuxProcRow> {
     rows
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn decode_wsl_output(bytes: &[u8]) -> String {
     if bytes.is_empty() {
         return String::new();
@@ -478,6 +481,7 @@ fn decode_wsl_output(bytes: &[u8]) -> String {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn parse_wsl_distros(raw: &str) -> Vec<String> {
     raw.lines()
         .map(|l| l.trim().trim_matches('\0').trim_start_matches('\u{feff}'))
@@ -490,6 +494,7 @@ fn parse_wsl_distros(raw: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn scan_linux_rows_for_distro(
     distro: &str,
     rows: &[LinuxProcRow],
