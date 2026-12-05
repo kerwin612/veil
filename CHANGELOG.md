@@ -4,8 +4,11 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
-### Fixed
+### Fixed & Improved
+- Fixed `veil capture lock --secondary` reusing an already-open Primary Safe Lock Preview window with a stale primary `monitor_name` (which caused Secondary captures to display the Primary layout).
 - Filtered structured visual/series payloads (`PixelFrame`, `Sparkline` `values` arrays, Stage `node` objects) out of scalar `SlotChannelView` key-value tables (fixing raw JSON leak of `cpu_history`/`mem_history` in `minimal-hud:lock`), added `.spacing(12)` + `.clip(true)` guard, and switched `system-metrics` history rounding to clean 1-decimal `f64`.
+- Tightened vertical rhythm in `plugins/cyber-stage/layouts/lock.toml` so tall Agent-authored dynamic JSON cards never clip pagination indicators on `AUTONOMOUS AGENT FLEET`.
+- Added `--file <path>` option to `veil channel publish` so Windows PowerShell scripts can publish complex UTF-8 JSON without shell quote mangling.
 
 ## [0.2.0] - 2026-12-05
 

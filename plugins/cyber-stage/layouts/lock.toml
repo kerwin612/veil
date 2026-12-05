@@ -1,9 +1,9 @@
 background = "bg_primary"
-padding = [22.0, 32.0]
+padding = [18.0, 30.0]
 
 [root]
 type = "column"
-spacing = 14.0
+spacing = 11.0
 width = { kind = "fill" }
 height = { kind = "fill" }
 
@@ -19,7 +19,7 @@ align = "end"
 
 [[root.children.children]]
 type = "slot_clock"
-size = 52.0
+size = 44.0
 show_date = true
 show_seconds = true
 align = "start"
@@ -55,7 +55,7 @@ max_columns = 2
 # Bento Tile 1 (Left Hero): Agent Live Stage + Live Running Agents
 [[root.children.children]]
 type = "column"
-spacing = 12.0
+spacing = 8.0
 width = { kind = "fill" }
 height = { kind = "fill" }
 

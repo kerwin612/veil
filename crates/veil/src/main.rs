@@ -223,8 +223,11 @@ enum ChannelAction {
     Publish {
         namespace: String,
         key: String,
-        /// JSON literal or plain string value.
-        value: String,
+        /// JSON literal or plain string value (omit when using `--file`).
+        value: Option<String>,
+        /// Read raw JSON or string payload from a UTF-8 file (avoids shell quoting issues).
+        #[arg(long)]
+        file: Option<PathBuf>,
         #[arg(long)]
         ttl: Option<u64>,
     },
@@ -910,10 +913,19 @@ async fn run_cli_command(
                 namespace,
                 key,
                 value,
+                file,
                 ttl,
             } => {
+                let raw_val = if let Some(path) = file {
+                    std::fs::read_to_string(&path)
+                        .with_context(|| format!("failed to read {}", path.display()))?
+                } else if let Some(v) = value {
+                    v
+                } else {
+                    bail!("provide either <VALUE> or --file <PATH>");
+                };
                 let parsed: serde_json::Value =
-                    serde_json::from_str(&value).unwrap_or(serde_json::Value::String(value));
+                    serde_json::from_str(&raw_val).unwrap_or(serde_json::Value::String(raw_val));
                 let resp = send_request(
                     &pipe,
                     IpcRequest::PublishChannel {

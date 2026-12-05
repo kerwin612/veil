@@ -663,10 +663,20 @@ impl VeilDaemon {
             }) => {
                 let is_primary = *is_primary;
                 let doc = if !is_primary {
-                    self.cached_lock_monitors
-                        .get(monitor_name)
-                        .or_else(|| self.cached_layouts.get(&(SurfaceKind::Lock, false)))
-                        .expect("secondary lock layout")
+                    let is_primary_monitor_name = self
+                        .monitors
+                        .iter()
+                        .any(|m| m.is_primary && m.name == *monitor_name);
+                    if is_primary_monitor_name || monitor_name == "SECONDARY" {
+                        self.cached_layouts
+                            .get(&(SurfaceKind::Lock, false))
+                            .expect("secondary lock layout")
+                    } else {
+                        self.cached_lock_monitors
+                            .get(monitor_name)
+                            .or_else(|| self.cached_layouts.get(&(SurfaceKind::Lock, false)))
+                            .expect("secondary lock layout")
+                    }
                 } else {
                     self.cached_layouts
                         .get(&(SurfaceKind::Lock, true))
@@ -2311,6 +2321,11 @@ impl VeilDaemon {
                         *is_primary = want_primary;
                         if let Some(name) = monitor_override.clone() {
                             *monitor_name = name;
+                        } else if !want_primary {
+                            *monitor_name = "SECONDARY".into();
+                        } else if let Some(primary_m) = self.monitors.iter().find(|m| m.is_primary)
+                        {
+                            *monitor_name = primary_m.name.clone();
                         }
                     }
                     let actual_slug = if *is_primary {
