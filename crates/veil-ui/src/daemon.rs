@@ -1358,10 +1358,6 @@ impl VeilDaemon {
                 self.manager_form.notice = None;
                 Task::none()
             }
-            ManagerAction::QuitApp => {
-                self.hub.emit(HubEvent::ShutdownRequested);
-                self.perform_shutdown()
-            }
         }
     }
 

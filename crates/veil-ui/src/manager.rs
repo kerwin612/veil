@@ -105,7 +105,6 @@ pub enum ManagerAction {
     ClearCompletedAgents,
     ClearLogs,
     DismissNotice,
-    QuitApp,
 }
 
 pub struct ManagerFormState {
@@ -431,9 +430,7 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
     })
     .on_press(ManagerAction::ToggleKeepAwake(!awake_on));
 
-    let quit_btn = styled_button("Quit Veil", ButtonTone::Ghost, pal, ManagerAction::QuitApp);
-
-    let footer = column![hairline(pal), keep_awake_btn, quit_btn]
+    let footer = column![hairline(pal), keep_awake_btn]
         .spacing(10)
         .width(Length::Fill);
 
