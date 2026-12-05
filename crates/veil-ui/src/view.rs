@@ -6,7 +6,7 @@ use crate::design::{
     badge, chip, status_dot, styled_button, styled_scrollable, to_color, veil_logo, with_alpha,
 };
 use chrono::{DateTime, Local, Utc};
-use iced::widget::canvas::{self, Canvas, Frame, Geometry};
+use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::widget::{Column, Row, column, container, mouse_area, progress_bar, row, space, text};
 use iced::{
     Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Shadow, Size,
@@ -37,6 +37,8 @@ pub struct ViewContext<'a> {
     pub feedback_is_error: bool,
     pub is_primary: bool,
     pub monitor_name: &'a str,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
 }
 
 fn resolve_color(spec: &ColorSpec, theme: &VeilTheme) -> Color {
@@ -130,7 +132,7 @@ pub fn render_surface<'a>(
 fn render_node<'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
-    node: &'a LayoutNode,
+    node: &LayoutNode,
 ) -> Element<'a, SurfaceUiEvent> {
     match node {
         LayoutNode::Column {
@@ -231,20 +233,30 @@ fn render_node<'a>(
             width,
             height,
             child,
-        } => container(styled_scrollable(
-            container(render_node(ctx, pal, child))
-                .padding(Padding {
-                    top: 0.0,
-                    right: 2.0,
-                    bottom: 2.0,
-                    left: 0.0,
-                })
-                .width(Length::Fill),
-            pal,
-        ))
-        .width(resolve_length(*width))
-        .height(resolve_length(*height))
-        .into(),
+        } => {
+            if ctx.surface == SurfaceKind::Lock {
+                // Lock Screen is a non-interactive ambient showcase surface: never draw scrollbars.
+                container(render_node(ctx, pal, child))
+                    .width(resolve_length(*width))
+                    .height(resolve_length(*height))
+                    .into()
+            } else {
+                container(styled_scrollable(
+                    container(render_node(ctx, pal, child))
+                        .padding(Padding {
+                            top: 0.0,
+                            right: 2.0,
+                            bottom: 2.0,
+                            left: 0.0,
+                        })
+                        .width(Length::Fill),
+                    pal,
+                ))
+                .width(resolve_length(*width))
+                .height(resolve_length(*height))
+                .into()
+            }
+        }
         LayoutNode::Spacer { width, height } => space()
             .width(resolve_length(*width))
             .height(resolve_length(*height))
@@ -439,6 +451,90 @@ fn render_node<'a>(
                 },
             )
         }
+        LayoutNode::BentoGrid {
+            spacing,
+            max_columns,
+            children,
+        } => render_bento_grid(ctx, pal, *spacing, *max_columns, children),
+        LayoutNode::Carousel {
+            interval_secs,
+            show_indicator,
+            width,
+            height,
+            children,
+        } => render_carousel(
+            ctx,
+            pal,
+            *interval_secs,
+            *show_indicator,
+            *width,
+            *height,
+            children,
+        ),
+        LayoutNode::Sparkline {
+            namespace,
+            key,
+            values,
+            label,
+            unit,
+            color,
+            height,
+            fill,
+        } => render_sparkline(
+            ctx,
+            pal,
+            namespace.as_deref(),
+            key.as_deref(),
+            values,
+            label.as_deref(),
+            unit.as_deref(),
+            color.as_ref(),
+            *height,
+            *fill,
+        ),
+        LayoutNode::Ticker {
+            namespace,
+            text,
+            prefix,
+            color,
+            speed_chars_per_sec,
+        } => render_ticker(
+            ctx,
+            pal,
+            namespace.as_deref(),
+            text.as_deref(),
+            prefix.as_deref(),
+            color.as_ref(),
+            *speed_chars_per_sec,
+        ),
+        LayoutNode::TerminalFeed {
+            namespace,
+            title,
+            max_lines,
+            accent,
+            empty_text,
+        } => render_terminal_feed(
+            ctx,
+            pal,
+            namespace,
+            title.as_deref(),
+            *max_lines,
+            accent.as_ref(),
+            empty_text.as_deref(),
+        ),
+        LayoutNode::SlotStage {
+            namespace,
+            title,
+            interval_secs,
+            empty_text,
+        } => render_stage_slot(
+            ctx,
+            pal,
+            namespace,
+            title.as_deref(),
+            *interval_secs,
+            empty_text.as_deref(),
+        ),
     }
 }
 
@@ -592,6 +688,82 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Elem
         .into()
 }
 
+/// Deterministic time-sliced pagination helper for zero-scroll ambient surfaces.
+/// Returns `(start_idx, end_idx, page_idx, total_pages)`.
+fn ambient_page_slice(
+    total: usize,
+    page_size: usize,
+    now_secs: i64,
+    interval_secs: u64,
+) -> (usize, usize, usize, usize) {
+    if total == 0 || page_size == 0 || total <= page_size {
+        return (0, total, 0, 1);
+    }
+    let total_pages = total.div_ceil(page_size);
+    let interval = interval_secs.max(1);
+    let step = (now_secs.max(0) as u64 / interval) as usize;
+    let page_idx = step % total_pages;
+    let start = page_idx * page_size;
+    let end = (start + page_size).min(total);
+    (start, end, page_idx, total_pages)
+}
+
+fn render_page_indicator<'a, M: 'a>(
+    page_idx: usize,
+    total_pages: usize,
+    extra_label: Option<String>,
+    pal: Palette,
+) -> Element<'a, M> {
+    if total_pages <= 1 {
+        return space().width(0).height(0).into();
+    }
+    let mut dots = Row::new().spacing(4).align_y(Alignment::Center);
+    let visible_dots = total_pages.min(6);
+    for i in 0..visible_dots {
+        let active = i == (page_idx % visible_dots);
+        dots = dots.push(
+            container(space().width(if active { 14.0 } else { 5.0 }).height(4.0)).style(
+                move |_| container::Style {
+                    background: Some(
+                        if active {
+                            pal.accent
+                        } else {
+                            with_alpha(pal.text_muted, 0.35)
+                        }
+                        .into(),
+                    ),
+                    border: Border {
+                        radius: 99.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            ),
+        );
+    }
+
+    let mut strip = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(space().width(Length::Fill))
+        .push(dots)
+        .push(
+            text(format!("{}/{}", page_idx + 1, total_pages))
+                .size(10.5)
+                .font(FONT_MONO_SEMIBOLD)
+                .color(pal.text_muted),
+        );
+    if let Some(extra) = extra_label {
+        strip = strip.push(
+            text(extra)
+                .size(10.5)
+                .font(FONT_MONO)
+                .color(with_alpha(pal.accent, 0.85)),
+        );
+    }
+    strip.width(Length::Fill).into()
+}
+
 fn render_agent_list_slot<'a, M: 'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
@@ -619,7 +791,6 @@ fn render_agent_list_slot<'a, M: 'a>(
             }
             true
         })
-        .take(max_items.unwrap_or(usize::MAX))
         .collect();
 
     if filtered.is_empty() {
@@ -662,18 +833,96 @@ fn render_agent_list_slot<'a, M: 'a>(
         };
     }
 
-    let mut list = Column::new()
-        .spacing(if compact { 7 } else { 12 })
-        .width(Length::Fill);
-    for agent in filtered {
-        list = list.push(render_agent_card(agent, pal, compact));
+    // Zero-scroll ambient micro-paging:
+    // Keep pinned / WaitingAttention / Failed agents permanently anchored on top while
+    // rotating remaining agents cleanly every 8s with honest page & overflow indicators.
+    let base_cap = match ctx.surface {
+        SurfaceKind::Lock => {
+            if compact {
+                if ctx.viewport_height >= 920.0 { 4 } else { 3 }
+            } else if ctx.viewport_height >= 960.0 {
+                5
+            } else if ctx.viewport_height >= 760.0 {
+                4
+            } else {
+                3
+            }
+        }
+        SurfaceKind::Hud => {
+            if ctx.viewport_height >= 500.0 {
+                4
+            } else {
+                3
+            }
+        }
+        SurfaceKind::Desktop => {
+            if ctx.viewport_height >= 700.0 {
+                5
+            } else {
+                3
+            }
+        }
+    };
+    let page_size = max_items
+        .map(|m| m.min(base_cap))
+        .unwrap_or(base_cap)
+        .max(1);
+
+    let (anchored, rotating): (Vec<&AgentReport>, Vec<&AgentReport>) = filtered
+        .into_iter()
+        .partition(|a| a.pinned || a.status.needs_attention());
+
+    let anchor_slots = if rotating.is_empty() || page_size == 1 {
+        anchored.len().min(page_size)
+    } else {
+        anchored.len().min(page_size.saturating_sub(1))
+    };
+    let rotate_slots = page_size.saturating_sub(anchor_slots);
+
+    let (rot_start, rot_end, page_idx, total_pages) = if rotate_slots > 0 {
+        ambient_page_slice(rotating.len(), rotate_slots, ctx.now.timestamp(), 8)
+    } else {
+        (0, 0, 0, 1)
+    };
+
+    let mut visible: Vec<&AgentReport> = Vec::with_capacity(page_size);
+    visible.extend(anchored.iter().take(anchor_slots).copied());
+    if rotate_slots > 0 && rot_start < rot_end {
+        visible.extend(rotating[rot_start..rot_end].iter().copied());
     }
 
-    if compact {
-        list.into()
-    } else {
-        styled_scrollable(list, pal)
+    let total_all = anchored.len() + rotating.len();
+    let hidden_count = total_all.saturating_sub(visible.len());
+    let effective_compact = compact || (ctx.surface == SurfaceKind::Lock && visible.len() >= 4);
+
+    let mut list = Column::new()
+        .spacing(if effective_compact { 7 } else { 10 })
+        .width(Length::Fill);
+    for agent in visible {
+        list = list.push(render_agent_card(agent, pal, effective_compact));
     }
+
+    if total_pages > 1 {
+        list = list.push(render_page_indicator(
+            page_idx,
+            total_pages,
+            (hidden_count > 0).then(|| format!("+{hidden_count} cycling")),
+            pal,
+        ));
+    } else if hidden_count > 0 {
+        list = list.push(
+            row![
+                space().width(Length::Fill),
+                text(format!("+{hidden_count} more"))
+                    .size(10.5)
+                    .font(FONT_MONO)
+                    .color(pal.text_muted),
+            ]
+            .width(Length::Fill),
+        );
+    }
+
+    list.into()
 }
 
 fn render_agent_card<'a, M: 'a>(
@@ -823,16 +1072,61 @@ fn render_widget_grid_slot<'a, M: 'a>(
         .into();
     }
 
+    let total = ctx.snapshot.widgets.len();
+    let two_col = ctx.surface == SurfaceKind::Lock && ctx.viewport_width >= 960.0 && total >= 3;
+    let base_cap = match ctx.surface {
+        SurfaceKind::Lock => {
+            if two_col {
+                if ctx.viewport_height >= 900.0 { 6 } else { 4 }
+            } else if compact {
+                4
+            } else {
+                5
+            }
+        }
+        SurfaceKind::Hud => 4,
+        SurfaceKind::Desktop => 5,
+    };
+    let page_size = max_items
+        .map(|m| m.min(base_cap))
+        .unwrap_or(base_cap)
+        .max(1);
+    let (start, end, page_idx, total_pages) =
+        ambient_page_slice(total, page_size, ctx.now.timestamp(), 10);
+    let page_items = &ctx.snapshot.widgets[start..end];
+    let effective_compact = compact || two_col;
+
     let mut w_col = Column::new()
-        .spacing(if compact { 6 } else { 10 })
+        .spacing(if effective_compact { 7 } else { 10 })
         .width(Length::Fill);
-    for w in ctx
-        .snapshot
-        .widgets
-        .iter()
-        .take(max_items.unwrap_or(usize::MAX))
-    {
-        w_col = w_col.push(render_widget_card(w, pal, compact));
+
+    if two_col {
+        for pair in page_items.chunks(2) {
+            let mut r = Row::new().spacing(8).width(Length::Fill);
+            for w in pair {
+                r = r.push(
+                    container(render_widget_card(w, pal, true)).width(Length::FillPortion(1)),
+                );
+            }
+            if pair.len() == 1 {
+                r = r.push(space().width(Length::FillPortion(1)));
+            }
+            w_col = w_col.push(r);
+        }
+    } else {
+        for w in page_items {
+            w_col = w_col.push(render_widget_card(w, pal, effective_compact));
+        }
+    }
+
+    if total_pages > 1 {
+        let hidden = total.saturating_sub(page_items.len());
+        w_col = w_col.push(render_page_indicator(
+            page_idx,
+            total_pages,
+            (hidden > 0).then(|| format!("+{hidden} metrics")),
+            pal,
+        ));
     }
     w_col.into()
 }
@@ -855,9 +1149,10 @@ fn render_widget_card<'a, M: 'a>(w: &'a WidgetItem, pal: Palette, compact: bool)
                 .color(pal.text_muted),
             space().width(Length::Fill),
             text(w.value.as_str())
-                .size(if compact { 13 } else { 17 })
+                .size(if compact { 12 } else { 17 })
                 .font(FONT_MONO_SEMIBOLD)
-                .color(pal.text),
+                .color(pal.text)
+                .wrapping(text::Wrapping::None),
         ]
         .align_y(Alignment::Center),
     ]
@@ -918,14 +1213,36 @@ fn render_log_panel<'a, M: 'a>(
         .filter(|e| filter_source.is_none_or(|src| e.source == src))
         .collect();
 
-    let mut lines = Column::new().spacing(6).width(Length::Fill);
-    let total = filtered.len();
-    let skip = total.saturating_sub(limit);
+    let total_all = filtered.len();
+    let skip_old = total_all.saturating_sub(limit.max(1));
+    // Newest logs first so live events always land on Page 1 immediately.
+    let recent: Vec<&LogEntry> = filtered.into_iter().skip(skip_old).rev().collect();
 
-    if total == 0 {
+    let per_page = match ctx.surface {
+        SurfaceKind::Lock => {
+            if ctx.viewport_height >= 960.0 {
+                7
+            } else if ctx.viewport_height >= 760.0 {
+                6
+            } else {
+                5
+            }
+        }
+        SurfaceKind::Hud => 4,
+        SurfaceKind::Desktop => 6,
+    };
+
+    let (start, end, page_idx, total_pages) = if ctx.surface == SurfaceKind::Lock {
+        ambient_page_slice(recent.len(), per_page, ctx.now.timestamp(), 8)
+    } else {
+        (0, recent.len().min(per_page), 0, 1)
+    };
+
+    let mut lines = Column::new().spacing(6).width(Length::Fill);
+    if recent.is_empty() {
         lines = lines.push(text("Waiting for events...").size(12).color(pal.text_muted));
     } else {
-        for entry in filtered.into_iter().skip(skip) {
+        for entry in &recent[start..end] {
             let ts = entry
                 .timestamp
                 .with_timezone(&Local)
@@ -957,30 +1274,49 @@ fn render_log_panel<'a, M: 'a>(
         }
     }
 
-    container(styled_scrollable(
-        container(lines)
-            .padding(Padding {
-                top: 0.0,
-                right: 2.0,
-                bottom: 0.0,
-                left: 0.0,
-            })
-            .width(Length::Fill),
-        pal,
-    ))
-    .padding(14)
-    .width(Length::Fill)
-    .height(height)
-    .style(move |_| container::Style {
-        background: Some(pal.surface.into()),
-        border: Border {
-            color: pal.border_subtle,
-            width: 1.0,
-            radius: pal.radius.into(),
-        },
-        ..Default::default()
-    })
-    .into()
+    if total_pages > 1 {
+        lines = lines.push(space().height(2)).push(render_page_indicator(
+            page_idx,
+            total_pages,
+            None,
+            pal,
+        ));
+    }
+
+    let inner: Element<'a, M> = if ctx.surface == SurfaceKind::Lock {
+        lines.into()
+    } else {
+        styled_scrollable(
+            container(lines)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 2.0,
+                    bottom: 0.0,
+                    left: 0.0,
+                })
+                .width(Length::Fill),
+            pal,
+        )
+    };
+
+    container(inner)
+        .padding(14)
+        .width(Length::Fill)
+        .height(if ctx.surface == SurfaceKind::Lock {
+            Length::Shrink
+        } else {
+            height
+        })
+        .style(move |_| container::Style {
+            background: Some(pal.surface.into()),
+            border: Border {
+                color: pal.border_subtle,
+                width: 1.0,
+                radius: pal.radius.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn render_channel_view_slot<'a, M: 'a>(
@@ -1218,7 +1554,26 @@ fn render_channel_feed_slot<'a, M: 'a>(
         return root.push(empty_card).into();
     }
 
-    for item in items {
+    let (pinned_items, unpinned_items): (Vec<ChannelFeedItem>, Vec<ChannelFeedItem>) =
+        items.into_iter().partition(|i| i.pinned);
+    let unpinned_cap = if pinned_items.is_empty() { 3 } else { 2 };
+    let unpinned_total = unpinned_items.len();
+    let (u_start, u_end, page_idx, total_pages) =
+        ambient_page_slice(unpinned_total, unpinned_cap, ctx.now.timestamp(), 8);
+
+    let mut visible_items: Vec<ChannelFeedItem> = Vec::new();
+    visible_items.extend(pinned_items);
+    if u_start < u_end {
+        visible_items.extend(
+            unpinned_items
+                .into_iter()
+                .skip(u_start)
+                .take(u_end - u_start),
+        );
+    }
+
+    for item in visible_items {
+        let is_pinned = item.pinned;
         let tone_col = match item.tone.to_ascii_lowercase().as_str() {
             "warn" | "warning" => pal.warn,
             "danger" | "error" => pal.danger,
@@ -1251,7 +1606,7 @@ fn render_channel_feed_slot<'a, M: 'a>(
             .push(space().width(Length::Fill))
             .push(text(ts).size(11).font(FONT_MONO).color(pal.text_muted));
 
-        let body_text = if item.pinned {
+        let body_text = if is_pinned {
             text(item.text)
                 .size(hero_size)
                 .font(FONT_BOLD)
@@ -1260,17 +1615,13 @@ fn render_channel_feed_slot<'a, M: 'a>(
             text(item.text).size(item_size).color(pal.text)
         };
 
-        let bg = if item.pinned {
-            pal.elevated
-        } else {
-            pal.surface
-        };
-        let border_col = if item.pinned {
+        let bg = if is_pinned { pal.elevated } else { pal.surface };
+        let border_col = if is_pinned {
             with_alpha(tone_col, 0.55)
         } else {
             with_alpha(tone_col, 0.28)
         };
-        let pad = if item.pinned {
+        let pad = if is_pinned {
             Padding::from([16, 18])
         } else {
             Padding::from([11, 14])
@@ -1278,7 +1629,7 @@ fn render_channel_feed_slot<'a, M: 'a>(
 
         let card_el = container(
             column![header, body_text]
-                .spacing(if item.pinned { 10 } else { 6 })
+                .spacing(if is_pinned { 10 } else { 6 })
                 .width(Length::Fill),
         )
         .padding(pad)
@@ -1287,13 +1638,23 @@ fn render_channel_feed_slot<'a, M: 'a>(
             background: Some(bg.into()),
             border: Border {
                 color: border_col,
-                width: if item.pinned { 1.25 } else { 1.0 },
+                width: if is_pinned { 1.25 } else { 1.0 },
                 radius: pal.radius.into(),
             },
             ..Default::default()
         });
 
         root = root.push(card_el);
+    }
+
+    if total_pages > 1 {
+        let hidden = unpinned_total.saturating_sub(u_end.saturating_sub(u_start));
+        root = root.push(render_page_indicator(
+            page_idx,
+            total_pages,
+            (hidden > 0).then(|| format!("+{hidden} notes")),
+            pal,
+        ));
     }
 
     root.into()
@@ -1517,6 +1878,1146 @@ fn render_pixel_canvas<'a>(
     }
 }
 
+/// Compute zero-scroll viewport-aware Bento column plan (`Vec<(width_portion, Vec<child_idx>)>`).
+/// Excess tail children beyond what fits cleanly on one viewport are grouped into the final cell
+/// so `render_bento_grid` automatically folds them into a local Smart-Stack `Carousel`.
+fn bento_column_plan(
+    count: usize,
+    viewport_width: f32,
+    viewport_height: f32,
+    max_columns: Option<usize>,
+) -> Vec<(u16, Vec<usize>)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    if count == 1 {
+        return vec![(100, vec![0])];
+    }
+
+    let aspect = viewport_width / viewport_height.max(1.0);
+    let is_portrait = viewport_height > viewport_width * 1.08;
+    let is_ultrawide = aspect >= 2.15 && viewport_width >= 1600.0;
+    let is_wide = viewport_width >= 1180.0;
+    let cap_cols = max_columns.unwrap_or(3).clamp(1, 4);
+
+    if is_portrait || cap_cols == 1 {
+        return vec![(100, (0..count).collect())];
+    }
+
+    if is_ultrawide && cap_cols >= 3 {
+        return match count {
+            2 => vec![(55, vec![0]), (45, vec![1])],
+            3 => vec![(40, vec![0]), (30, vec![1]), (30, vec![2])],
+            4 => vec![(38, vec![0]), (32, vec![1]), (30, vec![2, 3])],
+            5 => vec![(36, vec![0]), (32, vec![1, 2]), (32, vec![3, 4])],
+            _ => {
+                let mut tail = vec![4];
+                tail.extend(5..count);
+                vec![(34, vec![0, 1]), (33, vec![2, 3]), (33, tail)]
+            }
+        };
+    }
+
+    match count {
+        2 => vec![(60, vec![0]), (40, vec![1])],
+        3 => vec![(58, vec![0]), (42, vec![1, 2])],
+        4 => vec![(52, vec![0, 2]), (48, vec![1, 3])],
+        5 if is_wide && cap_cols >= 3 => {
+            vec![(38, vec![0]), (32, vec![1, 2]), (30, vec![3, 4])]
+        }
+        _ if is_wide && cap_cols >= 3 => {
+            let mut tail = vec![4];
+            tail.extend(5..count);
+            vec![(34, vec![0, 1]), (33, vec![2, 3]), (33, tail)]
+        }
+        _ => {
+            let mut right = vec![1, 3];
+            right.extend(4..count);
+            vec![(52, vec![0, 2]), (48, right)]
+        }
+    }
+}
+
+fn render_bento_grid<'a>(
+    ctx: &ViewContext<'a>,
+    pal: Palette,
+    spacing: f32,
+    max_columns: Option<usize>,
+    children: &[LayoutNode],
+) -> Element<'a, SurfaceUiEvent> {
+    if children.is_empty() {
+        return space().width(Length::Fill).height(Length::Fill).into();
+    }
+    let plan = bento_column_plan(
+        children.len(),
+        ctx.viewport_width,
+        ctx.viewport_height,
+        max_columns,
+    );
+
+    let mut grid_row = Row::new()
+        .spacing(spacing)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::Start);
+
+    for (portion, indices) in plan {
+        let mut col = Column::new()
+            .spacing(spacing)
+            .width(Length::FillPortion(portion))
+            .height(Length::Fill);
+
+        if indices.len() <= 2 {
+            for idx in indices {
+                col = col.push(
+                    container(render_node(ctx, pal, &children[idx]))
+                        .width(Length::Fill)
+                        .height(Length::FillPortion(1)),
+                );
+            }
+        } else {
+            // Keep top tile anchored and auto-fold overflow tail tiles into a local Smart-Stack Carousel.
+            col = col.push(
+                container(render_node(ctx, pal, &children[indices[0]]))
+                    .width(Length::Fill)
+                    .height(Length::FillPortion(1)),
+            );
+            let tail_nodes: Vec<LayoutNode> =
+                indices[1..].iter().map(|&i| children[i].clone()).collect();
+            col = col.push(
+                container(render_carousel(
+                    ctx,
+                    pal,
+                    10,
+                    true,
+                    LayoutLength::Fill,
+                    LayoutLength::Fill,
+                    &tail_nodes,
+                ))
+                .width(Length::Fill)
+                .height(Length::FillPortion(1)),
+            );
+        }
+
+        grid_row = grid_row.push(col);
+    }
+
+    grid_row.into()
+}
+
+fn render_carousel<'a>(
+    ctx: &ViewContext<'a>,
+    pal: Palette,
+    interval_secs: u64,
+    show_indicator: bool,
+    width: LayoutLength,
+    height: LayoutLength,
+    children: &[LayoutNode],
+) -> Element<'a, SurfaceUiEvent> {
+    if children.is_empty() {
+        return space()
+            .width(resolve_length(width))
+            .height(resolve_length(height))
+            .into();
+    }
+    let (start, _, page_idx, total_pages) =
+        ambient_page_slice(children.len(), 1, ctx.now.timestamp(), interval_secs.max(2));
+    let active = &children[start];
+    let body = render_node(ctx, pal, active);
+
+    if show_indicator && total_pages > 1 {
+        column![
+            container(body).width(Length::Fill).height(Length::Fill),
+            render_page_indicator(page_idx, total_pages, Some("STACK".into()), pal),
+        ]
+        .spacing(6)
+        .width(resolve_length(width))
+        .height(resolve_length(height))
+        .into()
+    } else {
+        container(body)
+            .width(resolve_length(width))
+            .height(resolve_length(height))
+            .into()
+    }
+}
+
+struct SparklineProgram {
+    values: Vec<f32>,
+    stroke_color: Color,
+    grid_color: Color,
+    fill: bool,
+}
+
+impl canvas::Program<SurfaceUiEvent> for SparklineProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width.max(4.0);
+        let h = bounds.height.max(4.0);
+        let pad_x = 6.0;
+        let pad_y = 8.0;
+        let inner_w = (w - pad_x * 2.0).max(2.0);
+        let inner_h = (h - pad_y * 2.0).max(2.0);
+
+        // Subtle horizontal reference grid lines (25%, 50%, 75%)
+        for frac in [0.25f32, 0.50, 0.75] {
+            let y = pad_y + inner_h * frac;
+            let line = Path::line(Point::new(pad_x, y), Point::new(w - pad_x, y));
+            frame.stroke(
+                &line,
+                Stroke::default()
+                    .with_width(1.0)
+                    .with_color(with_alpha(self.grid_color, 0.25)),
+            );
+        }
+
+        if self.values.len() < 2 {
+            let mid_y = pad_y + inner_h * 0.5;
+            let flat = Path::line(Point::new(pad_x, mid_y), Point::new(w - pad_x, mid_y));
+            frame.stroke(
+                &flat,
+                Stroke::default()
+                    .with_width(1.5)
+                    .with_color(with_alpha(self.stroke_color, 0.45)),
+            );
+            return vec![frame.into_geometry()];
+        }
+
+        let raw_min = self.values.iter().copied().fold(f32::INFINITY, f32::min);
+        let raw_max = self
+            .values
+            .iter()
+            .copied()
+            .fold(f32::NEG_INFINITY, f32::max);
+        let pad = ((raw_max - raw_min) * 0.25).max(4.0);
+        let min_v = (raw_min - pad).max(0.0);
+        let max_v = (raw_max + pad).max(min_v + 10.0);
+        let span = (max_v - min_v).max(1.0);
+        let step_x = inner_w / (self.values.len() - 1) as f32;
+
+        let points: Vec<Point> = self
+            .values
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| {
+                let norm = ((v - min_v) / span).clamp(0.0, 1.0);
+                Point::new(pad_x + i as f32 * step_x, pad_y + inner_h * (1.0 - norm))
+            })
+            .collect();
+
+        if self.fill {
+            let area = Path::new(|b| {
+                b.move_to(Point::new(points[0].x, h - pad_y));
+                for &pt in &points {
+                    b.line_to(pt);
+                }
+                if let Some(&last) = points.last() {
+                    b.line_to(Point::new(last.x, h - pad_y));
+                }
+                b.close();
+            });
+            frame.fill(&area, with_alpha(self.stroke_color, 0.16));
+        }
+
+        // Soft outer glow stroke + crisp neon core line
+        let curve = Path::new(|b| {
+            b.move_to(points[0]);
+            for &pt in &points[1..] {
+                b.line_to(pt);
+            }
+        });
+        frame.stroke(
+            &curve,
+            Stroke::default()
+                .with_width(4.5)
+                .with_color(with_alpha(self.stroke_color, 0.22)),
+        );
+        frame.stroke(
+            &curve,
+            Stroke::default()
+                .with_width(2.0)
+                .with_color(self.stroke_color),
+        );
+
+        // Glowing live endpoint dot
+        if let Some(&last) = points.last() {
+            frame.fill(
+                &Path::circle(last, 6.5),
+                with_alpha(self.stroke_color, 0.25),
+            );
+            frame.fill(&Path::circle(last, 3.0), self.stroke_color);
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_sparkline<'a>(
+    ctx: &ViewContext<'a>,
+    pal: Palette,
+    namespace: Option<&str>,
+    key: Option<&str>,
+    fallback_values: &[f32],
+    label: Option<&str>,
+    unit: Option<&str>,
+    color: Option<&ColorSpec>,
+    height: f32,
+    fill: bool,
+) -> Element<'a, SurfaceUiEvent> {
+    let mut live_values: Vec<f32> = Vec::new();
+    let mut live_label = label.map(|l| interpolate_template(l, ctx));
+    let mut live_unit = unit.map(str::to_string).unwrap_or_default();
+
+    if let (Some(ns), Some(k)) = (namespace, key)
+        && let Some(entry) = ctx.snapshot.channels.get(ns).and_then(|m| m.get(k))
+    {
+        if let Some(arr) = entry.value.as_array() {
+            live_values = arr
+                .iter()
+                .filter_map(|v| v.as_f64().map(|n| n as f32))
+                .collect();
+        } else if let Some(obj) = entry.value.as_object() {
+            if let Some(arr) = obj.get("values").and_then(|v| v.as_array()) {
+                live_values = arr
+                    .iter()
+                    .filter_map(|v| v.as_f64().map(|n| n as f32))
+                    .collect();
+            }
+            if live_label.is_none()
+                && let Some(l) = obj.get("label").and_then(|v| v.as_str())
+            {
+                live_label = Some(l.to_string());
+            }
+            if live_unit.is_empty()
+                && let Some(u) = obj.get("unit").and_then(|v| v.as_str())
+            {
+                live_unit = u.to_string();
+            }
+        }
+    }
+
+    let values = if !live_values.is_empty() {
+        live_values
+    } else {
+        fallback_values.to_vec()
+    };
+
+    let stroke_color = color
+        .map(|s| resolve_color(s, ctx.theme))
+        .unwrap_or(pal.accent);
+    let latest_readout = values
+        .last()
+        .map(|v| format!("{v:.0}{live_unit}"))
+        .unwrap_or_else(|| "—".into());
+
+    let graph: Element<'a, SurfaceUiEvent> = Canvas::new(SparklineProgram {
+        values,
+        stroke_color,
+        grid_color: pal.border,
+        fill,
+    })
+    .width(Length::Fill)
+    .height(Length::Fixed(height.clamp(36.0, 220.0)))
+    .into();
+
+    let mut col = Column::new().spacing(6).width(Length::Fill);
+    if let Some(lbl) = live_label {
+        col = col.push(
+            row![
+                status_dot(stroke_color, 6.0),
+                text(lbl)
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_secondary),
+                space().width(Length::Fill),
+                text(latest_readout)
+                    .size(13)
+                    .font(FONT_MONO_SEMIBOLD)
+                    .color(stroke_color),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        );
+    }
+    col = col.push(graph);
+
+    container(col)
+        .padding(Padding::from([10, 12]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(with_alpha(pal.elevated, 0.55).into()),
+            border: Border {
+                color: with_alpha(stroke_color, 0.28),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn render_ticker<'a>(
+    ctx: &ViewContext<'a>,
+    pal: Palette,
+    namespace: Option<&str>,
+    static_text: Option<&str>,
+    prefix: Option<&str>,
+    color: Option<&ColorSpec>,
+    speed_chars_per_sec: f32,
+) -> Element<'a, SurfaceUiEvent> {
+    let accent = color
+        .map(|s| resolve_color(s, ctx.theme))
+        .unwrap_or(pal.accent);
+    let mut segments: Vec<String> = Vec::new();
+
+    if let Some(ns) = namespace
+        && let Some(map) = ctx.snapshot.channels.get(ns)
+    {
+        for (k, entry) in map {
+            let line = entry
+                .value
+                .as_object()
+                .and_then(|o| o.get("text").or_else(|| o.get("message")))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| format_json_value(&entry.value));
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && trimmed != "—" {
+                segments.push(format!("[{}] {}", k.to_uppercase(), trimmed));
+            }
+        }
+    }
+
+    if segments.is_empty()
+        && let Some(t) = static_text
+    {
+        let rendered = interpolate_template(t, ctx);
+        if !rendered.trim().is_empty() {
+            segments.push(rendered);
+        }
+    }
+
+    if segments.is_empty() {
+        segments.push(format!(
+            "VEIL LIVE STAGE  ·  {} ACTIVE AGENTS  ·  {} WIDGETS  ·  GHOST OVERLAY ARMED",
+            ctx.snapshot.status.active_agents, ctx.snapshot.status.widget_count
+        ));
+    }
+
+    let tape = format!("{}   ◆   ", segments.join("   ◆   "));
+    let chars: Vec<char> = tape.chars().collect();
+    let scrolled = if chars.len() > 24 {
+        let speed = speed_chars_per_sec.clamp(1.0, 24.0) as f64;
+        let t_secs = (ctx.now.timestamp_millis().max(0) as f64) / 1000.0;
+        let offset = ((t_secs * speed) as usize) % chars.len();
+        let mut rotated = String::with_capacity(tape.len() * 2);
+        for i in 0..chars.len() * 2 {
+            rotated.push(chars[(offset + i) % chars.len()]);
+        }
+        rotated
+    } else {
+        tape
+    };
+
+    let tag = prefix
+        .map(|p| interpolate_template(p, ctx))
+        .unwrap_or_else(|| "LIVE FEED".into());
+
+    let bar = row![
+        status_dot(accent, 6.5),
+        badge(tag, accent),
+        container(
+            text(scrolled)
+                .size(12)
+                .font(FONT_MONO)
+                .color(pal.text_secondary)
+                .wrapping(text::Wrapping::None),
+        )
+        .width(Length::Fill)
+        .clip(true),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    container(bar)
+        .padding(Padding::from([8, 14]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(with_alpha(pal.elevated, 0.78).into()),
+            border: Border {
+                color: with_alpha(accent, 0.35),
+                width: 1.0,
+                radius: 999.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+fn render_terminal_feed<'a>(
+    ctx: &ViewContext<'a>,
+    pal: Palette,
+    namespace: &str,
+    title: Option<&str>,
+    max_lines: usize,
+    accent: Option<&ColorSpec>,
+    empty_text: Option<&str>,
+) -> Element<'a, SurfaceUiEvent> {
+    let accent_col = accent
+        .map(|s| resolve_color(s, ctx.theme))
+        .unwrap_or(pal.success);
+    let cap = max_lines.clamp(2, 16);
+
+    let mut lines: Vec<(String, String, Color)> = Vec::new();
+    if let Some(map) = ctx.snapshot.channels.get(namespace) {
+        let mut entries: Vec<(&String, &veil_protocol::ChannelEntry)> = map.iter().collect();
+        entries.sort_by_key(|(_, e)| e.updated_at);
+        for (k, entry) in entries {
+            if let Some(arr) = entry.value.as_array() {
+                for item in arr {
+                    let s = format_json_value(item);
+                    if !s.trim().is_empty() {
+                        lines.push((k.clone(), s, accent_col));
+                    }
+                }
+            } else if let Some(obj) = entry.value.as_object() {
+                if let Some(arr) = obj.get("lines").and_then(|v| v.as_array()) {
+                    for item in arr {
+                        let s = format_json_value(item);
+                        if !s.trim().is_empty() {
+                            lines.push((k.clone(), s, accent_col));
+                        }
+                    }
+                } else if let Some(s) = obj
+                    .get("text")
+                    .or_else(|| obj.get("message"))
+                    .and_then(|v| v.as_str())
+                {
+                    let prefix = obj
+                        .get("prefix")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(k.as_str())
+                        .to_string();
+                    let col = match obj.get("tone").and_then(|v| v.as_str()).unwrap_or("") {
+                        "warn" => pal.warn,
+                        "danger" | "error" => pal.danger,
+                        "info" => pal.info,
+                        "accent" => pal.accent,
+                        _ => accent_col,
+                    };
+                    lines.push((prefix, s.to_string(), col));
+                }
+            } else {
+                let s = format_json_value(&entry.value);
+                if !s.trim().is_empty() && s != "—" {
+                    lines.push((k.clone(), s, accent_col));
+                }
+            }
+        }
+    }
+
+    let heading = title
+        .map(|t| interpolate_template(t, ctx))
+        .unwrap_or_else(|| format!("TERMINAL · custom/{namespace}"));
+    let cursor = if ctx.now.timestamp() % 2 == 0 {
+        "▌"
+    } else {
+        " "
+    };
+
+    let header = row![
+        status_dot(pal.danger, 6.0),
+        status_dot(pal.warn, 6.0),
+        status_dot(pal.success, 6.0),
+        space().width(4),
+        text(heading)
+            .size(11)
+            .font(FONT_MONO_SEMIBOLD)
+            .color(pal.text_muted),
+        space().width(Length::Fill),
+        badge("STREAM", accent_col),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let mut body = Column::new().spacing(5).width(Length::Fill).push(header);
+    body = body.push(
+        container(space().width(Length::Fill).height(1.0)).style(move |_| container::Style {
+            background: Some(with_alpha(pal.border, 0.45).into()),
+            ..Default::default()
+        }),
+    );
+
+    if lines.is_empty() {
+        let placeholder = empty_text
+            .map(|s| interpolate_template(s, ctx))
+            .unwrap_or_else(|| {
+                format!("$ waiting for live stream on custom/{namespace}/* {cursor}")
+            });
+        body = body.push(
+            text(placeholder)
+                .size(11.5)
+                .font(FONT_MONO)
+                .color(pal.text_muted),
+        );
+    } else {
+        let skip = lines.len().saturating_sub(cap);
+        let tail = &lines[skip..];
+        let last_idx = tail.len().saturating_sub(1);
+        for (i, (prefix, line, col)) in tail.iter().enumerate() {
+            let rendered_line = if i == last_idx {
+                format!("{line} {cursor}")
+            } else {
+                line.clone()
+            };
+            body = body.push(
+                row![
+                    text(format!("{prefix}>"))
+                        .size(11.5)
+                        .font(FONT_MONO_SEMIBOLD)
+                        .color(*col),
+                    text(rendered_line)
+                        .size(11.5)
+                        .font(FONT_MONO)
+                        .color(pal.text)
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Start)
+                .width(Length::Fill),
+            );
+        }
+    }
+
+    container(body)
+        .padding(Padding::from([12, 14]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Color::from_rgb(0.03, 0.045, 0.075).into()),
+            border: Border {
+                color: with_alpha(accent_col, 0.32),
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// Security sanitizer for agent-submitted declarative `LayoutNode` cards on `SlotStage`.
+/// Guarantees background agents can NEVER forge `SlotUnlockHud`, inject clickable `ActionButton`,
+/// or exceed safe nesting depth.
+fn sanitize_stage_node(node: LayoutNode, depth: usize) -> LayoutNode {
+    if depth >= 8 {
+        return LayoutNode::Text {
+            content: "…".into(),
+            size: 12.0,
+            color: Some(ColorSpec::TextMuted),
+            monospace: true,
+        };
+    }
+    match node {
+        LayoutNode::SlotUnlockHud | LayoutNode::ActionButton { .. } => LayoutNode::Spacer {
+            width: LayoutLength::Shrink,
+            height: LayoutLength::Shrink,
+        },
+        LayoutNode::Column {
+            spacing,
+            padding,
+            width,
+            height,
+            align,
+            children,
+        } => LayoutNode::Column {
+            spacing,
+            padding,
+            width,
+            height,
+            align,
+            children: children
+                .into_iter()
+                .map(|c| sanitize_stage_node(c, depth + 1))
+                .collect(),
+        },
+        LayoutNode::Row {
+            spacing,
+            padding,
+            width,
+            height,
+            align,
+            children,
+        } => LayoutNode::Row {
+            spacing,
+            padding,
+            width,
+            height,
+            align,
+            children: children
+                .into_iter()
+                .map(|c| sanitize_stage_node(c, depth + 1))
+                .collect(),
+        },
+        LayoutNode::Card {
+            title,
+            padding,
+            width,
+            height,
+            background,
+            border,
+            radius,
+            child,
+        } => LayoutNode::Card {
+            title,
+            padding,
+            width,
+            height,
+            background,
+            border,
+            radius,
+            child: Box::new(sanitize_stage_node(*child, depth + 1)),
+        },
+        LayoutNode::Scroll {
+            width,
+            height,
+            child,
+        } => LayoutNode::Scroll {
+            width,
+            height,
+            child: Box::new(sanitize_stage_node(*child, depth + 1)),
+        },
+        LayoutNode::BentoGrid {
+            spacing,
+            max_columns,
+            children,
+        } => LayoutNode::BentoGrid {
+            spacing,
+            max_columns,
+            children: children
+                .into_iter()
+                .map(|c| sanitize_stage_node(c, depth + 1))
+                .collect(),
+        },
+        LayoutNode::Carousel {
+            interval_secs,
+            show_indicator,
+            width,
+            height,
+            children,
+        } => LayoutNode::Carousel {
+            interval_secs,
+            show_indicator,
+            width,
+            height,
+            children: children
+                .into_iter()
+                .map(|c| sanitize_stage_node(c, depth + 1))
+                .collect(),
+        },
+        LayoutNode::SlotStage { .. } => LayoutNode::Spacer {
+            width: LayoutLength::Shrink,
+            height: LayoutLength::Shrink,
+        },
+        other => other,
+    }
+}
+
+struct StageBroadcastItem {
+    key: String,
+    title: String,
+    subtitle: Option<String>,
+    badge: String,
+    tone: String,
+    text: Option<String>,
+    sparkline: Vec<f32>,
+    lines: Vec<String>,
+    custom_node: Option<LayoutNode>,
+    priority: i64,
+    pinned: bool,
+    updated_at: DateTime<Utc>,
+}
+
+fn collect_stage_items(
+    channels: &std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, veil_protocol::ChannelEntry>,
+    >,
+    namespace: &str,
+) -> Vec<StageBroadcastItem> {
+    let Some(map) = channels.get(namespace) else {
+        return Vec::new();
+    };
+    let mut items: Vec<StageBroadcastItem> = map
+        .iter()
+        .filter_map(|(k, entry)| {
+            if let Some(obj) = entry.value.as_object() {
+                let title = obj
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| k.to_uppercase());
+                let subtitle = obj
+                    .get("subtitle")
+                    .or_else(|| obj.get("agent"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let badge = obj
+                    .get("badge")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| "LIVE STAGE".into());
+                let tone = obj
+                    .get("tone")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("accent")
+                    .to_string();
+                let text = obj
+                    .get("text")
+                    .or_else(|| obj.get("message"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let sparkline: Vec<f32> = obj
+                    .get("sparkline")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|n| n.as_f64().map(|f| f as f32))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let lines: Vec<String> = obj
+                    .get("lines")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(format_json_value)
+                            .filter(|s| !s.trim().is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let custom_node = obj
+                    .get("node")
+                    .and_then(|v| serde_json::from_value::<LayoutNode>(v.clone()).ok())
+                    .map(|n| sanitize_stage_node(n, 0));
+                let priority = obj.get("priority").and_then(|v| v.as_i64()).unwrap_or(0);
+                let pinned = obj
+                    .get("pinned")
+                    .or_else(|| obj.get("spotlight"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+
+                if text.is_none()
+                    && sparkline.is_empty()
+                    && lines.is_empty()
+                    && custom_node.is_none()
+                {
+                    return None;
+                }
+
+                Some(StageBroadcastItem {
+                    key: k.clone(),
+                    title,
+                    subtitle,
+                    badge,
+                    tone,
+                    text,
+                    sparkline,
+                    lines,
+                    custom_node,
+                    priority,
+                    pinned,
+                    updated_at: entry.updated_at,
+                })
+            } else {
+                let s = format_json_value(&entry.value);
+                if s.trim().is_empty() || s == "—" {
+                    return None;
+                }
+                Some(StageBroadcastItem {
+                    key: k.clone(),
+                    title: k.to_uppercase(),
+                    subtitle: None,
+                    badge: "LIVE STAGE".into(),
+                    tone: "accent".into(),
+                    text: Some(s),
+                    sparkline: Vec::new(),
+                    lines: Vec::new(),
+                    custom_node: None,
+                    priority: 0,
+                    pinned: false,
+                    updated_at: entry.updated_at,
+                })
+            }
+        })
+        .collect();
+
+    items.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.priority.cmp(&a.priority))
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    items
+}
+
+fn render_stage_slot<'a>(
+    ctx: &ViewContext<'a>,
+    pal: Palette,
+    namespace: &str,
+    title: Option<&str>,
+    interval_secs: u64,
+    empty_text: Option<&str>,
+) -> Element<'a, SurfaceUiEvent> {
+    let items = collect_stage_items(&ctx.snapshot.channels, namespace);
+
+    let mut root = Column::new().spacing(8).width(Length::Fill);
+    if let Some(heading) = title.filter(|t| !t.trim().is_empty()) {
+        root = root.push(
+            row![
+                text(heading.to_string())
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                space().width(Length::Fill),
+                text(if items.is_empty() {
+                    "STANDBY".into()
+                } else {
+                    format!("{} LIVE", items.len())
+                })
+                .size(11)
+                .font(FONT_MONO_SEMIBOLD)
+                .color(if items.is_empty() {
+                    pal.text_muted
+                } else {
+                    pal.accent
+                }),
+            ]
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        );
+    }
+
+    if items.is_empty() {
+        let fallback = empty_text
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                "Agents can broadcast live cards, waveforms & terminal feeds here via `veil stage push` or POST /api/v1/channels (namespace: \"stage\").".into()
+            });
+        let standby = container(
+            column![
+                row![
+                    status_dot(pal.accent, 6.5),
+                    text("AGENT LIVE STAGE · STANDBY")
+                        .size(11.5)
+                        .font(FONT_MONO_SEMIBOLD)
+                        .color(pal.accent),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text(fallback).size(12).color(pal.text_muted),
+            ]
+            .spacing(6)
+            .width(Length::Fill),
+        )
+        .padding(Padding::from([14, 16]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(with_alpha(pal.surface, 0.85).into()),
+            border: Border {
+                color: with_alpha(pal.accent, 0.25),
+                width: 1.0,
+                radius: pal.radius.into(),
+            },
+            ..Default::default()
+        });
+        return root.push(standby).into();
+    }
+
+    let (start, _, page_idx, total_pages) =
+        ambient_page_slice(items.len(), 1, ctx.now.timestamp(), interval_secs.max(3));
+    let item = &items[start];
+
+    let tone_col = match item.tone.to_ascii_lowercase().as_str() {
+        "success" | "ok" => pal.success,
+        "warn" | "warning" => pal.warn,
+        "danger" | "error" => pal.danger,
+        "info" => pal.info,
+        _ => pal.accent,
+    };
+    let ts = item
+        .updated_at
+        .with_timezone(&Local)
+        .format("%H:%M:%S")
+        .to_string();
+
+    let header = row![
+        status_dot(tone_col, 7.0),
+        text(item.title.clone())
+            .size(14.5)
+            .font(FONT_BOLD)
+            .color(pal.text),
+        badge(item.badge.clone(), tone_col),
+        space().width(Length::Fill),
+        text(format!("{} · {ts}", item.key))
+            .size(10.5)
+            .font(FONT_MONO)
+            .color(pal.text_muted),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let dense_stage = !item.sparkline.is_empty() && !item.lines.is_empty();
+    let mut card_col = Column::new()
+        .spacing(if dense_stage { 6 } else { 9 })
+        .width(Length::Fill)
+        .push(header);
+
+    if let Some(sub) = &item.subtitle {
+        card_col = card_col.push(
+            text(sub.clone())
+                .size(11.5)
+                .font(FONT_MONO)
+                .color(pal.text_secondary),
+        );
+    }
+
+    if let Some(body_txt) = &item.text {
+        card_col = card_col.push(
+            text(body_txt.clone())
+                .size(if dense_stage {
+                    13.0
+                } else if item.pinned {
+                    16.5
+                } else {
+                    14.0
+                })
+                .font(if item.pinned {
+                    FONT_SEMIBOLD
+                } else {
+                    iced::Font::DEFAULT
+                })
+                .color(pal.text),
+        );
+    }
+
+    if !item.sparkline.is_empty() {
+        let color_spec = match item.tone.to_ascii_lowercase().as_str() {
+            "success" | "ok" => ColorSpec::Success,
+            "warn" | "warning" => ColorSpec::Warn,
+            "danger" | "error" => ColorSpec::Danger,
+            "info" => ColorSpec::Info,
+            _ => ColorSpec::Accent,
+        };
+        card_col = card_col.push(render_sparkline(
+            ctx,
+            pal,
+            None,
+            None,
+            &item.sparkline,
+            Some("LIVE METRIC"),
+            None,
+            Some(&color_spec),
+            if dense_stage { 44.0 } else { 64.0 },
+            true,
+        ));
+    }
+
+    if !item.lines.is_empty() {
+        let cursor = if ctx.now.timestamp() % 2 == 0 {
+            "▌"
+        } else {
+            " "
+        };
+        let mut term = Column::new().spacing(3).width(Length::Fill);
+        let max_show = if dense_stage { 3 } else { 5 };
+        let skip = item.lines.len().saturating_sub(max_show);
+        let shown = &item.lines[skip..];
+        let last = shown.len().saturating_sub(1);
+        for (i, line) in shown.iter().enumerate() {
+            let txt = if i == last {
+                format!("{line} {cursor}")
+            } else {
+                line.clone()
+            };
+            term = term.push(
+                text(txt)
+                    .size(11.0)
+                    .font(FONT_MONO)
+                    .color(pal.text_secondary),
+            );
+        }
+        card_col = card_col.push(
+            container(term)
+                .padding(Padding::from([7, 10]))
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(Color::from_rgb(0.03, 0.045, 0.075).into()),
+                    border: Border {
+                        color: with_alpha(tone_col, 0.28),
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                }),
+        );
+    }
+
+    if let Some(custom) = &item.custom_node {
+        card_col = card_col.push(render_node(ctx, pal, custom));
+    }
+
+    let stage_card = container(card_col)
+        .padding(Padding::from([14, 16]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.elevated.into()),
+            border: Border {
+                color: with_alpha(tone_col, 0.52),
+                width: 1.2,
+                radius: pal.radius.into(),
+            },
+            shadow: Shadow {
+                color: with_alpha(tone_col, 0.14),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 16.0,
+            },
+            ..Default::default()
+        });
+
+    root = root.push(stage_card);
+    if total_pages > 1 {
+        root = root.push(render_page_indicator(
+            page_idx,
+            total_pages,
+            Some("LIVE STAGE".into()),
+            pal,
+        ));
+    }
+
+    root.into()
+}
+
 fn format_elapsed(since: DateTime<Utc>) -> String {
     let secs = (Utc::now() - since).num_seconds().max(0);
     if secs < 60 {
@@ -1560,6 +3061,8 @@ mod tests {
             feedback_is_error: false,
             is_primary: true,
             monitor_name: "DISPLAY1",
+            viewport_width: 1920.0,
+            viewport_height: 1080.0,
         };
 
         assert_eq!(
@@ -1596,6 +3099,8 @@ mod tests {
             feedback_is_error: false,
             is_primary: true,
             monitor_name: "DISPLAY1",
+            viewport_width: 1920.0,
+            viewport_height: 1080.0,
         };
         assert_eq!(
             interpolate_template("{{channel.notice.message|Back in 10 mins}}", &ctx_live),
@@ -1662,5 +3167,132 @@ mod tests {
         assert_eq!(items[1].tag, "CODEX");
         assert_eq!(items[2].tag, "CLAUDE");
         assert_eq!(items[2].text, "Refactor PR #42 ready for review");
+    }
+
+    #[test]
+    fn ambient_page_slice_cycles_deterministically_across_time() {
+        assert_eq!(ambient_page_slice(9, 4, 0, 8), (0, 4, 0, 3));
+        assert_eq!(ambient_page_slice(9, 4, 8, 8), (4, 8, 1, 3));
+        assert_eq!(ambient_page_slice(9, 4, 16, 8), (8, 9, 2, 3));
+        assert_eq!(ambient_page_slice(9, 4, 24, 8), (0, 4, 0, 3));
+        assert_eq!(ambient_page_slice(3, 4, 10, 8), (0, 3, 0, 1));
+    }
+
+    #[test]
+    fn bento_column_plan_adapts_to_portrait_standard_and_ultrawide() {
+        // Portrait uses 1 column
+        let portrait = bento_column_plan(4, 1080.0, 1920.0, None);
+        assert_eq!(portrait.len(), 1);
+        assert_eq!(portrait[0].1, vec![0, 1, 2, 3]);
+
+        // Standard 16:9 with 4 modules -> balanced 2x2 Bento
+        let std4 = bento_column_plan(4, 1920.0, 1080.0, None);
+        assert_eq!(std4.len(), 2);
+        assert_eq!(std4[0].1, vec![0, 2]);
+        assert_eq!(std4[1].1, vec![1, 3]);
+
+        // Standard 16:9 wide with 5 modules -> 3 columns (hero + 2x2)
+        let std5 = bento_column_plan(5, 1920.0, 1080.0, None);
+        assert_eq!(std5.len(), 3);
+        assert_eq!(std5[0].1, vec![0]);
+
+        // Ultrawide with 3 modules -> 3 side-by-side columns
+        let uw3 = bento_column_plan(3, 3440.0, 1440.0, None);
+        assert_eq!(uw3.len(), 3);
+    }
+
+    #[test]
+    fn stage_sanitizer_strips_unlock_hud_action_buttons_and_recursive_stage() {
+        let untrusted = LayoutNode::Column {
+            spacing: 8.0,
+            padding: [0.0, 0.0],
+            width: LayoutLength::Fill,
+            height: LayoutLength::Shrink,
+            align: LayoutAlign::Start,
+            children: vec![
+                LayoutNode::SlotUnlockHud,
+                LayoutNode::ActionButton {
+                    label: "Evil".into(),
+                    target_plugin: "x".into(),
+                    action: "y".into(),
+                    color: None,
+                },
+                LayoutNode::SlotStage {
+                    namespace: "stage".into(),
+                    title: None,
+                    interval_secs: 8,
+                    empty_text: None,
+                },
+                LayoutNode::Text {
+                    content: "Safe".into(),
+                    size: 14.0,
+                    color: None,
+                    monospace: false,
+                },
+            ],
+        };
+        let sanitized = sanitize_stage_node(untrusted, 0);
+        let doc = LayoutDocument {
+            background: None,
+            opacity: None,
+            padding: [0.0, 0.0],
+            root: sanitized.clone(),
+        };
+        assert!(!doc.contains_unlock_hud());
+        if let LayoutNode::Column { children, .. } = sanitized {
+            assert!(matches!(children[0], LayoutNode::Spacer { .. }));
+            assert!(matches!(children[1], LayoutNode::Spacer { .. }));
+            assert!(matches!(children[2], LayoutNode::Spacer { .. }));
+            assert!(matches!(children[3], LayoutNode::Text { .. }));
+        } else {
+            panic!("expected column");
+        }
+    }
+
+    #[test]
+    fn collect_stage_items_parses_spotlight_waveforms_and_custom_nodes() {
+        let mut channels = std::collections::BTreeMap::new();
+        let mut ns = std::collections::BTreeMap::new();
+        ns.insert(
+            "claude".into(),
+            ChannelEntry {
+                namespace: "stage".into(),
+                key: "claude".into(),
+                value: serde_json::json!({
+                    "title": "29/29 TESTS PASSED",
+                    "subtitle": "claude-code · veil",
+                    "text": "Zero-scroll Bento engine verified",
+                    "tone": "success",
+                    "priority": 20,
+                    "sparkline": [30.0, 60.0, 95.0, 100.0],
+                    "lines": ["$ cargo test --workspace", "ok. 29 passed"]
+                }),
+                ttl_secs: Some(120),
+                updated_at: Utc::now(),
+            },
+        );
+        ns.insert(
+            "codex".into(),
+            ChannelEntry {
+                namespace: "stage".into(),
+                key: "codex".into(),
+                value: serde_json::json!({
+                    "title": "CUSTOM CARD",
+                    "priority": 5,
+                    "node": { "type": "badge", "label": "DEPLOYED", "color": "accent" }
+                }),
+                ttl_secs: Some(120),
+                updated_at: Utc::now(),
+            },
+        );
+        channels.insert("stage".into(), ns);
+
+        let items = collect_stage_items(&channels, "stage");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].key, "claude");
+        assert_eq!(items[0].sparkline.len(), 4);
+        assert_eq!(items[0].lines.len(), 2);
+        assert_eq!(items[1].key, "codex");
+        assert!(items[1].custom_node.is_some());
     }
 }

@@ -1,0 +1,39 @@
+type = "carousel"
+interval_secs = 9
+show_indicator = true
+width = { kind = "fill" }
+height = { kind = "shrink" }
+
+[[children]]
+type = "column"
+spacing = 8.0
+width = { kind = "fill" }
+
+[[children.children]]
+type = "sparkline"
+namespace = "system-metrics"
+key = "cpu_history"
+values = [18.0, 25.0, 32.0, 27.0, 44.0, 39.0]
+label = "CPU WAVEFORM"
+unit = "%"
+color = "accent"
+height = 68.0
+fill = true
+
+[[children.children]]
+type = "sparkline"
+namespace = "system-metrics"
+key = "mem_history"
+values = [50.0, 51.0, 52.0, 53.0, 52.0, 54.0]
+label = "MEMORY WAVEFORM"
+unit = "%"
+color = "success"
+height = 68.0
+fill = true
+
+[[children]]
+type = "terminal_feed"
+namespace = "terminal"
+title = "AGENT STREAM · custom/terminal"
+max_lines = 6
+accent = "success"

@@ -1,0 +1,25 @@
+type = "column"
+spacing = 8.0
+width = { kind = "fill" }
+
+[[children]]
+type = "sparkline"
+namespace = "system-metrics"
+key = "cpu_history"
+values = [14.0, 22.0, 19.0, 34.0, 28.0, 31.0]
+label = "CPU LOAD"
+unit = "%"
+color = "accent"
+height = 62.0
+fill = true
+
+[[children]]
+type = "sparkline"
+namespace = "system-metrics"
+key = "mem_history"
+values = [48.0, 49.0, 50.0, 51.0, 51.0, 52.0]
+label = "MEMORY"
+unit = "%"
+color = "success"
+height = 62.0
+fill = true

@@ -672,6 +672,20 @@ impl VeilDaemon {
                         .get(&(SurfaceKind::Lock, true))
                         .expect("primary lock layout")
                 };
+                let (preview_w, preview_h) = self
+                    .monitors
+                    .iter()
+                    .find(|m| {
+                        (!is_primary && m.name == *monitor_name) || (is_primary && m.is_primary)
+                    })
+                    .map(|m| {
+                        let logical = logical_monitor_rect(m);
+                        (
+                            (logical.width as f32 * 0.82).clamp(720.0, 1440.0),
+                            (logical.height as f32 * 0.82).clamp(480.0, 900.0),
+                        )
+                    })
+                    .unwrap_or((1220.0, 760.0));
                 let ctx = ViewContext {
                     surface: SurfaceKind::Lock,
                     snapshot: &self.snapshot,
@@ -687,6 +701,8 @@ impl VeilDaemon {
                     feedback_is_error: false,
                     is_primary,
                     monitor_name: monitor_name.as_str(),
+                    viewport_width: preview_w,
+                    viewport_height: preview_h,
                 };
                 let surface_view = container(render_surface(&ctx, doc).map(Message::SurfaceUi))
                     .width(Length::Fill)
@@ -909,6 +925,20 @@ impl VeilDaemon {
                         .get(&(*surface, true))
                         .expect("cached layout exists")
                 };
+                let (vp_w, vp_h) = match surface {
+                    SurfaceKind::Lock => (
+                        monitor.width.max(320) as f32,
+                        monitor.height.max(240) as f32,
+                    ),
+                    SurfaceKind::Hud => (
+                        self.config.surfaces.hud_width.max(260) as f32,
+                        self.config.surfaces.hud_height.max(180) as f32,
+                    ),
+                    SurfaceKind::Desktop => (
+                        self.config.surfaces.desktop_width.max(260) as f32,
+                        self.config.surfaces.desktop_height.max(180) as f32,
+                    ),
+                };
                 let ctx = ViewContext {
                     surface: *surface,
                     snapshot: &self.snapshot,
@@ -920,6 +950,8 @@ impl VeilDaemon {
                     feedback_is_error: self.feedback_is_error,
                     is_primary: monitor.is_primary,
                     monitor_name: monitor.name.as_str(),
+                    viewport_width: vp_w,
+                    viewport_height: vp_h,
                 };
                 let rendered = render_surface(&ctx, doc).map(Message::SurfaceUi);
                 let body = if *surface == SurfaceKind::Lock && self.config.display.oled_pixel_shift

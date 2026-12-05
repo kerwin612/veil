@@ -1,0 +1,95 @@
+id = "cyber-stage"
+name = "Cyber Live Stage"
+version = "0.2.0"
+description = "Showcase cyberpunk mission-control layout & composable modules powered by Veil's GPU Sparkline waveforms, card-level Carousel Smart Stacks, live TerminalFeed, scrolling Ticker, and Agent Live Stage."
+author = "Veil Official"
+permissions = ["layout.provide"]
+
+[[layouts]]
+id = "lock"
+name = "Cyber Mission Control (Live Stage)"
+surface = "lock"
+monitor_role = "primary"
+file = "layouts/lock.toml"
+
+[[modules]]
+id = "cyber-stage:waveforms"
+name = "Live Telemetry Waveforms"
+description = "GPU-rendered glowing CPU & Memory real-time Sparkline waveforms (`custom/system-metrics/*`)."
+file = "layouts/waveforms.toml"
+
+[[modules]]
+id = "cyber-stage:smart-stack"
+name = "Cyber Smart Stack (Carousel)"
+description = "Card-level rotating Smart Stack cycling between Live Waveforms, Agent Terminal Feed, and System Metrics."
+file = "layouts/smart-stack.toml"
+
+[[modules]]
+id = "cyber-stage:ticker"
+name = "Cyber Event Ticker"
+description = "Zero-height-overflow scrolling cyberpunk marquee pulling live headlines from `custom/ticker/*`."
+file = "layouts/ticker.toml"
+
+[[controls]]
+id = "stage-spotlight"
+title = "Broadcast to Agent Live Stage"
+description = "Publishes a live cyber spotlight card onto `custom/stage/owner` (background AI Agents independently publish on their own keys like `custom/stage/claude`)."
+namespace = "stage"
+entry_key = "owner"
+ttl_minutes_field = "ttl_mins"
+submit_label = "Broadcast Spotlight"
+
+[[controls.fields]]
+key = "title"
+label = "Headline"
+kind = "text"
+placeholder = "DEEP WORK · AI FLEET ONLINE"
+default_value = "LIVE MISSION BRIEFING"
+
+[[controls.fields]]
+key = "text"
+label = "Broadcast Body"
+kind = "text"
+placeholder = "Shipping v0.2.0 Live Stage · background agents running full test suite"
+
+[[controls.fields]]
+key = "badge"
+label = "Badge"
+kind = "text"
+placeholder = "SPOTLIGHT"
+default_value = "SPOTLIGHT"
+
+[[controls.fields]]
+key = "pinned"
+label = "Pin as Spotlight"
+kind = "toggle"
+default_value = "true"
+
+[[controls.fields]]
+key = "ttl_mins"
+label = "Auto-Expire (min, 0=keep)"
+kind = "number"
+placeholder = "30"
+default_value = "0"
+
+[[controls]]
+id = "ticker-headline"
+title = "Publish Cyber Ticker Headline"
+description = "Streams across the scrolling bottom Ticker (`custom/ticker/owner`)."
+namespace = "ticker"
+entry_key = "owner"
+ttl_minutes_field = "ttl_mins"
+submit_label = "Push to Ticker"
+
+[[controls.fields]]
+key = "text"
+label = "Ticker Text"
+kind = "text"
+placeholder = "ZERO-SCROLL BENTO ENGINE ONLINE · AUTONOMOUS AGENTS ACTIVE"
+
+[[controls.fields]]
+key = "ttl_mins"
+label = "Auto-Expire (min, 0=keep)"
+kind = "number"
+placeholder = "60"
+default_value = "0"

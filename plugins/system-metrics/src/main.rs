@@ -7,7 +7,7 @@
 //!   plus structured entries on `custom/system-metrics` for custom Layout plugins.
 
 use chrono::Utc;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,6 +52,8 @@ fn main() {
 
     let mut sys = System::new();
     let mut disks = Disks::new_with_refreshed_list();
+    let mut cpu_history: VecDeque<f32> = VecDeque::with_capacity(24);
+    let mut mem_history: VecDeque<f32> = VecDeque::with_capacity(24);
 
     // Prime CPU usage baseline.
     sys.refresh_cpu_usage();
@@ -178,10 +180,45 @@ fn main() {
         }
 
         // 4. Structured custom channel (`custom/system-metrics`)
+        let cpu_sample = (cpu_pct * 10.0).round() / 10.0;
+        let mem_sample = (mem_pct * 10.0).round() / 10.0;
+        if cpu_history.is_empty() {
+            cpu_history.push_back(cpu_sample);
+        }
+        if cpu_history.len() >= 24 {
+            cpu_history.pop_front();
+        }
+        cpu_history.push_back(cpu_sample);
+        if mem_history.is_empty() {
+            mem_history.push_back(mem_sample);
+        }
+        if mem_history.len() >= 24 {
+            mem_history.pop_front();
+        }
+        mem_history.push_back(mem_sample);
+
         publish_channel("host_cpu", serde_json::json!(format!("{cpu_pct:.0}%")), ttl);
         publish_channel(
             "host_memory",
             serde_json::json!(format!("{used_gb:.1} / {total_gb:.0} GB")),
+            ttl,
+        );
+        publish_channel(
+            "cpu_history",
+            serde_json::json!({
+                "values": cpu_history.iter().copied().collect::<Vec<f32>>(),
+                "label": "CPU LOAD WAVEFORM",
+                "unit": "%"
+            }),
+            ttl,
+        );
+        publish_channel(
+            "mem_history",
+            serde_json::json!({
+                "values": mem_history.iter().copied().collect::<Vec<f32>>(),
+                "label": "MEMORY PRESSURE",
+                "unit": "%"
+            }),
             ttl,
         );
         if !disk_summaries.is_empty() {

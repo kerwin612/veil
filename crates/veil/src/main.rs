@@ -102,6 +102,11 @@ enum Commands {
         #[command(subcommand)]
         action: ChannelAction,
     },
+    /// Broadcast live cards, spotlights, waveforms, or terminal streams onto Agent Live Stage (`custom/stage/*`).
+    Stage {
+        #[command(subcommand)]
+        action: StageAction,
+    },
     /// Query live daemon status, active surfaces, plugins, and OS capabilities.
     Status {
         #[arg(long)]
@@ -227,6 +232,58 @@ enum ChannelAction {
         namespace: String,
         key: String,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum StageAction {
+    /// Broadcast a spotlight card (optional waveform & terminal lines) onto `custom/stage/<key>`.
+    Push {
+        /// Unique broadcast key (e.g. `claude`, `codex`, `ci-build`).
+        key: String,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        subtitle: Option<String>,
+        #[arg(long, default_value = "LIVE STAGE")]
+        badge: String,
+        /// Tone color (`accent`, `info`, `success`, `warn`, `danger`).
+        #[arg(long, default_value = "accent")]
+        tone: String,
+        /// Optional comma-separated numeric waveform points (e.g. `25,48,72,91,100`).
+        #[arg(long)]
+        sparkline: Option<String>,
+        /// Optional terminal lines (repeat `--line` for multiple lines).
+        #[arg(long = "line")]
+        lines: Vec<String>,
+        #[arg(long, default_value_t = 0)]
+        priority: i64,
+        #[arg(long)]
+        spotlight: bool,
+        /// Auto-expiry in seconds (omit or 0 to keep until cleared).
+        #[arg(long)]
+        ttl: Option<u64>,
+    },
+    /// Push a sandboxed declarative `LayoutNode` JSON file onto `custom/stage/<key>`.
+    Card {
+        key: String,
+        /// Path to a JSON file containing a declarative `LayoutNode`.
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long, default_value = "AGENT CARD")]
+        badge: String,
+        #[arg(long, default_value = "accent")]
+        tone: String,
+        #[arg(long, default_value_t = 10)]
+        priority: i64,
+        #[arg(long)]
+        ttl: Option<u64>,
+    },
+    /// Remove a stage broadcast (`custom/stage/<key>`).
+    Clear { key: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -876,6 +933,111 @@ async fn run_cli_command(
             ChannelAction::Remove { namespace, key } => {
                 let resp = send_request(&pipe, IpcRequest::RemoveChannel { namespace, key }, token)
                     .await?;
+                print_response(resp)?;
+            }
+        },
+        Commands::Stage { action } => match action {
+            StageAction::Push {
+                key,
+                title,
+                text,
+                subtitle,
+                badge,
+                tone,
+                sparkline,
+                lines,
+                priority,
+                spotlight,
+                ttl,
+            } => {
+                let spark_vals: Vec<f32> = sparkline
+                    .as_deref()
+                    .unwrap_or("")
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<f32>().ok())
+                    .collect();
+                let mut payload = serde_json::Map::new();
+                payload.insert("title".into(), serde_json::Value::String(title));
+                payload.insert("badge".into(), serde_json::Value::String(badge));
+                payload.insert("tone".into(), serde_json::Value::String(tone));
+                payload.insert("priority".into(), serde_json::json!(priority));
+                payload.insert("spotlight".into(), serde_json::Value::Bool(spotlight));
+                if let Some(t) = text {
+                    payload.insert("text".into(), serde_json::Value::String(t));
+                }
+                if let Some(sub) = subtitle {
+                    payload.insert("subtitle".into(), serde_json::Value::String(sub));
+                }
+                if !spark_vals.is_empty() {
+                    payload.insert("sparkline".into(), serde_json::json!(spark_vals));
+                }
+                if !lines.is_empty() {
+                    payload.insert("lines".into(), serde_json::json!(lines));
+                }
+                let ttl_secs = ttl.filter(|&s| s > 0);
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::PublishChannel {
+                        entry: ChannelEntry {
+                            namespace: "stage".into(),
+                            key,
+                            value: serde_json::Value::Object(payload),
+                            ttl_secs,
+                            updated_at: Utc::now(),
+                        },
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+            StageAction::Card {
+                key,
+                file,
+                title,
+                badge,
+                tone,
+                priority,
+                ttl,
+            } => {
+                let raw = std::fs::read_to_string(&file)
+                    .with_context(|| format!("failed to read {}", file.display()))?;
+                let node: veil_protocol::LayoutNode = serde_json::from_str(&raw)
+                    .with_context(|| format!("invalid LayoutNode JSON in {}", file.display()))?;
+                let payload = serde_json::json!({
+                    "title": title.unwrap_or_else(|| key.to_uppercase()),
+                    "badge": badge,
+                    "tone": tone,
+                    "priority": priority,
+                    "node": node,
+                });
+                let ttl_secs = ttl.filter(|&s| s > 0);
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::PublishChannel {
+                        entry: ChannelEntry {
+                            namespace: "stage".into(),
+                            key,
+                            value: payload,
+                            ttl_secs,
+                            updated_at: Utc::now(),
+                        },
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+            StageAction::Clear { key } => {
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::RemoveChannel {
+                        namespace: "stage".into(),
+                        key,
+                    },
+                    token,
+                )
+                .await?;
                 print_response(resp)?;
             }
         },

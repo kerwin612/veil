@@ -62,7 +62,8 @@ $bundledPlugins = @(
     @{ Id = "busy-coder";     Exe = "veil-plugin-busy-coder.exe";     Extra = @("layouts") },
     @{ Id = "http-gateway";   Exe = "veil-plugin-http-gateway.exe";   Extra = @() },
     @{ Id = "minimal-hud";    Exe = $null;                            Extra = @("*.toml") },
-    @{ Id = "away-notice";    Exe = $null;                            Extra = @("*.toml") }
+    @{ Id = "away-notice";    Exe = $null;                            Extra = @("*.toml") },
+    @{ Id = "cyber-stage";    Exe = $null;                            Extra = @("layouts") }
 )
 
 $pluginsDst = Join-Path $stage "plugins"

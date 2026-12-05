@@ -20,6 +20,7 @@ pub const BUILTIN_DESKTOP_DEFAULT: &str = "builtin:desktop-default";
 pub const BUILTIN_MOD_AGENTS: &str = "builtin:agents";
 pub const BUILTIN_MOD_WIDGETS: &str = "builtin:widgets";
 pub const BUILTIN_MOD_LOGS: &str = "builtin:logs";
+pub const BUILTIN_MOD_STAGE: &str = "builtin:stage";
 
 /// Return all built-in composable surface modules seeded into `StateHub` at startup.
 pub fn builtin_modules() -> Vec<ModuleRegistration> {
@@ -57,6 +58,18 @@ pub fn builtin_modules() -> Vec<ModuleRegistration> {
                 limit: 16,
                 filter_source: None,
                 height: LayoutLength::Fixed(165.0),
+            },
+        },
+        ModuleRegistration {
+            id: BUILTIN_MOD_STAGE.into(),
+            name: "Agent Live Stage".into(),
+            description: "Programmable broadcast stage where background AI Agents showcase live cards, waveforms, terminal streams & milestones (`custom/stage/*`).".into(),
+            provider: "builtin".into(),
+            node: LayoutNode::SlotStage {
+                namespace: "stage".into(),
+                title: None,
+                interval_secs: 8,
+                empty_text: None,
             },
         },
     ]
@@ -122,6 +135,8 @@ pub fn builtin_layouts() -> Vec<LayoutRegistration> {
 }
 
 /// Compose the built-in Lock Screen layout dynamically from the user's ordered module list.
+/// Uses zero-scroll viewport-aware `BentoGrid` so every enabled module fits cleanly on screen
+/// across portrait, 16:9, and ultrawide monitors with zero scrollbars.
 pub fn compose_lock_document(
     order: &[SurfaceModuleConfig],
     registry: &HashMap<String, ModuleRegistration>,
@@ -132,50 +147,23 @@ pub fn compose_lock_document(
         .map(|m| m.id.as_str())
         .collect();
 
-    let middle: LayoutNode = match enabled_ids.len() {
+    let count = enabled_ids.len();
+    let middle: LayoutNode = match count {
         0 => LayoutNode::Spacer {
             width: LayoutLength::Fill,
             height: LayoutLength::Fill,
         },
-        1 => {
-            let id = enabled_ids[0];
-            build_lock_hero_column(id, registry, 100)
-        }
-        2 | 3 => {
-            let left = build_lock_hero_column(enabled_ids[0], registry, 62);
-            let right_ids = &enabled_ids[1..];
-            let right = build_lock_side_column(right_ids, registry, 38);
-            LayoutNode::Row {
-                spacing: 20.0,
-                padding: [0.0, 0.0],
-                width: LayoutLength::Fill,
-                height: LayoutLength::Fill,
-                align: LayoutAlign::Start,
-                children: vec![left, right],
-            }
-        }
+        1 => build_lock_tile(enabled_ids[0], registry, 1, true),
         _ => {
-            // Balance 4+ enabled modules across BOTH columns so plugin modules (e.g. Notice Board,
-            // Busy Coder) stay visible on one lock screen without overflowing off-screen.
-            let left_ids: Vec<&str> = enabled_ids
+            let tiles: Vec<LayoutNode> = enabled_ids
                 .iter()
                 .enumerate()
-                .filter_map(|(i, &id)| (i % 2 == 0).then_some(id))
+                .map(|(idx, &id)| build_lock_tile(id, registry, count, idx == 0 && count <= 3))
                 .collect();
-            let right_ids: Vec<&str> = enabled_ids
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &id)| (i % 2 == 1).then_some(id))
-                .collect();
-            let left = build_lock_side_column(&left_ids, registry, 54);
-            let right = build_lock_side_column(&right_ids, registry, 46);
-            LayoutNode::Row {
-                spacing: 20.0,
-                padding: [0.0, 0.0],
-                width: LayoutLength::Fill,
-                height: LayoutLength::Fill,
-                align: LayoutAlign::Start,
-                children: vec![left, right],
+            LayoutNode::BentoGrid {
+                spacing: if count >= 5 { 14.0 } else { 18.0 },
+                max_columns: None,
+                children: tiles,
             }
         }
     };
@@ -239,16 +227,19 @@ pub fn compose_lock_document(
     }
 }
 
-fn build_lock_hero_column(
+/// Build one zero-scroll Bento tile for the Lock Screen.
+fn build_lock_tile(
     id: &str,
     registry: &HashMap<String, ModuleRegistration>,
-    portion: u16,
+    total_modules: usize,
+    is_hero: bool,
 ) -> LayoutNode {
+    let compact = !is_hero || total_modules >= 4;
     let (heading, body) = match id {
         BUILTIN_MOD_AGENTS => (
             "AGENT TELEMETRY".to_string(),
             LayoutNode::SlotAgentList {
-                compact: false,
+                compact,
                 max_items: None,
                 filter_source: None,
                 only_active: false,
@@ -257,173 +248,49 @@ fn build_lock_hero_column(
         ),
         BUILTIN_MOD_WIDGETS => (
             "WIDGETS & METRICS".to_string(),
-            LayoutNode::Scroll {
-                width: LayoutLength::Fill,
-                height: LayoutLength::Fill,
-                child: Box::new(LayoutNode::SlotWidgetGrid {
-                    max_items: Some(16),
-                    compact: false,
-                }),
+            LayoutNode::SlotWidgetGrid {
+                max_items: None,
+                compact,
             },
         ),
         BUILTIN_MOD_LOGS => (
             "ACTIVITY LOG".to_string(),
             LayoutNode::SlotLogStream {
-                limit: 32,
+                limit: if is_hero { 18 } else { 12 },
                 filter_source: None,
                 height: LayoutLength::Fill,
             },
         ),
+        BUILTIN_MOD_STAGE => (
+            "AGENT LIVE STAGE".to_string(),
+            LayoutNode::SlotStage {
+                namespace: "stage".into(),
+                title: None,
+                interval_secs: 8,
+                empty_text: None,
+            },
+        ),
         other => {
             let reg = &registry[other];
-            (
-                reg.name.to_uppercase(),
-                LayoutNode::Scroll {
-                    width: LayoutLength::Fill,
-                    height: LayoutLength::Fill,
-                    child: Box::new(reg.node.clone()),
-                },
-            )
+            (reg.name.to_uppercase(), reg.node.clone())
         }
     };
 
     LayoutNode::Column {
-        spacing: 10.0,
+        spacing: if total_modules >= 5 { 6.0 } else { 8.0 },
         padding: [0.0, 0.0],
-        width: LayoutLength::FillPortion(portion),
+        width: LayoutLength::Fill,
         height: LayoutLength::Fill,
         align: LayoutAlign::Start,
         children: vec![
             LayoutNode::Text {
                 content: heading,
-                size: 13.0,
+                size: if total_modules >= 5 { 11.5 } else { 12.5 },
                 color: Some(ColorSpec::TextSecondary),
                 monospace: false,
             },
             body,
         ],
-    }
-}
-
-fn build_lock_side_column(
-    ids: &[&str],
-    registry: &HashMap<String, ModuleRegistration>,
-    portion: u16,
-) -> LayoutNode {
-    if ids.len() == 1 {
-        return build_lock_hero_column(ids[0], registry, portion);
-    }
-
-    // Classic 2-module split (`widgets` + `logs`): independent 55/45 scroll panes.
-    if ids.len() == 2 && ids[0] == BUILTIN_MOD_WIDGETS && ids[1] == BUILTIN_MOD_LOGS {
-        return LayoutNode::Column {
-            spacing: 12.0,
-            padding: [0.0, 0.0],
-            width: LayoutLength::FillPortion(portion),
-            height: LayoutLength::Fill,
-            align: LayoutAlign::Start,
-            children: vec![
-                LayoutNode::Column {
-                    spacing: 8.0,
-                    padding: [0.0, 0.0],
-                    width: LayoutLength::Fill,
-                    height: LayoutLength::FillPortion(55),
-                    align: LayoutAlign::Start,
-                    children: vec![
-                        LayoutNode::Text {
-                            content: "WIDGETS & METRICS".into(),
-                            size: 13.0,
-                            color: Some(ColorSpec::TextSecondary),
-                            monospace: false,
-                        },
-                        LayoutNode::Scroll {
-                            width: LayoutLength::Fill,
-                            height: LayoutLength::Fill,
-                            child: Box::new(LayoutNode::SlotWidgetGrid {
-                                max_items: Some(12),
-                                compact: false,
-                            }),
-                        },
-                    ],
-                },
-                LayoutNode::Column {
-                    spacing: 8.0,
-                    padding: [0.0, 0.0],
-                    width: LayoutLength::Fill,
-                    height: LayoutLength::FillPortion(45),
-                    align: LayoutAlign::Start,
-                    children: vec![
-                        LayoutNode::Text {
-                            content: "ACTIVITY LOG".into(),
-                            size: 13.0,
-                            color: Some(ColorSpec::TextSecondary),
-                            monospace: false,
-                        },
-                        LayoutNode::SlotLogStream {
-                            limit: 24,
-                            filter_source: None,
-                            height: LayoutLength::Fill,
-                        },
-                    ],
-                },
-            ],
-        };
-    }
-
-    // General N-module side column: every item is scroll-safe (`Shrink` or `Fixed` height).
-    let mut children = Vec::new();
-    for &id in ids {
-        let (heading, node) = match id {
-            BUILTIN_MOD_AGENTS => (
-                "AI AGENTS".to_string(),
-                LayoutNode::SlotAgentList {
-                    compact: true,
-                    max_items: Some(8),
-                    filter_source: None,
-                    only_active: false,
-                    show_empty_hint: true,
-                },
-            ),
-            BUILTIN_MOD_WIDGETS => (
-                "WIDGETS & METRICS".to_string(),
-                LayoutNode::SlotWidgetGrid {
-                    max_items: Some(12),
-                    compact: ids.len() >= 2,
-                },
-            ),
-            BUILTIN_MOD_LOGS => (
-                "ACTIVITY LOG".to_string(),
-                LayoutNode::SlotLogStream {
-                    limit: 18,
-                    filter_source: None,
-                    height: LayoutLength::Fixed(if ids.len() >= 3 { 150.0 } else { 200.0 }),
-                },
-            ),
-            other => {
-                let reg = &registry[other];
-                (reg.name.to_uppercase(), reg.node.clone())
-            }
-        };
-        children.push(LayoutNode::Text {
-            content: heading,
-            size: 12.0,
-            color: Some(ColorSpec::TextSecondary),
-            monospace: false,
-        });
-        children.push(node);
-    }
-
-    LayoutNode::Scroll {
-        width: LayoutLength::FillPortion(portion),
-        height: LayoutLength::Fill,
-        child: Box::new(LayoutNode::Column {
-            spacing: 12.0,
-            padding: [0.0, 0.0],
-            width: LayoutLength::Fill,
-            height: LayoutLength::Shrink,
-            align: LayoutAlign::Start,
-            children,
-        }),
     }
 }
 

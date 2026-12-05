@@ -4,6 +4,26 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-05
+
+### Added — Programmable Ambient Live Stage
+- **Zero-Scroll Viewport-Aware `BentoGrid` & Automatic Slot Micro-Paging**:
+  - Eliminated non-interactive scrollbars across Lock Screen — built-in `compose_lock_document` now uses `LayoutNode::BentoGrid`, automatically adapting column counts & proportions across portrait, 16:9, and ultrawide monitors (folding overflow tail modules into a local Smart-Stack `Carousel`).
+  - Built-in dynamic slots (`SlotAgentList`, `SlotWidgetGrid`, `SlotLogStream`, `SlotChannelFeed`) now compute per-viewport page capacities and smoothly auto-page on a timer (`1/N` + `+K cycling` indicators) while keeping `Pinned` and `WaitingAttention` / `Failed` items permanently anchored on top — zero scrollbars and zero lost information across Lock, HUD, and Desktop.
+  - `SlotWidgetGrid` automatically upgrades to a crisp 2-column mini-grid on Lock Screen to double visible telemetry density.
+- **Cyberpunk GPU Visual & Motion Primitives (Open to All Plugins & Agents)**:
+  - **`LayoutNode::Carousel`**: Card-level local Smart-Stack container rotating through child frames on a timer anywhere inside a card or layout (no forced full-screen slides).
+  - **`LayoutNode::Sparkline`**: GPU-accelerated glowing neon waveform/area chart (`Canvas`) bound to static data or live numeric channel arrays (`custom/<namespace>/<key>`).
+  - **`LayoutNode::Ticker`**: Single-line scrolling cyberpunk marquee bar streaming entries from `custom/<namespace>/*` or templated text with zero vertical overflow.
+  - **`LayoutNode::TerminalFeed`**: Recessed dark monospace console stream displaying the latest lines from `custom/<namespace>/*` with colored prefixes and a pulsing cursor.
+- **Agent Live Stage (`LayoutNode::SlotStage`, `builtin:stage`, & `veil stage` CLI)**:
+  - Background AI Agents (Claude Code, Codex, OpenClaw, scripts, HTTP Gateway clients) can now broadcast live milestone spotlights, waveforms, terminal output, OR sandboxed declarative `LayoutNode` JSON cards directly onto `custom/stage/*` (with TTL auto-expiry, priority sorting, and automatic multi-agent rotation).
+  - Built-in security sanitizer strips `SlotUnlockHud`, `ActionButton`, recursive `SlotStage`, and excessive nesting depth so agents can express rich live visuals without ever crossing security boundaries.
+  - New CLI commands: `veil stage push`, `veil stage card --file <node.json>`, and `veil stage clear`.
+- **Official `plugins/cyber-stage/` Showcase Plugin & Live Waveform Telemetry**:
+  - Added zero-code declarative `plugins/cyber-stage/` bundling the **`Cyber Mission Control (Live Stage)`** Lock preset plus 3 composable modules (`Live Telemetry Waveforms`, `Cyber Smart Stack (Carousel)`, `Cyber Event Ticker`) and native Control Center `[[controls]]`.
+  - Upgraded `plugins/system-metrics` to publish rolling 24-sample `cpu_history` and `mem_history` series onto `custom/system-metrics` for live host GPU Sparklines out of the box.
+
 ## [0.1.5] - 2026-12-05
 
 ### Added & Improved

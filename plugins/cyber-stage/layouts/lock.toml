@@ -1,0 +1,152 @@
+background = "bg_primary"
+padding = [22.0, 32.0]
+
+[root]
+type = "column"
+spacing = 14.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[[root.children]]
+type = "slot_status_bar"
+
+[[root.children]]
+type = "row"
+spacing = 14.0
+width = { kind = "fill" }
+height = { kind = "shrink" }
+align = "end"
+
+[[root.children.children]]
+type = "slot_clock"
+size = 52.0
+show_date = true
+show_seconds = true
+align = "start"
+
+[[root.children.children]]
+type = "spacer"
+width = { kind = "fill" }
+
+[[root.children.children]]
+type = "column"
+spacing = 4.0
+width = { kind = "shrink" }
+align = "end"
+
+[[root.children.children.children]]
+type = "text"
+content = "{{headline}}"
+size = 15.0
+color = "accent"
+
+[[root.children.children.children]]
+type = "text"
+content = "{{status.active_agents}} ACTIVE AGENTS · {{status.widget_count}} SENSORS · LIVE STAGE ARMED"
+size = 12.0
+color = "text_muted"
+monospace = true
+
+[[root.children]]
+type = "bento_grid"
+spacing = 18.0
+max_columns = 2
+
+# Bento Tile 1 (Left Hero): Agent Live Stage + Live Running Agents
+[[root.children.children]]
+type = "column"
+spacing = 12.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[[root.children.children.children]]
+type = "slot_stage"
+namespace = "stage"
+title = "AGENT LIVE STAGE"
+interval_secs = 8
+
+[[root.children.children.children]]
+type = "text"
+content = "AUTONOMOUS AGENT FLEET"
+size = 11.5
+color = "text_muted"
+
+[[root.children.children.children]]
+type = "slot_agent_list"
+compact = true
+max_items = 2
+only_active = false
+show_empty_hint = true
+
+# Bento Tile 2 (Right Smart Stack): Local Card Carousel (Waveforms <-> Live Terminal <-> Metrics)
+[[root.children.children]]
+type = "carousel"
+interval_secs = 9
+show_indicator = true
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+# Slide 1: Real-Time GPU Telemetry Waveforms
+[[root.children.children.children]]
+type = "column"
+spacing = 12.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[[root.children.children.children.children]]
+type = "text"
+content = "HOST TELEMETRY WAVEFORMS"
+size = 11.5
+color = "text_muted"
+
+[[root.children.children.children.children]]
+type = "sparkline"
+namespace = "system-metrics"
+key = "cpu_history"
+values = [18.0, 24.0, 31.0, 28.0, 42.0, 38.0, 35.0, 46.0]
+label = "CPU LOAD WAVEFORM"
+unit = "%"
+color = "accent"
+height = 88.0
+fill = true
+
+[[root.children.children.children.children]]
+type = "sparkline"
+namespace = "system-metrics"
+key = "mem_history"
+values = [52.0, 53.0, 54.0, 54.0, 55.0, 56.0, 55.0, 56.0]
+label = "MEMORY PRESSURE"
+unit = "%"
+color = "success"
+height = 88.0
+fill = true
+
+# Slide 2: Live Agent Terminal Stream + Compact Metrics
+[[root.children.children.children]]
+type = "column"
+spacing = 12.0
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[[root.children.children.children.children]]
+type = "terminal_feed"
+namespace = "terminal"
+title = "LIVE AGENT CONSOLE · custom/terminal"
+max_lines = 7
+accent = "success"
+
+[[root.children.children.children.children]]
+type = "slot_widget_grid"
+max_items = 4
+compact = true
+
+# Bottom Cyber Ticker Marquee
+[[root.children]]
+type = "ticker"
+namespace = "ticker"
+prefix = "CYBER FEED"
+color = "accent"
+speed_chars_per_sec = 7.0
+
+[[root.children]]
+type = "slot_unlock_hud"

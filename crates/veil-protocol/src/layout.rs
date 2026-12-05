@@ -284,6 +284,92 @@ pub enum LayoutNode {
         #[serde(default)]
         color: Option<ColorSpec>,
     },
+    /// Viewport-aware zero-scroll Bento grid that automatically chooses column counts and
+    /// proportions from live viewport aspect ratio (portrait / 16:9 / ultrawide) and
+    /// folds excess tail tiles into a local Smart-Stack Carousel so nothing overflows off-screen.
+    BentoGrid {
+        #[serde(default = "default_bento_spacing")]
+        spacing: f32,
+        #[serde(default)]
+        max_columns: Option<usize>,
+        #[serde(default)]
+        children: Vec<LayoutNode>,
+    },
+    /// Card-level local Smart-Stack Carousel that rotates through its children on a timer
+    /// without forcing full-screen slides. Any card, plugin, or agent broadcast can use it.
+    Carousel {
+        #[serde(default = "default_carousel_interval")]
+        interval_secs: u64,
+        #[serde(default = "default_true")]
+        show_indicator: bool,
+        #[serde(default = "default_fill")]
+        width: LayoutLength,
+        #[serde(default)]
+        height: LayoutLength,
+        #[serde(default)]
+        children: Vec<LayoutNode>,
+    },
+    /// GPU-accelerated glowing neon sparkline / area waveform chart bound either to static
+    /// values or live numeric history published at `custom/<namespace>/<key>`.
+    Sparkline {
+        #[serde(default)]
+        namespace: Option<String>,
+        #[serde(default)]
+        key: Option<String>,
+        #[serde(default)]
+        values: Vec<f32>,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        unit: Option<String>,
+        #[serde(default)]
+        color: Option<ColorSpec>,
+        #[serde(default = "default_sparkline_height")]
+        height: f32,
+        #[serde(default = "default_true")]
+        fill: bool,
+    },
+    /// Single-line cyberpunk scrolling marquee bar streaming entries from `custom/<namespace>/*`
+    /// or templated static text — infinite horizontal density with zero vertical overflow.
+    Ticker {
+        #[serde(default)]
+        namespace: Option<String>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default)]
+        prefix: Option<String>,
+        #[serde(default)]
+        color: Option<ColorSpec>,
+        #[serde(default = "default_ticker_speed")]
+        speed_chars_per_sec: f32,
+    },
+    /// Zero-scroll monospace live terminal stream displaying the latest lines pushed onto
+    /// `custom/<namespace>/*` with colored prefixes and a pulsing cursor.
+    TerminalFeed {
+        namespace: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default = "default_terminal_lines")]
+        max_lines: usize,
+        #[serde(default)]
+        accent: Option<ColorSpec>,
+        #[serde(default)]
+        empty_text: Option<String>,
+    },
+    /// Sandboxed Agent Live Stage: renders ephemeral declarative `LayoutNode` cards,
+    /// milestone spotlights, waveforms, or live terminal streams published by background
+    /// AI Agents onto `custom/<namespace>/*` (default `"stage"`), auto-rotating via
+    /// local Smart-Stack Carousel when multiple agents broadcast simultaneously.
+    SlotStage {
+        #[serde(default = "default_stage_namespace")]
+        namespace: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default = "default_carousel_interval")]
+        interval_secs: u64,
+        #[serde(default)]
+        empty_text: Option<String>,
+    },
 }
 
 /// Typed pixel-grid frame published by plugins onto `custom/<namespace>/<key>`
@@ -335,6 +421,24 @@ fn default_channel_limit() -> usize {
 }
 fn default_feed_hero_size() -> f32 {
     24.0
+}
+fn default_bento_spacing() -> f32 {
+    16.0
+}
+fn default_carousel_interval() -> u64 {
+    8
+}
+fn default_sparkline_height() -> f32 {
+    72.0
+}
+fn default_ticker_speed() -> f32 {
+    7.0
+}
+fn default_terminal_lines() -> usize {
+    7
+}
+fn default_stage_namespace() -> String {
+    "stage".into()
 }
 
 /// Layout candidate registered by either Veil built-ins or a plugin with `layout.provide`.
@@ -392,9 +496,10 @@ impl LayoutDocument {
 fn node_contains_unlock_hud(node: &LayoutNode) -> bool {
     match node {
         LayoutNode::SlotUnlockHud => true,
-        LayoutNode::Column { children, .. } | LayoutNode::Row { children, .. } => {
-            children.iter().any(node_contains_unlock_hud)
-        }
+        LayoutNode::Column { children, .. }
+        | LayoutNode::Row { children, .. }
+        | LayoutNode::BentoGrid { children, .. }
+        | LayoutNode::Carousel { children, .. } => children.iter().any(node_contains_unlock_hud),
         LayoutNode::Card { child, .. } | LayoutNode::Scroll { child, .. } => {
             node_contains_unlock_hud(child)
         }

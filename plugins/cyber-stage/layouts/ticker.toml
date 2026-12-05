@@ -1,0 +1,5 @@
+type = "ticker"
+namespace = "ticker"
+prefix = "LIVE"
+color = "accent"
+speed_chars_per_sec = 7.0
