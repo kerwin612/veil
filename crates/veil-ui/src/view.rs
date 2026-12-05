@@ -2,8 +2,8 @@
 //! Uses Veil's unified typography, glowing status indicators, shadows, and thin scrollbars.
 
 use crate::design::{
-    ButtonTone, FONT_LIGHT, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette, badge, chip,
-    status_dot, styled_button, styled_scrollable, to_color, veil_logo, with_alpha,
+    ButtonTone, FONT_BOLD, FONT_LIGHT, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette,
+    badge, chip, status_dot, styled_button, styled_scrollable, to_color, veil_logo, with_alpha,
 };
 use chrono::{DateTime, Local, Utc};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry};
@@ -386,6 +386,23 @@ fn render_node<'a>(
             title,
             max_items,
         } => render_channel_view_slot(ctx, pal, namespace, title.as_deref(), *max_items),
+        LayoutNode::SlotChannelFeed {
+            namespace,
+            title,
+            empty_text,
+            max_items,
+            hero_size,
+            item_size,
+        } => render_channel_feed_slot(
+            ctx,
+            pal,
+            namespace,
+            title.as_deref(),
+            empty_text.as_deref(),
+            *max_items,
+            *hero_size,
+            *item_size,
+        ),
         LayoutNode::PixelCanvas {
             namespace,
             key,
@@ -1032,6 +1049,256 @@ fn render_channel_view_slot<'a, M: 'a>(
         .into()
 }
 
+struct ChannelFeedItem {
+    tag: String,
+    author: Option<String>,
+    text: String,
+    meta: Option<String>,
+    pinned: bool,
+    tone: String,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+fn collect_channel_feed_items(
+    channels: &std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, veil_protocol::ChannelEntry>,
+    >,
+    namespace: &str,
+    max_items: usize,
+) -> Vec<ChannelFeedItem> {
+    let Some(map) = channels.get(namespace) else {
+        return Vec::new();
+    };
+    let mut items: Vec<ChannelFeedItem> = map
+        .iter()
+        .filter_map(|(k, entry)| {
+            // Skip raw PixelFrame frames if a namespace mixes pixel canvases and text entries.
+            if entry.value.is_object()
+                && entry.value.get("rows").is_some()
+                && entry.value.get("palette").is_some()
+            {
+                return None;
+            }
+            if let Some(obj) = entry.value.as_object() {
+                let text = obj
+                    .get("text")
+                    .or_else(|| obj.get("message"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .to_string();
+                if text.is_empty() {
+                    return None;
+                }
+                let tag = obj
+                    .get("tag")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| k.to_uppercase());
+                let author = obj
+                    .get("author")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let meta = obj
+                    .get("meta")
+                    .or_else(|| obj.get("eta"))
+                    .or_else(|| obj.get("contact"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                let pinned = obj
+                    .get("pinned")
+                    .and_then(|v| {
+                        v.as_bool().or_else(|| {
+                            v.as_str().map(|s| {
+                                matches!(
+                                    s.trim().to_ascii_lowercase().as_str(),
+                                    "true" | "1" | "yes"
+                                )
+                            })
+                        })
+                    })
+                    .unwrap_or(false);
+                let tone = obj
+                    .get("tone")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(if pinned { "warn" } else { "info" })
+                    .to_string();
+                Some(ChannelFeedItem {
+                    tag,
+                    author,
+                    text,
+                    meta,
+                    pinned,
+                    tone,
+                    updated_at: entry.updated_at,
+                })
+            } else {
+                let text = format_json_value(&entry.value);
+                if text.trim().is_empty() {
+                    return None;
+                }
+                Some(ChannelFeedItem {
+                    tag: k.to_uppercase(),
+                    author: None,
+                    text,
+                    meta: None,
+                    pinned: false,
+                    tone: "info".into(),
+                    updated_at: entry.updated_at,
+                })
+            }
+        })
+        .collect();
+
+    // Pinned entries always render first, then newest updated_at first.
+    items.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+    });
+    items.truncate(max_items.max(1));
+    items
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_channel_feed_slot<'a, M: 'a>(
+    ctx: &ViewContext<'a>,
+    pal: Palette,
+    namespace: &str,
+    title: Option<&str>,
+    empty_text: Option<&str>,
+    max_items: usize,
+    hero_size: f32,
+    item_size: f32,
+) -> Element<'a, M> {
+    let items = collect_channel_feed_items(&ctx.snapshot.channels, namespace, max_items);
+    let mut root = Column::new().spacing(10).width(Length::Fill);
+
+    if let Some(heading) = title.filter(|t| !t.trim().is_empty()) {
+        root = root.push(
+            row![
+                text(heading.to_string())
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                space().width(Length::Fill),
+                text(format!("{} active", items.len()))
+                    .size(11)
+                    .font(FONT_MONO)
+                    .color(pal.text_muted),
+            ]
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        );
+    }
+
+    if items.is_empty() {
+        let fallback = empty_text
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("No live entries on custom/{namespace}"));
+        let empty_card = container(text(fallback).size(13).color(pal.text_muted))
+            .padding(Padding::from([14, 16]))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(pal.surface.into()),
+                border: Border {
+                    color: pal.border_subtle,
+                    width: 1.0,
+                    radius: pal.radius.into(),
+                },
+                ..Default::default()
+            });
+        return root.push(empty_card).into();
+    }
+
+    for item in items {
+        let tone_col = match item.tone.to_ascii_lowercase().as_str() {
+            "warn" | "warning" => pal.warn,
+            "danger" | "error" => pal.danger,
+            "success" | "ok" => pal.success,
+            "accent" => pal.accent,
+            _ => pal.info,
+        };
+        let ts = item
+            .updated_at
+            .with_timezone(&Local)
+            .format("%H:%M")
+            .to_string();
+
+        let mut header = row![badge(item.tag, tone_col)]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+        if let Some(author) = item.author {
+            header = header.push(
+                text(author)
+                    .size(12)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_secondary),
+            );
+        }
+        if let Some(meta) = item.meta {
+            header = header.push(text(meta).size(12).color(tone_col));
+        }
+        header = header
+            .push(space().width(Length::Fill))
+            .push(text(ts).size(11).font(FONT_MONO).color(pal.text_muted));
+
+        let body_text = if item.pinned {
+            text(item.text)
+                .size(hero_size)
+                .font(FONT_BOLD)
+                .color(pal.text)
+        } else {
+            text(item.text).size(item_size).color(pal.text)
+        };
+
+        let bg = if item.pinned {
+            pal.elevated
+        } else {
+            pal.surface
+        };
+        let border_col = if item.pinned {
+            with_alpha(tone_col, 0.55)
+        } else {
+            with_alpha(tone_col, 0.28)
+        };
+        let pad = if item.pinned {
+            Padding::from([16, 18])
+        } else {
+            Padding::from([11, 14])
+        };
+
+        let card_el = container(
+            column![header, body_text]
+                .spacing(if item.pinned { 10 } else { 6 })
+                .width(Length::Fill),
+        )
+        .padding(pad)
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(bg.into()),
+            border: Border {
+                color: border_col,
+                width: if item.pinned { 1.25 } else { 1.0 },
+                radius: pal.radius.into(),
+            },
+            ..Default::default()
+        });
+
+        root = root.push(card_el);
+    }
+
+    root.into()
+}
+
 fn render_unlock_hud<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, M> {
     let border_color = if ctx.feedback_is_error {
         pal.danger
@@ -1334,5 +1601,66 @@ mod tests {
             interpolate_template("{{channel.notice.message|Back in 10 mins}}", &ctx_live),
             "In a meeting until 15:30"
         );
+    }
+
+    #[test]
+    fn channel_feed_orders_pinned_first_and_keeps_multiple_sources_isolated() {
+        let mut channels = std::collections::BTreeMap::new();
+        let mut ns = std::collections::BTreeMap::new();
+        let t1 = Utc::now() - chrono::Duration::seconds(120);
+        let t2 = Utc::now() - chrono::Duration::seconds(30);
+        let t3 = Utc::now();
+
+        ns.insert(
+            "owner".into(),
+            ChannelEntry {
+                namespace: "notice".into(),
+                key: "owner".into(),
+                value: serde_json::json!({
+                    "text": "Out for lunch, back at 13:30",
+                    "tag": "AWAY NOTICE",
+                    "meta": "Call on WeChat",
+                    "pinned": true,
+                    "tone": "warn"
+                }),
+                ttl_secs: None,
+                updated_at: t1, // older than agent notes, but pinned -> must still be first!
+            },
+        );
+        ns.insert(
+            "claude".into(),
+            ChannelEntry {
+                namespace: "notice".into(),
+                key: "claude".into(),
+                value: serde_json::json!("Refactor PR #42 ready for review"),
+                ttl_secs: None,
+                updated_at: t2,
+            },
+        );
+        ns.insert(
+            "codex".into(),
+            ChannelEntry {
+                namespace: "notice".into(),
+                key: "codex".into(),
+                value: serde_json::json!({
+                    "text": "Nightly tests green (27/27)",
+                    "tag": "CODEX",
+                    "tone": "success"
+                }),
+                ttl_secs: None,
+                updated_at: t3,
+            },
+        );
+        channels.insert("notice".into(), ns);
+
+        let items = collect_channel_feed_items(&channels, "notice", 10);
+        assert_eq!(items.len(), 3);
+        assert!(items[0].pinned);
+        assert_eq!(items[0].tag, "AWAY NOTICE");
+        assert_eq!(items[0].text, "Out for lunch, back at 13:30");
+        // Unpinned items sorted newest first: codex (t3), then claude (t2).
+        assert_eq!(items[1].tag, "CODEX");
+        assert_eq!(items[2].tag, "CLAUDE");
+        assert_eq!(items[2].text, "Refactor PR #42 ready for review");
     }
 }

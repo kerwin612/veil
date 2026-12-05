@@ -1,47 +1,7 @@
-type = "card"
-padding = 18.0
-width = { kind = "fill" }
-height = { kind = "shrink" }
-background = "bg_elevated"
-border = "warn"
-radius = 12.0
-
-[child]
-type = "column"
-spacing = 8.0
-width = { kind = "fill" }
-height = { kind = "shrink" }
-
-[[child.children]]
-type = "row"
-spacing = 8.0
-width = { kind = "fill" }
-align = "center"
-
-[[child.children.children]]
-type = "badge"
-label = "{{channel.notice.tag|AWAY NOTICE}}"
-color = "warn"
-
-[[child.children.children]]
-type = "spacer"
-width = { kind = "fill" }
-
-[[child.children.children]]
-type = "text"
-content = "{{channel.notice.eta|}}"
-size = 12.0
-color = "text_secondary"
-monospace = true
-
-[[child.children]]
-type = "text"
-content = "{{channel.notice.message|No notice published · run: veil channel publish notice message '\"Back in 10 mins\"'}}"
-size = 22.0
-color = "text_primary"
-
-[[child.children]]
-type = "text"
-content = "{{channel.notice.contact|}}"
-size = 13.0
-color = "warn"
+type = "slot_channel_feed"
+namespace = "notice"
+title = "NOTICE BOARD"
+empty_text = "No notices yet · click Input → to post yours, or run: veil channel publish notice <source> '\"Message\"'"
+max_items = 6
+hero_size = 22.0
+item_size = 13.5

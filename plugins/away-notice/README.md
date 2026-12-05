@@ -1,39 +1,22 @@
-# `away-notice` — Declarative Away Notice Board Plugin
+# Away Notice Board (`away-notice`)
 
-A **zero-code, pure-TOML** Veil plugin (`layout.provide` only) that turns your Lock Screen, Floating HUD, or Desktop Board into a large-print away message board for colleagues walking by — driven live through Veil's generic `custom/notice/*` Bus channel.
+Zero-code declarative multi-source notice board plugin for **Veil**. Built purely on Veil's generic `SlotChannelFeed` layout node and declarative `[[controls]]` form schema — **zero business logic inside the Veil kernel**.
 
-## What It Provides
-1. **Composable Module (`away-notice:banner`)**: Toggle ON and move to the top (`↑`) of **Lock Screen**, **Floating HUD**, or **Desktop Board** in **Control Center → Surfaces → Surface Modules**.
-2. **Full-Screen Notice Lock Layout (`away-notice:lock`)**: Optional giant-typography lock screen centered on your away message + live clock + active AI agent count.
+## Features
+- **Human GUI Input**: Open **Plugins → Away Notice Board → Controls** (or click **`Input →`** directly on the enabled module in `Surfaces`) to type, pin, set optional auto-clear TTL, and manage live notices.
+- **Multi-Source Isolation**: Your pinned notice lives on `custom/notice/owner`, while each AI Agent publishes to its own key (`custom/notice/claude`, `custom/notice/codex`, etc.) so agents **never overwrite your pinned away message**.
+- **Pinned Hero + Multi-Agent Stack**: Pinned entries render first in large print; unpinned notes from multiple agents render cleanly below sorted newest-first with source badge and timestamp.
 
-## Usage (CLI or HTTP, Works Live While Locked!)
+## CLI / Agent Examples
 
-### CLI
 ```powershell
-# Publish a main message (updates live even while locked)
-veil channel publish notice message '"去楼下取快递，10分钟回来"'
+# Post a pinned owner notice (same slot as the Veil GUI)
+veil channel publish notice owner '{"text":"Out for lunch, back at 13:30","tag":"AWAY NOTICE","meta":"Call on WeChat","pinned":true,"tone":"warn"}'
 
-# Optional: badge tag, return ETA, and contact line
-veil channel publish notice tag '"外出开会"'
-veil channel publish notice eta '"15:30 回来"'
-veil channel publish notice contact '"急事请打我微信语音 / 电话 138-xxxx-xxxx"'
+# An AI Agent posts its own independent note (does NOT overwrite owner!)
+veil channel publish notice claude '"PR #42 refactor ready for review"'
+veil channel publish notice codex '{"text":"Nightly tests 27/27 green","tag":"CODEX","tone":"success"}'
 
-# Optional: auto-expire after 1 hour
-veil channel publish notice message '"外出午餐，13:30 回来"' --ttl 3600
-
-# Clear when you return
-veil channel remove notice message
-veil channel remove notice contact
-veil channel remove notice eta
-veil channel remove notice tag
+# Clear a single source
+veil channel remove notice claude
 ```
-
-### Loopback HTTP (`plugins/http-gateway`)
-```bash
-curl -X POST http://127.0.0.1:17420/api/v1/channels \
-  -H "Content-Type: application/json" \
-  -d '{"namespace":"notice","key":"message","value":"In a meeting until 15:30 — ping me on Slack if urgent"}'
-```
-
-### Tell Your AI Agent Remotely
-> "Run `veil channel publish notice message '\"In a meeting, back at 15:30\"'` and `veil channel publish notice contact '\"Call me if urgent\"'` so my lock screen shows this note."

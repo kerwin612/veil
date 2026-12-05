@@ -244,6 +244,22 @@ pub enum LayoutNode {
         #[serde(default = "default_channel_limit")]
         max_items: usize,
     },
+    /// Renders all live entries in a custom Bus namespace (`custom/<namespace>/*`) as a
+    /// multi-source card feed: `pinned: true` entries appear first in large hero style,
+    /// followed by unpinned entries sorted by `updated_at` descending (never overwriting each other).
+    SlotChannelFeed {
+        namespace: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        empty_text: Option<String>,
+        #[serde(default = "default_channel_limit")]
+        max_items: usize,
+        #[serde(default = "default_feed_hero_size")]
+        hero_size: f32,
+        #[serde(default = "default_font_size")]
+        item_size: f32,
+    },
     /// Generic GPU-accelerated pixel-grid canvas bound to a `custom/<namespace>/<key>` channel
     /// carrying a serialized [`PixelFrame`]. Any plugin can use this for pixel pets, waveforms,
     /// mini-charts, or status animations.
@@ -316,6 +332,9 @@ fn default_log_limit() -> usize {
 }
 fn default_channel_limit() -> usize {
     12
+}
+fn default_feed_hero_size() -> f32 {
+    24.0
 }
 
 /// Layout candidate registered by either Veil built-ins or a plugin with `layout.provide`.

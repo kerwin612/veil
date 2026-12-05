@@ -13,8 +13,8 @@ pub use layout::{
     ModuleRegistration, ModuleSummaryDto, MonitorRole, PixelFrame, SurfaceKind,
 };
 pub use plugin::{
-    HostToPluginMessage, PluginActionKind, PluginPermission, PluginState, PluginStatusDto,
-    PluginToHostMessage,
+    HostToPluginMessage, PluginActionKind, PluginControlDecl, PluginFieldDecl, PluginFieldKind,
+    PluginPermission, PluginState, PluginStatusDto, PluginToHostMessage,
 };
 
 /// Current wire protocol version.

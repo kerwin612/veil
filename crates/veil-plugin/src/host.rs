@@ -505,6 +505,7 @@ impl PluginHost {
                 state,
                 permissions: p.discovered.manifest.permissions.clone(),
                 provided_layouts: p.provided_layouts.clone(),
+                controls: p.discovered.manifest.controls.clone(),
                 restarts,
                 last_error,
                 path: p.discovered.dir.display().to_string(),

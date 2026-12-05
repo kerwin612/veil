@@ -41,7 +41,7 @@ use veil_platform::{
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, HotkeyStatusDto,
     LayoutDocument, LayoutSummaryDto, LockMode, LogEntry, LogLevel, ModuleSummaryDto, MonitorRole,
-    PluginActionKind, PluginStatusDto, SurfaceKind, WidgetItem, WidgetTone,
+    PluginActionKind, PluginFieldKind, PluginStatusDto, SurfaceKind, WidgetItem, WidgetTone,
 };
 use veil_watchdog::ArmedWatchdog;
 
@@ -145,6 +145,8 @@ struct VeilDaemon {
     lock_blacked_out: bool,
     attention_wake_until: Option<Instant>,
     last_attention_count: usize,
+    last_notice_seen: Option<String>,
+    notice_expires_at: Option<Instant>,
     secure_desktop_seen: bool,
 
     watchdog: Option<ArmedWatchdog>,
@@ -282,6 +284,8 @@ impl VeilDaemon {
             lock_blacked_out: false,
             attention_wake_until: None,
             last_attention_count: 0,
+            last_notice_seen: None,
+            notice_expires_at: None,
             secure_desktop_seen: false,
             watchdog: None,
             input_gate: None,
@@ -1342,6 +1346,132 @@ impl VeilDaemon {
                 self.manager_form.notice = Some((format!("{verb} plugin `{id}`"), false));
                 Task::none()
             }
+            ManagerAction::TogglePluginControls(id) => {
+                if self.manager_form.expanded_plugin_controls.as_deref() == Some(id.as_str()) {
+                    self.manager_form.expanded_plugin_controls = None;
+                } else {
+                    self.manager_form.expanded_plugin_controls = Some(id);
+                }
+                Task::none()
+            }
+            ManagerAction::OpenPluginControls(id) => {
+                self.manager_form.tab = ManagerTab::Plugins;
+                self.manager_form.expanded_plugin_controls = Some(id);
+                Task::none()
+            }
+            ManagerAction::PluginControlFieldChanged {
+                control_key,
+                field,
+                value,
+            } => {
+                self.manager_form
+                    .plugin_control_inputs
+                    .insert((control_key, field), value);
+                Task::none()
+            }
+            ManagerAction::PluginControlSubmit {
+                plugin_id,
+                control_id,
+            } => {
+                let Some(ctrl) = self
+                    .plugins_list
+                    .iter()
+                    .find(|p| p.id == plugin_id)
+                    .and_then(|p| p.controls.iter().find(|c| c.id == control_id))
+                    .cloned()
+                else {
+                    self.manager_form.notice = Some(("Plugin control not found".into(), true));
+                    return Task::none();
+                };
+
+                let control_key = format!("{plugin_id}:{control_id}");
+                let mut map = serde_json::Map::new();
+                let mut ttl_secs: Option<u64> = None;
+
+                for field in &ctrl.fields {
+                    let raw = self
+                        .manager_form
+                        .plugin_control_inputs
+                        .get(&(control_key.clone(), field.key.clone()))
+                        .map(String::as_str)
+                        .unwrap_or(field.default_value.as_str())
+                        .trim();
+
+                    if ctrl.ttl_minutes_field.as_deref() == Some(field.key.as_str()) {
+                        let mins = raw.parse::<u64>().unwrap_or(0);
+                        if mins > 0 {
+                            ttl_secs = Some(mins.saturating_mul(60));
+                        }
+                        continue;
+                    }
+
+                    let val = match field.kind {
+                        PluginFieldKind::Toggle => serde_json::Value::Bool(matches!(
+                            raw.to_ascii_lowercase().as_str(),
+                            "true" | "1" | "yes"
+                        )),
+                        PluginFieldKind::Number => raw
+                            .parse::<i64>()
+                            .map(|n| serde_json::Value::Number(n.into()))
+                            .unwrap_or_else(|_| serde_json::Value::String(raw.to_string())),
+                        PluginFieldKind::Text => serde_json::Value::String(raw.to_string()),
+                    };
+                    map.insert(field.key.clone(), val);
+                }
+
+                if let Some(serde_json::Value::String(text_val)) = map.get("text")
+                    && text_val.trim().is_empty()
+                {
+                    self.manager_form.notice =
+                        Some(("Please enter a message before publishing".into(), true));
+                    return Task::none();
+                }
+
+                self.hub.publish_channel(ChannelEntry {
+                    namespace: ctrl.namespace.clone(),
+                    key: ctrl.entry_key.clone(),
+                    value: serde_json::Value::Object(map),
+                    ttl_secs,
+                    updated_at: Utc::now(),
+                });
+                self.refresh_cached_state();
+                let ttl_hint = ttl_secs
+                    .map(|s| format!(" (auto-clears in {}m)", s / 60))
+                    .unwrap_or_default();
+                self.manager_form.notice = Some((
+                    format!(
+                        "Published to custom/{}/{}{ttl_hint}",
+                        ctrl.namespace, ctrl.entry_key
+                    ),
+                    false,
+                ));
+                Task::none()
+            }
+            ManagerAction::PluginControlClearEntry {
+                namespace,
+                entry_key,
+            } => {
+                let removed = self.hub.remove_channel(&namespace, &entry_key);
+                self.refresh_cached_state();
+                self.manager_form.notice = Some((
+                    if removed {
+                        format!("Cleared custom/{namespace}/{entry_key}")
+                    } else {
+                        format!("No active entry at custom/{namespace}/{entry_key}")
+                    },
+                    false,
+                ));
+                Task::none()
+            }
+            ManagerAction::PluginControlClearNamespace { namespace } => {
+                let n = self.hub.clear_channel_namespace(&namespace);
+                self.refresh_cached_state();
+                self.manager_form.notice = Some((
+                    format!("Cleared {n} entry(s) in custom/{namespace}/*"),
+                    false,
+                ));
+                Task::none()
+            }
             ManagerAction::OpenPluginsDir => {
                 if let Some(dir) = self.config_path.parent().map(|p| p.join("plugins")) {
                     let _ = std::fs::create_dir_all(&dir);
@@ -1955,6 +2085,26 @@ impl VeilDaemon {
         self.now = Local::now();
         self.hub.sweep_expired();
         self.refresh_cached_state();
+
+        // Auto-dismiss floating Toast notifications cleanly (4s info/success, 8s error).
+        let now_toast = Instant::now();
+        match &self.manager_form.notice {
+            Some((msg, is_err)) => {
+                if self.last_notice_seen.as_deref() != Some(msg.as_str()) {
+                    self.last_notice_seen = Some(msg.clone());
+                    let ttl = if *is_err { 8 } else { 4 };
+                    self.notice_expires_at = Some(now_toast + Duration::from_secs(ttl));
+                } else if self.notice_expires_at.is_some_and(|exp| now_toast >= exp) {
+                    self.manager_form.notice = None;
+                    self.last_notice_seen = None;
+                    self.notice_expires_at = None;
+                }
+            }
+            None => {
+                self.last_notice_seen = None;
+                self.notice_expires_at = None;
+            }
+        }
 
         if self.locked {
             let now_inst = Instant::now();

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use veil_protocol::{
     LayoutDocument, LayoutNode, LayoutRegistration, ModuleRegistration, MonitorRole,
-    PluginPermission, SurfaceKind,
+    PluginControlDecl, PluginPermission, SurfaceKind,
 };
 
 #[derive(Debug, Error)]
@@ -82,6 +82,9 @@ pub struct PluginManifest {
     /// Optional composable surface modules registered automatically when `layout.provide` is granted.
     #[serde(default)]
     pub modules: Vec<StaticModuleDecl>,
+    /// Optional declarative Control Center input forms bound to `custom/<namespace>/<entry_key>`.
+    #[serde(default)]
+    pub controls: Vec<PluginControlDecl>,
 }
 
 fn default_version() -> String {

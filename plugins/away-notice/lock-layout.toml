@@ -17,7 +17,7 @@ height = { kind = "fill" }
 
 [[root.children]]
 type = "column"
-spacing = 14.0
+spacing = 16.0
 width = { kind = "fill" }
 height = { kind = "shrink" }
 align = "center"
@@ -30,47 +30,18 @@ show_seconds = true
 align = "center"
 
 [[root.children.children]]
-type = "card"
-padding = 28.0
-width = { kind = "shrink" }
-height = { kind = "shrink" }
-background = "bg_elevated"
-border = "warn"
-radius = 16.0
-
-[root.children.children.child]
 type = "column"
-spacing = 14.0
-width = { kind = "fixed", value = 760.0 }
-height = { kind = "shrink" }
-align = "center"
-
-[[root.children.children.child.children]]
-type = "row"
 spacing = 10.0
-align = "center"
+width = { kind = "fixed", value = 780.0 }
+height = { kind = "shrink" }
 
-[[root.children.children.child.children.children]]
-type = "badge"
-label = "{{channel.notice.tag|AWAY NOTICE}}"
-color = "warn"
-
-[[root.children.children.child.children.children]]
-type = "badge"
-label = "{{channel.notice.eta|BACK SOON}}"
-color = "info"
-
-[[root.children.children.child.children]]
-type = "text"
-content = "{{channel.notice.message|Stepped away briefly · AI agents are still running in the background.}}"
-size = 34.0
-color = "text_primary"
-
-[[root.children.children.child.children]]
-type = "text"
-content = "{{channel.notice.contact|}}"
-size = 16.0
-color = "warn"
+[[root.children.children.children]]
+type = "slot_channel_feed"
+namespace = "notice"
+empty_text = "Stepped away briefly · AI agents are still running in the background."
+max_items = 6
+hero_size = 34.0
+item_size = 16.0
 
 [[root.children.children]]
 type = "text"

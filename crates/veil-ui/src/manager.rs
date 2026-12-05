@@ -9,16 +9,17 @@ use crate::design::{
     veil_logo, with_alpha,
 };
 use chrono::Local;
-use iced::widget::{Column, Row, button, column, container, progress_bar, row, space, text};
+use iced::widget::{Column, Row, button, column, container, progress_bar, row, space, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
+use std::collections::HashMap;
 use veil_core::{
     BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_DEFAULT, ScreenCareMode,
     SurfaceModuleConfig, VeilConfig, VeilTheme,
 };
 use veil_protocol::{
     ActiveLayoutsDto, AgentStatus, DashboardSnapshot, HotkeyStatusDto, LayoutSummaryDto, LockMode,
-    LogLevel, ModuleSummaryDto, MonitorRole, PluginActionKind, PluginState, PluginStatusDto,
-    SurfaceKind,
+    LogLevel, ModuleSummaryDto, MonitorRole, PluginActionKind, PluginControlDecl, PluginFieldKind,
+    PluginState, PluginStatusDto, SurfaceKind,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -87,6 +88,24 @@ pub enum ManagerAction {
         id: String,
         action: PluginActionKind,
     },
+    TogglePluginControls(String),
+    OpenPluginControls(String),
+    PluginControlFieldChanged {
+        control_key: String,
+        field: String,
+        value: String,
+    },
+    PluginControlSubmit {
+        plugin_id: String,
+        control_id: String,
+    },
+    PluginControlClearEntry {
+        namespace: String,
+        entry_key: String,
+    },
+    PluginControlClearNamespace {
+        namespace: String,
+    },
     OpenPluginsDir,
     ToggleLaunchAtStartup(bool),
     ToggleOpenManagerOnStart(bool),
@@ -130,6 +149,8 @@ pub struct ManagerFormState {
     pub pulse_duration_secs_input: String,
     pub share_card_style: bool,
     pub share_watermark: bool,
+    pub expanded_plugin_controls: Option<String>,
+    pub plugin_control_inputs: HashMap<(String, String), String>,
     pub notice: Option<(String, bool)>,
 }
 
@@ -150,6 +171,8 @@ impl ManagerFormState {
             pulse_duration_secs_input: cfg.display.pulse_duration_secs.to_string(),
             share_card_style: true,
             share_watermark: true,
+            expanded_plugin_controls: None,
+            plugin_control_inputs: HashMap::new(),
             notice: None,
         }
     }
@@ -186,83 +209,101 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
         ManagerTab::Logs => render_logs(&data, pal),
     };
 
-    let mut content_col = Column::new()
-        .spacing(16)
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-    if let Some((msg, is_err)) = &data.form.notice {
-        let tone = if *is_err { pal.danger } else { pal.success };
-        let bg = with_alpha(tone, 0.12);
-        let border_col = with_alpha(tone, 0.45);
-        content_col = content_col.push(
-            container(
-                row![
-                    status_dot(tone, 7.0),
-                    text(msg.as_str())
-                        .size(13)
-                        .font(FONT_SEMIBOLD)
-                        .color(tone)
-                        .width(Length::Fill),
-                    button(
-                        container(close_icon(tone, 14.0))
-                            .width(Length::Fill)
-                            .height(Length::Fill)
-                            .center_x(Length::Fill)
-                            .center_y(Length::Fill),
-                    )
-                    .width(Length::Fixed(24.0))
-                    .height(Length::Fixed(24.0))
-                    .padding(0)
-                    .style(move |_, status| button::Style {
-                        background: Some(
-                            if matches!(status, button::Status::Hovered) {
-                                with_alpha(tone, 0.18)
-                            } else {
-                                Color::TRANSPARENT
-                            }
-                            .into(),
-                        ),
-                        text_color: tone,
-                        border: Border {
-                            radius: 6.0.into(),
-                            ..Default::default()
-                        },
-                        ..Default::default()
-                    })
-                    .on_press(ManagerAction::DismissNotice),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            )
-            .padding(Padding::from([9, 14]))
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(bg.into()),
-                border: Border {
-                    color: border_col,
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                ..Default::default()
-            }),
-        );
-    }
-
-    content_col = content_col.push(styled_scrollable(
+    let scroll_pane = styled_scrollable(
         container(main_body).padding(Padding {
             top: 0.0,
             right: 10.0,
-            bottom: 16.0,
+            bottom: 24.0,
             left: 0.0,
         }),
         pal,
-    ));
+    );
+
+    // Floating bottom-right Toast overlay so notifications NEVER push forms up/down.
+    let main_pane: Element<'a, ManagerAction> = if let Some((msg, is_err)) = &data.form.notice {
+        let tone = if *is_err { pal.danger } else { pal.success };
+        let bg = lighten(pal.elevated, 0.02);
+        let border_col = with_alpha(tone, 0.55);
+        let toast = container(
+            row![
+                status_dot(tone, 7.0),
+                text(msg.as_str())
+                    .size(12.5)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text)
+                    .width(Length::Fill),
+                button(
+                    container(close_icon(pal.text_secondary, 13.0))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .center_x(Length::Fill)
+                        .center_y(Length::Fill),
+                )
+                .width(Length::Fixed(24.0))
+                .height(Length::Fixed(24.0))
+                .padding(0)
+                .style(move |_, status| button::Style {
+                    background: Some(
+                        if matches!(status, button::Status::Hovered) {
+                            with_alpha(tone, 0.18)
+                        } else {
+                            Color::TRANSPARENT
+                        }
+                        .into(),
+                    ),
+                    text_color: pal.text,
+                    border: Border {
+                        radius: 6.0.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+                .on_press(ManagerAction::DismissNotice),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .padding(Padding::from([10, 14]))
+        .max_width(440.0)
+        .style(move |_| container::Style {
+            background: Some(bg.into()),
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: 11.0.into(),
+            },
+            shadow: Shadow {
+                color: Color::from_rgba(0.0, 0.0, 0.0, 0.45),
+                offset: Vector::new(0.0, 8.0),
+                blur_radius: 22.0,
+            },
+            ..Default::default()
+        });
+
+        let toast_overlay = container(toast)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::alignment::Horizontal::Right)
+            .align_y(iced::alignment::Vertical::Bottom)
+            .padding(Padding {
+                top: 0.0,
+                right: 12.0,
+                bottom: 4.0,
+                left: 12.0,
+            });
+
+        stack![scroll_pane, toast_overlay]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else {
+        scroll_pane
+    };
 
     let shell = row![
         sidebar,
-        container(content_col)
+        container(main_pane)
             .padding(Padding::from([26, 28]))
             .width(Length::Fill)
             .height(Length::Fill),
@@ -1014,6 +1055,7 @@ fn render_surface_lock_tab<'a>(
         BUILTIN_LOCK_DEFAULT,
         data.lock_modules,
         data.modules,
+        data.plugins,
         pal,
     );
 
@@ -1360,6 +1402,7 @@ fn render_surface_hud_tab<'a>(
         BUILTIN_HUD_DEFAULT,
         data.hud_modules,
         data.modules,
+        data.plugins,
         pal,
     );
 
@@ -1502,6 +1545,7 @@ fn render_surface_desktop_tab<'a>(
         BUILTIN_DESKTOP_DEFAULT,
         data.desktop_modules,
         data.modules,
+        data.plugins,
         pal,
     );
 
@@ -1813,7 +1857,26 @@ fn render_plugins<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
                 perm_row = perm_row.push(chip(layout_id.as_str(), pal));
             }
 
+            let controls_open =
+                data.form.expanded_plugin_controls.as_deref() == Some(p.id.as_str());
+
             let mut actions = Row::new().spacing(8);
+            if p.state != PluginState::Disabled && !p.controls.is_empty() {
+                actions = actions.push(styled_button(
+                    if controls_open {
+                        "Hide Controls"
+                    } else {
+                        "Controls"
+                    },
+                    if controls_open {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Tinted(pal.accent)
+                    },
+                    pal,
+                    ManagerAction::TogglePluginControls(p.id.clone()),
+                ));
+            }
             if p.state == PluginState::Disabled {
                 actions = actions.push(styled_button(
                     "Enable",
@@ -1875,11 +1938,284 @@ fn render_plugins<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
                 );
             }
 
+            if controls_open && p.state != PluginState::Disabled && !p.controls.is_empty() {
+                body = body.push(space().height(6)).push(hairline(pal));
+                for ctrl in &p.controls {
+                    body = body.push(render_plugin_control_panel(&p.id, ctrl, data, pal));
+                }
+            }
+
             list = list.push(card(body.into(), pal, 18.0));
         }
     }
 
     column![header, list].spacing(18).width(Length::Fill).into()
+}
+
+fn render_plugin_control_panel<'a>(
+    plugin_id: &str,
+    ctrl: &'a PluginControlDecl,
+    data: &ManagerViewData<'a>,
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let control_key = format!("{plugin_id}:{}", ctrl.id);
+    let mut panel = Column::new().spacing(10).width(Length::Fill).push(
+        row![
+            text(ctrl.title.as_str())
+                .size(13)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text),
+            chip(format!("custom/{}/{}", ctrl.namespace, ctrl.entry_key), pal),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
+    if !ctrl.description.trim().is_empty() {
+        panel = panel.push(
+            text(ctrl.description.as_str())
+                .size(12)
+                .color(pal.text_muted),
+        );
+    }
+
+    for field in &ctrl.fields {
+        let cur_val = data
+            .form
+            .plugin_control_inputs
+            .get(&(control_key.clone(), field.key.clone()))
+            .map(String::as_str)
+            .unwrap_or(field.default_value.as_str());
+
+        let ck = control_key.clone();
+        let fk = field.key.clone();
+
+        let field_row: Element<'a, ManagerAction> = match field.kind {
+            PluginFieldKind::Toggle => {
+                let checked = matches!(
+                    cur_val.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes"
+                );
+                row![
+                    text(field.label.as_str())
+                        .size(12.5)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text)
+                        .width(Length::Fixed(165.0)),
+                    styled_toggler(checked, pal, move |val| {
+                        ManagerAction::PluginControlFieldChanged {
+                            control_key: ck.clone(),
+                            field: fk.clone(),
+                            value: if val { "true" } else { "false" }.into(),
+                        }
+                    }),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .into()
+            }
+            PluginFieldKind::Number => row![
+                text(field.label.as_str())
+                    .size(12.5)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text)
+                    .width(Length::Fixed(165.0)),
+                container(styled_input(
+                    &field.placeholder,
+                    cur_val,
+                    pal,
+                    false,
+                    move |val| ManagerAction::PluginControlFieldChanged {
+                        control_key: ck.clone(),
+                        field: fk.clone(),
+                        value: val,
+                    },
+                ))
+                .width(Length::Fixed(110.0)),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into(),
+            PluginFieldKind::Text => row![
+                text(field.label.as_str())
+                    .size(12.5)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text)
+                    .width(Length::Fixed(165.0)),
+                styled_input(&field.placeholder, cur_val, pal, false, move |val| {
+                    ManagerAction::PluginControlFieldChanged {
+                        control_key: ck.clone(),
+                        field: fk.clone(),
+                        value: val,
+                    }
+                }),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into(),
+        };
+
+        panel = panel.push(field_row);
+    }
+
+    let live_entries: Vec<(&String, &veil_protocol::ChannelEntry)> = data
+        .snapshot
+        .channels
+        .get(&ctrl.namespace)
+        .map(|m| m.iter().collect())
+        .unwrap_or_default();
+
+    let mut btn_row = row![
+        styled_button(
+            ctrl.submit_label.as_str(),
+            ButtonTone::Primary,
+            pal,
+            ManagerAction::PluginControlSubmit {
+                plugin_id: plugin_id.to_string(),
+                control_id: ctrl.id.clone(),
+            },
+        ),
+        styled_button(
+            "Clear Mine",
+            ButtonTone::Secondary,
+            pal,
+            ManagerAction::PluginControlClearEntry {
+                namespace: ctrl.namespace.clone(),
+                entry_key: ctrl.entry_key.clone(),
+            },
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    if !live_entries.is_empty() {
+        btn_row = btn_row.push(styled_button(
+            format!("Clear All ({})", live_entries.len()),
+            ButtonTone::Ghost,
+            pal,
+            ManagerAction::PluginControlClearNamespace {
+                namespace: ctrl.namespace.clone(),
+            },
+        ));
+    }
+
+    panel = panel.push(btn_row);
+
+    if !live_entries.is_empty() {
+        let mut live_col = Column::new().spacing(6).width(Length::Fill).push(
+            text(format!(
+                "ACTIVE ENTRIES IN custom/{}/* ({})",
+                ctrl.namespace,
+                live_entries.len()
+            ))
+            .size(10.5)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text_muted),
+        );
+        for (k, entry) in live_entries {
+            let preview = entry
+                .value
+                .as_object()
+                .and_then(|o| o.get("text").or_else(|| o.get("message")))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| match &entry.value {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                });
+            let is_pinned = entry
+                .value
+                .as_object()
+                .and_then(|o| o.get("pinned"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let ts = entry
+                .updated_at
+                .with_timezone(&Local)
+                .format("%H:%M")
+                .to_string();
+            let ns_clone = ctrl.namespace.clone();
+            let key_clone = k.clone();
+
+            let mut entry_row = row![chip(k.as_str(), pal)]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill);
+            if is_pinned {
+                entry_row = entry_row.push(badge("PINNED", pal.warn));
+            }
+            entry_row = entry_row
+                .push(
+                    text(preview)
+                        .size(12)
+                        .color(pal.text_secondary)
+                        .width(Length::Fill),
+                )
+                .push(text(ts).size(11).font(FONT_MONO).color(pal.text_muted))
+                .push(
+                    button(
+                        container(close_icon(pal.text_muted, 12.0))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
+                    )
+                    .width(Length::Fixed(22.0))
+                    .height(Length::Fixed(22.0))
+                    .padding(0)
+                    .style(move |_, status| button::Style {
+                        background: Some(
+                            if matches!(status, button::Status::Hovered) {
+                                with_alpha(pal.danger, 0.20)
+                            } else {
+                                Color::TRANSPARENT
+                            }
+                            .into(),
+                        ),
+                        text_color: pal.text_muted,
+                        border: Border {
+                            radius: 6.0.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .on_press(ManagerAction::PluginControlClearEntry {
+                        namespace: ns_clone,
+                        entry_key: key_clone,
+                    }),
+                );
+
+            live_col = live_col.push(
+                container(entry_row)
+                    .padding(Padding::from([6, 10]))
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(pal.input_bg.into()),
+                        border: Border {
+                            color: pal.border_subtle,
+                            width: 1.0,
+                            radius: 8.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
+        panel = panel.push(hairline(pal)).push(live_col);
+    }
+
+    container(panel)
+        .padding(Padding::from([12, 14]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.canvas.into()),
+            border: Border {
+                color: pal.border_subtle,
+                width: 1.0,
+                radius: 10.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
@@ -2317,12 +2653,14 @@ fn color_swatch<'a>(col: Color) -> Element<'a, ManagerAction> {
         .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_module_composer<'a>(
     surface: SurfaceKind,
     active_layout_id: &'a str,
     composable_default_id: &'a str,
     ordered: &'a [SurfaceModuleConfig],
     registry: &'a [ModuleSummaryDto],
+    plugins: &'a [PluginStatusDto],
     pal: Palette,
 ) -> Element<'a, ManagerAction> {
     let using_default = active_layout_id == composable_default_id;
@@ -2473,7 +2811,33 @@ fn render_module_composer<'a>(
             .into()
         };
 
+        let has_controls = provider != "builtin"
+            && plugins
+                .iter()
+                .any(|p| p.id == provider && !p.controls.is_empty());
+
+        let mut mod_controls = Row::new().spacing(6).align_y(Alignment::Center);
+        if has_controls && entry.enabled {
+            mod_controls = mod_controls.push(styled_button(
+                "Input →",
+                ButtonTone::Tinted(pal.accent),
+                pal,
+                ManagerAction::OpenPluginControls(provider.to_string()),
+            ));
+        }
         let mod_id = entry.id.clone();
+        mod_controls = mod_controls
+            .push(up_btn)
+            .push(down_btn)
+            .push(space().width(4))
+            .push(styled_toggler(entry.enabled, pal, move |val| {
+                ManagerAction::ToggleSurfaceModule {
+                    surface,
+                    id: mod_id.clone(),
+                    enabled: val,
+                }
+            }));
+
         let item = container(
             row![
                 column![
@@ -2486,20 +2850,7 @@ fn render_module_composer<'a>(
                 ]
                 .spacing(3)
                 .width(Length::Fill),
-                row![
-                    up_btn,
-                    down_btn,
-                    space().width(4),
-                    styled_toggler(entry.enabled, pal, move |val| {
-                        ManagerAction::ToggleSurfaceModule {
-                            surface,
-                            id: mod_id.clone(),
-                            enabled: val,
-                        }
-                    }),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
+                mod_controls,
             ]
             .spacing(12)
             .align_y(Alignment::Center)

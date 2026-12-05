@@ -43,6 +43,52 @@ pub enum PluginState {
     Crashed,
 }
 
+/// Input widget type for a generic declarative plugin control field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginFieldKind {
+    #[default]
+    Text,
+    Toggle,
+    Number,
+}
+
+/// Single form field declared by a plugin in `plugin.toml` (`[[controls.fields]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginFieldDecl {
+    pub key: String,
+    pub label: String,
+    #[serde(default)]
+    pub kind: PluginFieldKind,
+    #[serde(default)]
+    pub placeholder: String,
+    #[serde(default)]
+    pub default_value: String,
+}
+
+/// Declarative input panel declared by any plugin in `plugin.toml` (`[[controls]]`) so
+/// Control Center renders a native GUI to publish/clear entries on `custom/<namespace>/<entry_key>`
+/// without leaking plugin-specific business logic into the Veil microkernel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginControlDecl {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub namespace: String,
+    pub entry_key: String,
+    #[serde(default)]
+    pub ttl_minutes_field: Option<String>,
+    #[serde(default = "default_control_submit_label")]
+    pub submit_label: String,
+    #[serde(default)]
+    pub fields: Vec<PluginFieldDecl>,
+}
+
+fn default_control_submit_label() -> String {
+    "Publish".into()
+}
+
 /// Public plugin status metadata exposed via `veil plugin list` and `/api/v1/plugins`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginStatusDto {
@@ -53,6 +99,8 @@ pub struct PluginStatusDto {
     pub state: PluginState,
     pub permissions: Vec<PluginPermission>,
     pub provided_layouts: Vec<String>,
+    #[serde(default)]
+    pub controls: Vec<PluginControlDecl>,
     pub restarts: u32,
     #[serde(default)]
     pub last_error: Option<String>,

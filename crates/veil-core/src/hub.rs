@@ -424,6 +424,21 @@ impl StateHub {
         removed
     }
 
+    pub fn clear_channel_namespace(&self, namespace: &str) -> usize {
+        let (removed, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let removed = g.channels.remove(namespace).map(|m| m.len()).unwrap_or(0);
+            if removed > 0 {
+                g.revision += 1;
+            }
+            (removed, g.revision)
+        };
+        if removed > 0 {
+            self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+        removed
+    }
+
     // ---- Declarative Layout Registry & Explicit User Arbitration ----
 
     /// Register a candidate layout from either built-ins or a `layout.provide` plugin.

@@ -1,14 +1,14 @@
 id = "away-notice"
 name = "Away Notice Board"
-version = "0.1.0"
-description = "Zero-code declarative giant-text notice board for Lock Screen, HUD, and Desktop. Driven live via Veil's generic `custom/notice/*` Bus channel."
+version = "0.2.0"
+description = "Zero-code multi-source notice board for Lock Screen, HUD, and Desktop. Supports human GUI input + multiple independent AI Agent notes on `custom/notice/*` without overwriting each other."
 author = "Veil Contributors"
 permissions = ["layout.provide"]
 
 [[modules]]
 id = "away-notice:banner"
-name = "Away Notice Banner"
-description = "Large-print away message card bound to `custom/notice/message` (toggle & reorder in Surfaces)."
+name = "Away Notice Board"
+description = "Pinned large-print owner notice + multi-source Agent notes (`custom/notice/*`)."
 file = "module.toml"
 
 [[layouts]]
@@ -17,3 +17,44 @@ name = "Away Notice Full-Screen Lock"
 surface = "lock"
 monitor_role = "primary"
 file = "lock-layout.toml"
+
+[[controls]]
+id = "owner-note"
+title = "Post Your Notice"
+description = "Publishes to `custom/notice/owner` — stays pinned at the top and is never overwritten by AI Agent notes on other keys (e.g. `custom/notice/claude`)."
+namespace = "notice"
+entry_key = "owner"
+ttl_minutes_field = "ttl_mins"
+submit_label = "Publish Notice"
+
+[[controls.fields]]
+key = "text"
+label = "Message"
+kind = "text"
+placeholder = "Out for lunch, back around 13:30 · call on WeChat if urgent"
+
+[[controls.fields]]
+key = "tag"
+label = "Badge Label"
+kind = "text"
+placeholder = "AWAY NOTICE"
+default_value = "AWAY NOTICE"
+
+[[controls.fields]]
+key = "meta"
+label = "ETA / Contact"
+kind = "text"
+placeholder = "Back ~13:30 · Ext. 8042"
+
+[[controls.fields]]
+key = "pinned"
+label = "Pin Hero Large Print"
+kind = "toggle"
+default_value = "true"
+
+[[controls.fields]]
+key = "ttl_mins"
+label = "Auto-Clear (min, 0=keep)"
+kind = "number"
+placeholder = "0"
+default_value = "0"

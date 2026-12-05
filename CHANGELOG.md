@@ -5,9 +5,14 @@ All notable changes to **Veil** will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **Generic Declarative Plugin Controls (`[[controls]]`) & Multi-Source `SlotChannelFeed`**:
+  - Any plugin can now declare native Control Center input forms (`text`, `number`, `toggle`, optional TTL) in `plugin.toml` bound to `custom/<namespace>/<entry_key>` — zero plugin-specific business logic in the Veil kernel. Includes live active-entry inspection and per-entry / clear-all controls, plus a one-click **`Input →`** shortcut on enabled plugin modules in `Surfaces`.
+  - New generic `LayoutNode::SlotChannelFeed` renders multi-source entries under `custom/<namespace>/*` sorted by `pinned` first (large hero print) then newest `updated_at` desc, so human notices and multiple AI Agents never overwrite each other.
+  - Upgraded official **`plugins/away-notice/`** (`v0.2.0`) to use both primitives: post/pin/clear your own notice directly from the Veil GUI while multiple Agents independently post notes on their own keys (`custom/notice/claude`, `custom/notice/codex`, etc.).
 - **Lock Screen Care & OLED Protection (`Always On` / `Soft Blackout`)**: Pure `#000000` software blackout after configurable physical inactivity (default off; 100% agent-safe — Windows display, DWM, Computer-Use agents, and Remote Desktop stay awake while OLED pixels turn off), instant wake on physical mouse/keyboard touch (ignoring `INJECTED` agent/RDP input), optional **Periodic Pulse** wake schedule, **Auto-Wake on Agent Attention**, **OLED Pixel Shift** (±12px micro-drift every minute), and an opt-in **Allow OS Hardware Display Sleep (CLI Agents Only)** toggle.
 
 ### Fixed
+- Replaced the layout-shifting top notice banner in Control Center with an auto-dismissing **floating bottom-right Toast overlay** (`0px` layout jump when toggling settings or saving forms).
 - Exempted Veil's Windows Lock window from DWM Aero Peek (`DWMWA_EXCLUDED_FROM_PEEK` + `DWMWA_DISALLOW_PEEK`) so hovering over taskbar thumbnails in a remote session cannot fade or hide the physical lock shield.
 
 ## [0.1.3] - 2026-12-05
