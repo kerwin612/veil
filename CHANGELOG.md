@@ -10,7 +10,7 @@ All notable changes to **Veil** will be documented in this file.
   - Every monitor is now 100% symmetric and supports both **`Modular`** (independent per-monitor module visibility & ordering) and **`Standalone Preset`** (full-screen preset), stored cleanly under `[surfaces.lock_monitors."<monitor_name>"]` with automatic fallback to `lock_secondary_layout` / `lock_secondary_modules` (zero breaking changes to existing configs).
   - Live Safe Lock Preview toolbar now dynamically switches across all detected physical displays (`Display 1..N`), and `Capture Shot` captures the currently selected monitor.
 - **Decluttered Surfaces UI (Slim Top Action Strip + 3 Cohesive Cards)**:
-  - Reorganized `Surfaces → Lock Screen` into a crisp top-to-bottom hierarchy: **1 slim top action strip** (`Preview <Display>`, `All Screens (N)`, compact `Card Frame`/`Raw PNG` & `Watermark` pills, `Open Shots`, `Capture Shot`) followed by **3 logical cards**: `DISPLAY CONTENT` → `LOCK BEHAVIOR` → `SCREEN CARE & OLED PROTECTION`.
+  - Reorganized `Surfaces → Lock Screen` into a crisp top-to-bottom hierarchy: **1 slim top action strip** (`Preview <Display>`, `All Screens (N)`, uniform-height `Open Shots`, collapsible `Shot Options` drawer for Share Card / Raw PNG & Watermark, and `Capture Shot`) followed by **3 logical cards**: `DISPLAY CONTENT` → `LOCK BEHAVIOR` → `SCREEN CARE & OLED PROTECTION`.
   - Applied the same compact top action strip to `Floating HUD` and `Desktop Board`, replacing the bulky bottom `CAPTURE & SHARE` card.
 
 ## [0.1.4] - 2026-12-05

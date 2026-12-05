@@ -153,6 +153,7 @@ pub enum ManagerAction {
     CaptureSurface(SurfaceKind),
     ToggleShareCardStyle(bool),
     ToggleShareWatermark(bool),
+    ToggleShareOptions,
     OpenScreenshotsDir,
     EngageRealLock(LockMode),
     PushDemoData,
@@ -179,6 +180,7 @@ pub struct ManagerFormState {
     pub pulse_duration_secs_input: String,
     pub share_card_style: bool,
     pub share_watermark: bool,
+    pub share_options_open: bool,
     pub expanded_plugin_controls: Option<String>,
     pub plugin_control_inputs: HashMap<(String, String), String>,
     pub notice: Option<(String, bool)>,
@@ -202,6 +204,7 @@ impl ManagerFormState {
             pulse_duration_secs_input: cfg.display.pulse_duration_secs.to_string(),
             share_card_style: true,
             share_watermark: true,
+            share_options_open: false,
             expanded_plugin_controls: None,
             plugin_control_inputs: HashMap::new(),
             notice: None,
@@ -1548,59 +1551,6 @@ fn render_surface_desktop_tab<'a>(
         .into()
 }
 
-fn compact_toggle_pill<'a>(
-    label: &'a str,
-    active: bool,
-    dimmed: bool,
-    pal: Palette,
-    action: ManagerAction,
-) -> Element<'a, ManagerAction> {
-    button(
-        text(label)
-            .size(11.5)
-            .font(if active {
-                FONT_SEMIBOLD
-            } else {
-                iced::Font::DEFAULT
-            })
-            .color(if dimmed {
-                with_alpha(pal.text_muted, 0.55)
-            } else if active {
-                pal.text
-            } else {
-                pal.text_secondary
-            })
-            .wrapping(text::Wrapping::None),
-    )
-    .padding(Padding::from([5, 10]))
-    .style(move |_t, status| {
-        let bg = if active && !dimmed {
-            with_alpha(pal.accent, 0.16)
-        } else if matches!(status, button::Status::Hovered) {
-            with_alpha(pal.elevated, 0.9)
-        } else {
-            with_alpha(pal.elevated, 0.4)
-        };
-        let border_col = if active && !dimmed {
-            with_alpha(pal.accent, 0.48)
-        } else {
-            pal.border_subtle
-        };
-        button::Style {
-            background: Some(bg.into()),
-            text_color: pal.text,
-            border: Border {
-                color: border_col,
-                width: 1.0,
-                radius: 7.0.into(),
-            },
-            ..Default::default()
-        }
-    })
-    .on_press(action)
-    .into()
-}
-
 fn render_surface_action_strip<'a>(
     surface: SurfaceKind,
     data: &ManagerViewData<'a>,
@@ -1657,35 +1607,25 @@ fn render_surface_action_strip<'a>(
         }
     }
 
-    let frame_pill = compact_toggle_pill(
-        if data.form.share_card_style {
-            "Card Frame"
-        } else {
-            "Raw PNG"
-        },
-        data.form.share_card_style,
-        false,
-        pal,
-        ManagerAction::ToggleShareCardStyle(!data.form.share_card_style),
-    );
-    let watermark_pill = compact_toggle_pill(
-        "Watermark",
-        data.form.share_watermark && data.form.share_card_style,
-        !data.form.share_card_style,
-        pal,
-        ManagerAction::ToggleShareWatermark(!data.form.share_watermark),
-    );
-
+    let options_open = data.form.share_options_open;
     let bar = row![
         left,
         space().width(Length::Fill),
-        frame_pill,
-        watermark_pill,
         styled_button(
             "Open Shots",
             ButtonTone::Ghost,
             pal,
             ManagerAction::OpenScreenshotsDir,
+        ),
+        styled_button(
+            "Shot Options",
+            if options_open {
+                ButtonTone::Secondary
+            } else {
+                ButtonTone::Ghost
+            },
+            pal,
+            ManagerAction::ToggleShareOptions,
         ),
         styled_button(
             "Capture Shot",
@@ -1698,7 +1638,34 @@ fn render_surface_action_strip<'a>(
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    container(bar)
+    let mut content = Column::new().spacing(12).width(Length::Fill).push(bar);
+
+    if options_open {
+        content = content.push(hairline(pal)).push(setting_row(
+            "Share Card Frame",
+            "Wraps captured screenshots in a themed gradient frame with soft shadow (turn off for 1:1 Raw PNG).",
+            styled_toggler(
+                data.form.share_card_style,
+                pal,
+                ManagerAction::ToggleShareCardStyle,
+            ),
+            pal,
+        ));
+        if data.form.share_card_style {
+            content = content.push(setting_row(
+                "Veil Footer Watermark",
+                "Adds a subtle Veil attribution footer at the bottom of Share Card exports.",
+                styled_toggler(
+                    data.form.share_watermark,
+                    pal,
+                    ManagerAction::ToggleShareWatermark,
+                ),
+                pal,
+            ));
+        }
+    }
+
+    container(content)
         .padding(Padding::from([10, 14]))
         .width(Length::Fill)
         .style(move |_| container::Style {

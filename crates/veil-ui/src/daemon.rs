@@ -1877,6 +1877,10 @@ impl VeilDaemon {
                 self.manager_form.share_watermark = enabled;
                 Task::none()
             }
+            ManagerAction::ToggleShareOptions => {
+                self.manager_form.share_options_open = !self.manager_form.share_options_open;
+                Task::none()
+            }
             ManagerAction::OpenScreenshotsDir => {
                 let dir = screenshots_dir(&self.config_path);
                 let _ = std::fs::create_dir_all(&dir);
