@@ -48,7 +48,12 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
     let item_toggle_desktop = MenuItem::new("Toggle Desktop Board", true, None);
     let item_edit_desktop = MenuItem::new("Unlock / Pin Desktop Position", true, None);
     let item_toggle_awake = MenuItem::new("Toggle Keep Awake", true, None);
-    let item_reload = MenuItem::new("Reload Config & Theme", true, None);
+    // Win32 native menus treat a single `&` as a mnemonic accelerator prefix and hide it.
+    #[cfg(target_os = "windows")]
+    let reload_label = "Reload Config && Theme";
+    #[cfg(not(target_os = "windows"))]
+    let reload_label = "Reload Config & Theme";
+    let item_reload = MenuItem::new(reload_label, true, None);
     let item_quit = MenuItem::new("Quit Veil", true, None);
 
     let _ = menu.append(&item_open_manager);
