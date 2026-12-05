@@ -754,3 +754,46 @@ pub fn styled_scrollable<'a, M: 'a>(
         })
         .into()
 }
+
+/// Mathematically centered crisp vector `×` icon (avoids font baseline/ascender vertical drift).
+pub fn close_icon<'a, M: 'a>(color: Color, size: f32) -> Element<'a, M> {
+    Canvas::new(CloseIconProgram { color })
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+struct CloseIconProgram {
+    color: Color,
+}
+
+impl<M> canvas::Program<M> for CloseIconProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let h = bounds.height;
+        let pad = (w.min(h) * 0.22).max(2.0);
+        let stroke = canvas::Stroke::default()
+            .with_color(self.color)
+            .with_width(1.7)
+            .with_line_cap(canvas::LineCap::Round);
+        frame.stroke(
+            &Path::line(Point::new(pad, pad), Point::new(w - pad, h - pad)),
+            stroke,
+        );
+        frame.stroke(
+            &Path::line(Point::new(w - pad, pad), Point::new(pad, h - pad)),
+            stroke,
+        );
+        vec![frame.into_geometry()]
+    }
+}

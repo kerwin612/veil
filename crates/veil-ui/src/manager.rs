@@ -4,7 +4,7 @@
 
 use crate::design::{
     ButtonTone, FONT_BOLD, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette, badge, card,
-    chip, hairline, hotkey_keycaps, lighten, permission_chip, setting_row, status_dot,
+    chip, close_icon, hairline, hotkey_keycaps, lighten, permission_chip, setting_row, status_dot,
     styled_button, styled_input, styled_scrollable, styled_slider, styled_toggler, to_color,
     veil_logo, with_alpha,
 };
@@ -181,13 +181,15 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
                         .color(tone)
                         .width(Length::Fill),
                     button(
-                        text("×")
-                            .size(15)
-                            .font(FONT_BOLD)
-                            .color(tone)
-                            .wrapping(text::Wrapping::None),
+                        container(close_icon(tone, 14.0))
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .center_x(Length::Fill)
+                            .center_y(Length::Fill),
                     )
-                    .padding(Padding::from([2, 8]))
+                    .width(Length::Fixed(24.0))
+                    .height(Length::Fixed(24.0))
+                    .padding(0)
                     .style(move |_, status| button::Style {
                         background: Some(
                             if matches!(status, button::Status::Hovered) {
