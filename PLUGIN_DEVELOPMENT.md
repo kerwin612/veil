@@ -109,7 +109,8 @@ Both whole-surface layouts (`[[layouts]]`, wrapped in a `LayoutDocument` with `r
 - `{{now.time}}`, `{{now.date}}`
 - `{{headline}}`, `{{monitor}}`
 - `{{status.active_agents}}`, `{{status.total_agents}}`, `{{status.attention_count}}`, `{{status.widget_count}}`, `{{status.locked_elapsed}}`
-- `{{channel.<namespace>.<key>}}` — live interpolated value from any plugin's custom Bus channel!
+- `{{channel.<namespace>.<key>}}` — live interpolated value from any plugin's custom Bus channel (`—` when unset).
+- `{{channel.<namespace>.<key>|<fallback>}}` — same as above, using `<fallback>` when unset or empty (empty fallback `|` collapses the text/badge cleanly).
 
 ### GPU `PixelCanvas` Frame Schema (`PixelFrame`)
 Publish a JSON object to `custom/<namespace>/<key>`:

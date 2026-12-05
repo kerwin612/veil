@@ -367,6 +367,23 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
             .contains(&"minimal-hud:hud".to_string())
     );
 
+    let away_notice = plugins
+        .iter()
+        .find(|p| p.id == "away-notice")
+        .expect("away-notice declarative plugin discovered");
+    assert_eq!(away_notice.state, PluginState::StaticLoaded);
+    assert!(
+        away_notice
+            .provided_layouts
+            .contains(&"away-notice:lock".to_string())
+    );
+    assert!(
+        hub.list_modules()
+            .iter()
+            .any(|m| m.id == "away-notice:banner"),
+        "away-notice should register composable module `away-notice:banner`"
+    );
+
     // Before user arbitration, Lock still uses builtin:lock-default.
     let (layouts, active_before) = hub.list_layouts();
     assert_eq!(active_before.lock_primary, "builtin:lock-default");

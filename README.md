@@ -76,6 +76,7 @@ All three surfaces share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`)
 - **[`plugins/system-metrics/`](plugins/system-metrics/README.md)** — Host CPU, Memory, and per-volume Disk space monitoring (`std/widgets` & `custom/system-metrics`).
 - **[`plugins/busy-coder/`](plugins/busy-coder/README.md)** — 8 FPS GPU pixel-art programmer/hacker pet built on `veil-sdk` (`PixelCanvas` + `ActionButton` + `[[modules]]`), reacting live to real AI Agent states and user clicks.
 - **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — Zero-code declarative TOML layout plugin (`layout.provide`).
+- **[`plugins/away-notice/`](plugins/away-notice/README.md)** — Zero-code declarative large-print Away Notice Board (`away-notice:banner` module + `away-notice:lock` layout) driven live via `veil channel publish notice message '"..."'`.
 
 ---
 

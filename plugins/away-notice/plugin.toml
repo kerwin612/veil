@@ -1,0 +1,19 @@
+id = "away-notice"
+name = "Away Notice Board"
+version = "0.1.0"
+description = "Zero-code declarative giant-text notice board for Lock Screen, HUD, and Desktop. Driven live via Veil's generic `custom/notice/*` Bus channel."
+author = "Veil Contributors"
+permissions = ["layout.provide"]
+
+[[modules]]
+id = "away-notice:banner"
+name = "Away Notice Banner"
+description = "Large-print away message card bound to `custom/notice/message` (toggle & reorder in Surfaces)."
+file = "module.toml"
+
+[[layouts]]
+id = "lock"
+name = "Away Notice Full-Screen Lock"
+surface = "lock"
+monitor_role = "primary"
+file = "lock-layout.toml"

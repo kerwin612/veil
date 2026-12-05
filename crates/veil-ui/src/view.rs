@@ -270,6 +270,9 @@ fn render_node<'a>(
             monospace,
         } => {
             let rendered = interpolate_template(content, ctx);
+            if rendered.trim().is_empty() {
+                return space().width(0).height(0).into();
+            }
             let col = color
                 .as_ref()
                 .map(|s| resolve_color(s, ctx.theme))
@@ -287,6 +290,9 @@ fn render_node<'a>(
         }
         LayoutNode::Badge { label, color } => {
             let rendered = interpolate_template(label, ctx);
+            if rendered.trim().is_empty() {
+                return space().width(0).height(0).into();
+            }
             let col = color
                 .as_ref()
                 .map(|s| resolve_color(s, ctx.theme))
@@ -470,16 +476,21 @@ pub fn interpolate_template(template: &str, ctx: &ViewContext<'_>) -> String {
         let Some(end) = rest.find("}}") else {
             break;
         };
-        let path = &rest[..end];
+        let raw_expr = &rest[..end];
+        let (path, fallback) = match raw_expr.split_once('|') {
+            Some((p, fb)) => (p.trim(), fb),
+            None => (raw_expr.trim(), "—"),
+        };
         let replacement = if let Some((ns, key)) = path.split_once('.') {
             ctx.snapshot
                 .channels
                 .get(ns)
                 .and_then(|m| m.get(key))
                 .map(|entry| format_json_value(&entry.value))
-                .unwrap_or_else(|| "—".into())
+                .filter(|s| !s.trim().is_empty() && s != "—")
+                .unwrap_or_else(|| fallback.to_string())
         } else {
-            "—".into()
+            fallback.to_string()
         };
         out.replace_range(start..start + 10 + end + 2, &replacement);
     }
@@ -1247,5 +1258,81 @@ fn format_elapsed(since: DateTime<Utc>) -> String {
         format!("{}m {:02}s", secs / 60, secs % 60)
     } else {
         format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use veil_core::StateHub;
+    use veil_protocol::{ChannelEntry, PlatformCapabilitiesDto};
+
+    #[test]
+    fn interpolate_channel_supports_default_fallback_and_live_values() {
+        let hub = StateHub::new(
+            "0.1.0",
+            LockMode::Ghost,
+            true,
+            20,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        let mut snap = hub.snapshot();
+        let cfg = VeilConfig::default();
+        let theme = VeilTheme::obsidian();
+        let now = Local::now();
+
+        let ctx = ViewContext {
+            surface: SurfaceKind::Lock,
+            snapshot: &snap,
+            config: &cfg,
+            theme: &theme,
+            now,
+            password_len: 0,
+            feedback: "",
+            feedback_is_error: false,
+            is_primary: true,
+            monitor_name: "DISPLAY1",
+        };
+
+        assert_eq!(
+            interpolate_template("{{channel.notice.message}}", &ctx),
+            "—"
+        );
+        assert_eq!(
+            interpolate_template("{{channel.notice.message|Back in 10 mins}}", &ctx),
+            "Back in 10 mins"
+        );
+        assert_eq!(
+            interpolate_template("{{channel.notice.contact|}}", &ctx),
+            ""
+        );
+
+        snap.channels.entry("notice".into()).or_default().insert(
+            "message".into(),
+            ChannelEntry {
+                namespace: "notice".into(),
+                key: "message".into(),
+                value: serde_json::json!("In a meeting until 15:30"),
+                ttl_secs: None,
+                updated_at: Utc::now(),
+            },
+        );
+        let ctx_live = ViewContext {
+            surface: SurfaceKind::Lock,
+            snapshot: &snap,
+            config: &cfg,
+            theme: &theme,
+            now,
+            password_len: 0,
+            feedback: "",
+            feedback_is_error: false,
+            is_primary: true,
+            monitor_name: "DISPLAY1",
+        };
+        assert_eq!(
+            interpolate_template("{{channel.notice.message|Back in 10 mins}}", &ctx_live),
+            "In a meeting until 15:30"
+        );
     }
 }
