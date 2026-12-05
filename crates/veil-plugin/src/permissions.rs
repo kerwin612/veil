@@ -34,10 +34,11 @@ pub fn authorize_plugin_request(
         }
         IpcRequest::SetSurfaceEnabled { .. }
         | IpcRequest::PluginAction { .. }
-        | IpcRequest::OpenManager => {
+        | IpcRequest::OpenManager
+        | IpcRequest::CaptureSurface { .. } => {
             return deny(
                 "forbidden",
-                "security policy: plugins cannot toggle surfaces or control other plugins".into(),
+                "security policy: plugins cannot toggle surfaces, capture screenshots, or control other plugins".into(),
             );
         }
         IpcRequest::ReloadConfig => {

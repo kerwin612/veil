@@ -149,6 +149,23 @@ enum Commands {
         #[arg(long)]
         verify_watchdog: bool,
     },
+    /// Capture a GPU screenshot of `lock`, `hud`, or `desktop` (saved to Pictures/Veil & clipboard).
+    Capture {
+        #[arg(value_enum, default_value_t = CliSurfaceKind::Lock)]
+        surface: CliSurfaceKind,
+        /// Capture the secondary monitor layout (for `lock`).
+        #[arg(long)]
+        secondary: bool,
+        /// Save 1:1 raw PNG instead of Raycast-style Share Card.
+        #[arg(long)]
+        raw: bool,
+        /// Omit the Veil footer watermark on Share Cards.
+        #[arg(long)]
+        no_watermark: bool,
+        /// Optional path to also copy the captured PNG file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Gracefully shut down the unlocked Veil daemon.
     Quit,
 }
@@ -1028,6 +1045,84 @@ async fn run_cli_command(
         }
         Commands::Doctor { verify_watchdog } => {
             run_doctor(&cfg, config_path, verify_watchdog).await?;
+        }
+        Commands::Capture {
+            surface,
+            secondary,
+            raw,
+            no_watermark,
+            out,
+        } => {
+            let shots_dir = veil_ui::share::screenshots_dir(config_path);
+            let before_files: std::collections::HashSet<PathBuf> = std::fs::read_dir(&shots_dir)
+                .ok()
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.ok().map(|x| x.path()))
+                .collect();
+
+            let resp = send_request(
+                &pipe,
+                IpcRequest::CaptureSurface {
+                    surface: surface.into(),
+                    secondary,
+                    card_style: !raw,
+                    watermark: !no_watermark,
+                },
+                token,
+            )
+            .await?;
+
+            if let IpcResponse::Error { code, message } = resp {
+                bail!("daemon error [{code}]: {message}");
+            }
+
+            let mut saved_path: Option<PathBuf> = None;
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                if let Ok(entries) = std::fs::read_dir(&shots_dir) {
+                    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if before_files.contains(&p)
+                            || p.extension().and_then(|e| e.to_str()) != Some("png")
+                        {
+                            continue;
+                        }
+                        if let Ok(meta) = entry.metadata()
+                            && meta.len() > 0
+                            && let Ok(mtime) = meta.modified()
+                            && newest.as_ref().is_none_or(|(t, _)| mtime > *t)
+                        {
+                            newest = Some((mtime, p));
+                        }
+                    }
+                    if let Some((_, p)) = newest {
+                        saved_path = Some(p);
+                        break;
+                    }
+                }
+            }
+
+            if let Some(path) = saved_path {
+                if let Some(dest) = out {
+                    if let Some(parent) = dest.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    std::fs::copy(&path, &dest)
+                        .with_context(|| format!("failed to copy shot to {}", dest.display()))?;
+                    println!("OK: {} (copied to {})", path.display(), dest.display());
+                } else {
+                    println!("OK: {}", path.display());
+                }
+            } else {
+                println!(
+                    "OK: capture scheduled (check {}; ensure HUD/Desktop is enabled before capturing)",
+                    shots_dir.display()
+                );
+            }
         }
         Commands::Quit => {
             let resp = send_request(&pipe, IpcRequest::Shutdown, token).await?;

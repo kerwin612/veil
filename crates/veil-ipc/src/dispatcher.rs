@@ -169,6 +169,20 @@ pub fn dispatch_request(
             hub.emit(HubEvent::ConfigReloadRequested);
             IpcResponse::ok("config reload requested")
         }
+        IpcRequest::CaptureSurface {
+            surface,
+            secondary,
+            card_style,
+            watermark,
+        } => {
+            hub.emit(HubEvent::CaptureSurfaceRequested {
+                surface,
+                secondary,
+                card_style,
+                watermark,
+            });
+            IpcResponse::ok(format!("capture scheduled ({})", surface.as_str()))
+        }
         IpcRequest::Shutdown => {
             hub.emit(HubEvent::ShutdownRequested);
             IpcResponse::ok("shutdown requested")

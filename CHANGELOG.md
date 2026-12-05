@@ -5,6 +5,7 @@ All notable changes to **Veil** will be documented in this file.
 ## [Unreleased]
 
 ### Added
+- **`veil capture <lock|hud|desktop> [--secondary] [--raw] [--no-watermark] [--out <path>]` CLI Command**: Trigger GPU surface capture directly from scripts or AI agents (works both while unlocked via temporary Safe Lock Preview and while actively locked) and prints the saved PNG path.
 - **Generic Declarative Plugin Controls (`[[controls]]`) & Multi-Source `SlotChannelFeed`**:
   - Any plugin can now declare native Control Center input forms (`text`, `number`, `toggle`, optional TTL) in `plugin.toml` bound to `custom/<namespace>/<entry_key>` — zero plugin-specific business logic in the Veil kernel. Includes live active-entry inspection and per-entry / clear-all controls, plus a one-click **`Input →`** shortcut on enabled plugin modules in `Surfaces`.
   - New generic `LayoutNode::SlotChannelFeed` renders multi-source entries under `custom/<namespace>/*` sorted by `pinned` first (large hero print) then newest `updated_at` desc, so human notices and multiple AI Agents never overwrite each other.

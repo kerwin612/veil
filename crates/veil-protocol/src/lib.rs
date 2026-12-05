@@ -350,7 +350,21 @@ pub enum IpcRequest {
         action: PluginActionKind,
     },
     ReloadConfig,
+    /// Capture a GPU screenshot of `lock`, `hud`, or `desktop` (saved to Pictures/Veil & clipboard).
+    CaptureSurface {
+        surface: SurfaceKind,
+        #[serde(default)]
+        secondary: bool,
+        #[serde(default = "default_true_ipc")]
+        card_style: bool,
+        #[serde(default = "default_true_ipc")]
+        watermark: bool,
+    },
     Shutdown,
+}
+
+fn default_true_ipc() -> bool {
+    true
 }
 
 /// Summary descriptor for a registered layout (without dumping full AST when listing).

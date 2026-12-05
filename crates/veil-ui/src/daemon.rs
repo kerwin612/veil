@@ -131,6 +131,7 @@ struct VeilDaemon {
     hud_editing: bool,
     desktop_editing: bool,
     capturing_window: Option<window::Id>,
+    pending_capture_opts: Option<(bool, bool, bool)>,
     preview_notice: Option<String>,
     windows: HashMap<window::Id, WindowRole>,
     auth_gate: AuthGate,
@@ -270,6 +271,7 @@ impl VeilDaemon {
             hud_editing: false,
             desktop_editing: false,
             capturing_window: None,
+            pending_capture_opts: None,
             preview_notice: None,
             windows: HashMap::new(),
             auth_gate,
@@ -462,9 +464,15 @@ impl VeilDaemon {
                 if self.capturing_window == Some(id) {
                     self.capturing_window = None;
                 }
+                let (card_style, watermark, close_after) =
+                    self.pending_capture_opts.take().unwrap_or((
+                        self.manager_form.share_card_style,
+                        self.manager_form.share_watermark,
+                        false,
+                    ));
                 let opts = ShareOptions {
-                    card_style: self.manager_form.share_card_style,
-                    watermark: self.manager_form.share_watermark,
+                    card_style,
+                    watermark,
                     surface_slug: slug.clone(),
                     theme: self.theme.clone(),
                 };
@@ -502,6 +510,12 @@ impl VeilDaemon {
                         self.manager_form.notice = Some((msg.clone(), true));
                         self.preview_notice = Some(msg);
                     }
+                }
+                if close_after
+                    && matches!(self.windows.get(&id), Some(WindowRole::LockPreview { .. }))
+                {
+                    self.windows.remove(&id);
+                    return window::close(id);
                 }
                 Task::none()
             }
@@ -1867,29 +1881,90 @@ impl VeilDaemon {
     }
 
     fn capture_surface(&mut self, surface: SurfaceKind) -> Task<Message> {
+        self.capture_surface_ext(surface, false, None, false)
+    }
+
+    fn capture_surface_ext(
+        &mut self,
+        surface: SurfaceKind,
+        secondary: bool,
+        override_style: Option<(bool, bool)>,
+        close_temp_preview: bool,
+    ) -> Task<Message> {
+        let (card_style, watermark) = override_style.unwrap_or((
+            self.manager_form.share_card_style,
+            self.manager_form.share_watermark,
+        ));
         match surface {
             SurfaceKind::Lock => {
+                let want_primary = !secondary;
+                let slug = if want_primary {
+                    "lock-primary"
+                } else {
+                    "lock-secondary"
+                };
+
+                // If actively locked, capture the live Lock GPU framebuffer directly.
+                if self.locked {
+                    let target = self
+                        .windows
+                        .iter()
+                        .find(|(_, r)| {
+                            matches!(
+                                r,
+                                WindowRole::Surface {
+                                    surface: SurfaceKind::Lock,
+                                    monitor,
+                                    ..
+                                } if monitor.is_primary == want_primary
+                            )
+                        })
+                        .or_else(|| {
+                            self.windows.iter().find(|(_, r)| {
+                                matches!(
+                                    r,
+                                    WindowRole::Surface {
+                                        surface: SurfaceKind::Lock,
+                                        ..
+                                    }
+                                )
+                            })
+                        })
+                        .map(|(&id, _)| id);
+                    if let Some(id) = target {
+                        self.pending_capture_opts = Some((card_style, watermark, false));
+                        return self.schedule_window_capture(id, slug.into(), 90);
+                    }
+                }
+
+                // If a Safe Lock Preview window is already open, reuse it.
                 if let Some((&id, WindowRole::LockPreview { is_primary, .. })) = self
                     .windows
-                    .iter()
+                    .iter_mut()
                     .find(|(_, r)| matches!(r, WindowRole::LockPreview { .. }))
                 {
-                    let slug = if *is_primary {
+                    if override_style.is_some() {
+                        *is_primary = want_primary;
+                    }
+                    let actual_slug = if *is_primary {
                         "lock-primary"
                     } else {
                         "lock-secondary"
                     };
-                    return self.schedule_window_capture(id, slug.into(), 90);
+                    self.pending_capture_opts = Some((card_style, watermark, false));
+                    return self.schedule_window_capture(id, actual_slug.into(), 110);
                 }
+
                 // Open Safe Lock Preview first, then auto-capture cleanly after first GPU frame.
-                let open_task = self.open_lock_preview_window(true);
+                let open_task = self.open_lock_preview_window(want_primary);
                 if let Some(&id) = self
                     .windows
                     .iter()
                     .find(|(_, r)| matches!(r, WindowRole::LockPreview { .. }))
                     .map(|(id, _)| id)
                 {
-                    let cap_task = self.schedule_window_capture(id, "lock-primary".into(), 260);
+                    self.pending_capture_opts = Some((card_style, watermark, close_temp_preview));
+                    let cap_task = self.schedule_window_capture(id, slug.into(), 280);
                     return Task::batch([open_task, cap_task]);
                 }
                 open_task
@@ -1913,6 +1988,7 @@ impl VeilDaemon {
                     SurfaceKind::Desktop => "desktop",
                     SurfaceKind::Lock => "lock",
                 };
+                self.pending_capture_opts = Some((card_style, watermark, false));
                 self.schedule_window_capture(id, slug.into(), 90)
             }
         }
@@ -2032,6 +2108,12 @@ impl VeilDaemon {
                 Task::none()
             }
             HubEvent::ConfigReloadRequested => self.reload_config(),
+            HubEvent::CaptureSurfaceRequested {
+                surface,
+                secondary,
+                card_style,
+                watermark,
+            } => self.capture_surface_ext(surface, secondary, Some((card_style, watermark)), true),
             HubEvent::ShutdownRequested => self.perform_shutdown(),
         }
     }

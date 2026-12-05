@@ -75,6 +75,12 @@ pub enum HubEvent {
         desktop_hotkey: String,
     },
     ConfigReloadRequested,
+    CaptureSurfaceRequested {
+        surface: SurfaceKind,
+        secondary: bool,
+        card_style: bool,
+        watermark: bool,
+    },
     ShutdownRequested,
 }
 
