@@ -22,40 +22,11 @@ jobs:
       - name: Build release workspace (daemon + official plugins)
         run: cargo build --release --workspace
 
-      - name: Stage portable distribution bundle
+      - name: Stage self-contained portable bundle
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.1.0-dev" }
-          $bundleName = "veil-$tag-windows-x86_64"
-          $stage = Join-Path $PWD "dist/$bundleName"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-
-          # Copy main binary + official bundled plugin executables
-          Copy-Item "target/release/veil.exe" "$stage/"
-          Copy-Item "target/release/veil-plugin-agent-radar.exe" "$stage/"
-          Copy-Item "target/release/veil-plugin-system-metrics.exe" "$stage/"
-          Copy-Item "target/release/veil-plugin-busy-coder.exe" "$stage/"
-          Copy-Item "target/release/veil-plugin-http-gateway.exe" "$stage/"
-
-          # Copy official plugin manifests & declarative layouts (zero-config portable discovery)
-          $pluginsDst = Join-Path $stage "plugins"
-          New-Item -ItemType Directory -Force -Path "$pluginsDst/agent-radar", "$pluginsDst/system-metrics", "$pluginsDst/busy-coder/layouts", "$pluginsDst/http-gateway", "$pluginsDst/minimal-hud" | Out-Null
-          Copy-Item "plugins/agent-radar/plugin.toml" "$pluginsDst/agent-radar/"
-          Copy-Item "plugins/system-metrics/plugin.toml" "$pluginsDst/system-metrics/"
-          Copy-Item "plugins/busy-coder/plugin.toml" "$pluginsDst/busy-coder/"
-          Copy-Item "plugins/busy-coder/layouts/*.toml" "$pluginsDst/busy-coder/layouts/"
-          Copy-Item "plugins/http-gateway/plugin.toml" "$pluginsDst/http-gateway/"
-          Copy-Item "plugins/minimal-hud/plugin.toml", "plugins/minimal-hud/*.toml" "$pluginsDst/minimal-hud/"
-
-          # Include official Agent-side integrations & docs
-          Copy-Item -Recurse "integrations" "$stage/integrations"
-          Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" "$stage/"
-
-          $zipPath = Join-Path $PWD "dist/$bundleName.zip"
-          Compress-Archive -Path "$stage/*" -DestinationPath $zipPath -Force
-
-          $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLower()
-          "$hash  $bundleName.zip" | Out-File -Encoding ascii -FilePath (Join-Path $PWD "dist/SHA256SUMS.txt")
+          .\scripts\package-windows.ps1 -Version $tag -SkipBuild
           Get-ChildItem dist/
 
       - name: Upload Release Assets

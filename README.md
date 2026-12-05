@@ -10,15 +10,41 @@ Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Us
 
 ---
 
-## 1-Line Setup Inside Your AI Coding Agent
+## Installation & Quick Start
+
+### Option A — One-Line Windows Install (Recommended, Zero Admin)
+
+```powershell
+irm https://raw.githubusercontent.com/kerwin612/veil/main/install.ps1 | iex
+```
+
+Downloads the latest verified GitHub Release (`SHA256SUMS.txt` checked), installs into `%LOCALAPPDATA%\Veil`, adds `veil` to your user `PATH`, and creates a Start Menu shortcut. Run `.\install.ps1 -Uninstall` anytime to remove cleanly (user config & third-party plugins in `%APPDATA%\veil-rs\veil` are preserved).
+
+### Option B — Portable ZIP Bundle (Zero-Install)
+
+Download `veil-vX.Y.Z-windows-x86_64.zip` from [GitHub Releases](https://github.com/kerwin612/veil/releases), extract to any folder, and double-click `veil.exe`. Every official plugin lives in its own self-contained `plugins/<id>/` folder (same format as community plugins — drag in to install, delete to remove):
+
+```text
+Veil/
+├── veil.exe                        # Zero-TCP-port microkernel + Control Center + 3-surface GPU engine
+├── plugins/                        # Self-contained official plugins (standard plugin.toml + isolated .exe)
+│   ├── agent-radar/                # Native Windows + WSL2 process scanner
+│   ├── http-gateway/               # Isolated loopback HTTP/1.1 bridge (127.0.0.1:17420)
+│   ├── system-metrics/             # Host CPU / RAM / Disk telemetry
+│   ├── busy-coder/                 # 8 FPS GPU PixelCanvas programmer pet
+│   └── minimal-hud/                # Pure declarative TOML layouts
+└── integrations/                   # Official Agent-side push hooks (Claude Code, Codex, Gemini, Cursor, OpenCode)
+```
+
+### Option C — 1-Line Setup Inside Your AI Coding Agent (Windows & WSL2)
 
 Paste **one prompt** directly into **Claude Code** (or see prompts for [Gemini CLI, Cursor, OpenCode, and Codex CLI](integrations/INSTALL_PROMPTS.md)):
 
 ```text
-Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent claude-code` to install the official Claude Code telemetry hooks, start `veil.exe` in the background if it is not running, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
+Install Veil from the latest GitHub release of `kerwin612/veil` (using `install.ps1` on Windows or extracting the release zip into `~/.veil/app` if not already installed), run `node <veil-dir>/integrations/install.mjs --agent claude-code` to install the official Claude Code telemetry hooks, ensure Windows `veil.exe` is running in the background, and verify that `install.mjs` reports `[OK] Connected` (via HTTP loopback or WSL Interop) so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
 ```
 
-Your coding agent will automatically download Veil, wire its own official hook integration safely, and stream live tool calls, permission prompts (`WaitingAttention`), and turn completions (`Done`) directly onto your Veil HUD, Desktop Board, and Lock Screen.
+Your coding agent will automatically download Veil, wire its own official hook integration safely, and stream live tool calls, permission prompts (`WaitingAttention`), and turn completions (`Done`) directly onto your Veil HUD, Desktop Board, and Lock Screen — including seamlessly from **WSL2 NAT mode** via Windows Named Pipe Interop.
 
 ---
 
@@ -53,7 +79,7 @@ All three surfaces share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`)
 
 ---
 
-## Quick Start (Build from Source)
+## Build & Package from Source
 
 ```powershell
 # 1. Build daemon + all official bundled plugins
@@ -62,7 +88,10 @@ cargo build --release --workspace
 # 2. Launch Veil (single-instance guard + auto-discovers bundled plugins/)
 Start-Process .\target\release\veil.exe
 
-# 3. Optional CLI setup & self-check
+# 3. Optional: package the exact same portable ZIP + SHA256SUMS.txt used by GitHub Releases
+.\scripts\package-windows.ps1 -SkipBuild
+
+# 4. Optional CLI setup & self-check
 .\target\release\veil.exe passwd
 .\target\release\veil.exe doctor --verify-watchdog
 ```

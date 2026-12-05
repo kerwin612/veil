@@ -29,18 +29,22 @@ No plugin can ever:
 
 ---
 
-## 2. Plugin Directory Structure
+## 2. Self-Contained Plugin Package Standard
 
-Place your plugin folder in Veil's user plugins directory (open via **Control Center → Plugins → Open Plugins Folder**), or alongside `veil.exe` in `./plugins/<your-plugin>/`:
+Every Veil plugin — whether official bundled (`<veil-dir>/plugins/<id>/`) or community third-party (`%APPDATA%/veil-rs/veil/plugins/<id>/`, opened via **Control Center → Plugins → Open Plugins Folder**) — uses the **exact same self-contained folder standard**:
 
 ```text
 my-plugin/
-├── plugin.toml          # Required manifest
-├── my-plugin(.exe|.py)  # Optional executable (omit for pure declarative layout/module plugins)
+├── plugin.toml          # Required manifest (id, version, permissions, entry/layouts/modules)
+├── my-plugin(.exe|.py)  # Optional executable placed right inside the plugin folder (omit for pure TOML plugins)
 └── layouts/
     ├── hud.toml         # Optional whole-surface layout (`[[layouts]]`)
     └── module.toml      # Optional composable module fragment (`[[modules]]`)
 ```
+
+**Distribution convention for community plugin authors:**
+- Host your plugin in its own GitHub repository and publish a `.zip` archive whose root contains `plugin.toml` + any binary/script/TOML assets (matching the folder above).
+- Users can install any plugin offline by unzipping it into `%APPDATA%/veil-rs/veil/plugins/<id>/` and clicking **Restart / Reload** in Control Center (and upcoming `veil plugin install <owner/repo>` + registry support will consume this exact same package layout with upfront permission review).
 
 ### Example `plugin.toml`
 

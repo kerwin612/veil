@@ -1,9 +1,11 @@
 # One-Line Agent Self-Install Prompts
 
-Copy and paste **one single prompt** into your AI coding agent (**Claude Code**, **Gemini CLI**, **Cursor**, **OpenCode**, or **Codex CLI**). Your agent will automatically:
-1. Download the latest portable **Veil** release from GitHub (or use an existing local checkout);
+Copy and paste **one single prompt** into your AI coding agent (**Claude Code**, **Gemini CLI**, **Cursor**, **OpenCode**, or **Codex CLI**). Works on **native Windows** AND inside **WSL2** (auto-falls back to Windows Named Pipe via WSL Interop when WSL2 NAT isolates `127.0.0.1`).
+
+Your agent will automatically:
+1. Download and install the latest portable **Veil** release from `kerwin612/veil` (or reuse an existing installation in `%LOCALAPPDATA%\Veil` / `~/.veil/app`);
 2. Install its own official **Agent-side hook/plugin** safely (backing up existing config before merging);
-3. Launch Veil and verify live telemetry streaming (`Running` · `WaitingAttention` · `Done`).
+3. Launch `veil.exe` in the background and verify live connectivity via `install.mjs` (HTTP loopback on native Windows, or WSL Interop Named Pipe inside WSL2).
 
 > Replace `kerwin612/veil` below with your repository slug if you are hosting a fork.
 
@@ -13,12 +15,12 @@ Copy and paste **one single prompt** into your AI coding agent (**Claude Code**,
 
 **English:**
 ```text
-Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent claude-code` to install the official Claude Code telemetry hooks, start `veil.exe` in the background if it is not running, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
+Install Veil from the latest GitHub release of `kerwin612/veil` (using `install.ps1` on Windows or extracting the release zip into `~/.veil/app` if not already installed), run `node <veil-dir>/integrations/install.mjs --agent claude-code` to install the official Claude Code telemetry hooks, ensure Windows `veil.exe` is running in the background, and verify that `install.mjs` reports `[OK] Connected` (via HTTP loopback or WSL Interop) so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
 ```
 
 **中文：**
 ```text
-请帮我从 GitHub 仓库 `kerwin612/veil` 的最新 Release 下载 Veil 便携包并解压到 `~/.veil/app`（若已安装则跳过），然后运行 `node ~/.veil/app/integrations/install.mjs --agent claude-code` 安装官方 Claude Code 遥测钩子，确保后台启动 `veil.exe`，最后验证 `http://127.0.0.1:17420/api/v1/health` 返回正常，让我的 Claude Code 会话状态（运行中 / 等待授权 / 已完成）实时推送到 Veil。
+请帮我从 GitHub 仓库 `kerwin612/veil` 的最新 Release 安装 Veil（Windows 可直接跑 `install.ps1`，或下载便携 zip 解压到 `~/.veil/app`，若已安装则跳过），然后运行 `node <veil目录>/integrations/install.mjs --agent claude-code` 安装官方 Claude Code 遥测钩子，确保后台启动 Windows 的 `veil.exe`，并确认 `install.mjs` 输出 `[OK] Connected`（原生走本地 HTTP，WSL2 自动走 Interop Named Pipe），让我的 Claude Code 会话状态（运行中 / 等待授权 / 已完成）实时推送到 Veil。
 ```
 
 ---
@@ -27,12 +29,12 @@ Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/ap
 
 **English:**
 ```text
-Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent gemini-cli` to configure the official Gemini CLI telemetry hooks, start `veil.exe` in the background if needed, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK.
+Install Veil from the latest GitHub release of `kerwin612/veil` (if not already installed), run `node <veil-dir>/integrations/install.mjs --agent gemini-cli` to configure the official Gemini CLI telemetry hooks, ensure `veil.exe` is running in the background, and verify `[OK] Connected` (HTTP loopback or WSL Interop).
 ```
 
 **中文：**
 ```text
-请帮我从 GitHub 仓库 `kerwin612/veil` 的最新 Release 下载 Veil 到 `~/.veil/app`（若已安装则跳过），运行 `node ~/.veil/app/integrations/install.mjs --agent gemini-cli` 配置官方 Gemini CLI 钩子，后台启动 `veil.exe` 并验证 `http://127.0.0.1:17420/api/v1/health` 连通，让会话状态实时推送到 Veil。
+请帮我从 GitHub 仓库 `kerwin612/veil` 的最新 Release 安装 Veil（若已安装则跳过），运行 `node <veil目录>/integrations/install.mjs --agent gemini-cli` 配置官方 Gemini CLI 钩子，后台启动 `veil.exe` 并确认 `install.mjs` 输出 `[OK] Connected`（原生 HTTP 或 WSL2 Interop 均可）。
 ```
 
 ---
@@ -41,12 +43,12 @@ Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/ap
 
 **English:**
 ```text
-Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent cursor` to install the official Cursor Agent hooks into `~/.cursor/hooks.json`, start `veil.exe` in the background if not running, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK.
+Install Veil from the latest GitHub release of `kerwin612/veil` (if not already installed), run `node <veil-dir>/integrations/install.mjs --agent cursor` to install the official Cursor Agent hooks into `~/.cursor/hooks.json`, ensure `veil.exe` is running in the background, and verify `[OK] Connected`.
 ```
 
 **中文：**
 ```text
-请从 GitHub `kerwin612/veil` 最新 Release 下载 Veil 到 `~/.veil/app`（若已存在则跳过），运行 `node ~/.veil/app/integrations/install.mjs --agent cursor` 安装官方 Cursor Agent Hooks，启动 `veil.exe` 并验证 `http://127.0.0.1:17420/api/v1/health` 正常。
+请从 GitHub `kerwin612/veil` 最新 Release 安装 Veil（若已存在则跳过），运行 `node <veil目录>/integrations/install.mjs --agent cursor` 安装官方 Cursor Agent Hooks，后台启动 `veil.exe` 并确认 `install.mjs` 输出 `[OK] Connected`。
 ```
 
 ---
@@ -55,12 +57,12 @@ Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/ap
 
 **English:**
 ```text
-Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent opencode` to install the official OpenCode telemetry plugin into `~/.config/opencode/plugins/`, start `veil.exe` if needed, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK.
+Install Veil from the latest GitHub release of `kerwin612/veil` (if not already installed), run `node <veil-dir>/integrations/install.mjs --agent opencode` to install the official OpenCode telemetry plugin into `~/.config/opencode/plugins/`, ensure `veil.exe` is running in the background, and verify `[OK] Connected` (HTTP loopback or WSL Interop).
 ```
 
 **中文：**
 ```text
-请从 GitHub `kerwin612/veil` 最新 Release 下载 Veil 到 `~/.veil/app`（若已存在则跳过），运行 `node ~/.veil/app/integrations/install.mjs --agent opencode` 安装官方 OpenCode 插件，启动 `veil.exe` 并验证 `http://127.0.0.1:17420/api/v1/health` 连通。
+请从 GitHub `kerwin612/veil` 最新 Release 安装 Veil（若已存在则跳过），运行 `node <veil目录>/integrations/install.mjs --agent opencode` 安装官方 OpenCode 插件，后台启动 `veil.exe` 并确认 `install.mjs` 输出 `[OK] Connected`（支持原生与 WSL2）。
 ```
 
 ---
@@ -69,12 +71,12 @@ Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/ap
 
 **English:**
 ```text
-Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/app` (if not already installed), run `node ~/.veil/app/integrations/install.mjs --agent codex-cli` to configure the official Codex CLI notify hook in `~/.codex/config.toml`, start `veil.exe` if needed, and verify `GET http://127.0.0.1:17420/api/v1/health` returns OK.
+Install Veil from the latest GitHub release of `kerwin612/veil` (if not already installed), run `node <veil-dir>/integrations/install.mjs --agent codex-cli` to configure the official Codex CLI notify hook in `~/.codex/config.toml`, ensure `veil.exe` is running in the background, and verify `[OK] Connected` (HTTP loopback or WSL Interop).
 ```
 
 **中文：**
 ```text
-请从 GitHub `kerwin612/veil` 最新 Release 下载 Veil 到 `~/.veil/app`（若已存在则跳过），运行 `node ~/.veil/app/integrations/install.mjs --agent codex-cli` 配置官方 Codex CLI 通知钩子，启动 `veil.exe` 并验证 `http://127.0.0.1:17420/api/v1/health` 正常。
+请从 GitHub `kerwin612/veil` 最新 Release 安装 Veil（若已存在则跳过），运行 `node <veil目录>/integrations/install.mjs --agent codex-cli` 配置官方 Codex CLI 通知钩子，后台启动 `veil.exe` 并确认 `install.mjs` 输出 `[OK] Connected`（支持原生与 WSL2）。
 ```
 
 ---
@@ -82,5 +84,5 @@ Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/ap
 ## Universal Multi-Agent Prompt (Auto-Detect All Installed Agents)
 
 ```text
-Install Veil from the latest GitHub release of `kerwin612/veil` into `~/.veil/app`, run `node ~/.veil/app/integrations/install.mjs --agent all` to auto-configure telemetry hooks for every supported coding agent on this machine, start `veil.exe` in the background, and verify `GET http://127.0.0.1:17420/api/v1/health`.
+Install Veil from the latest GitHub release of `kerwin612/veil` (if not already installed), run `node <veil-dir>/integrations/install.mjs --agent all` to auto-configure telemetry hooks for every supported coding agent on this machine, ensure `veil.exe` is running in the background, and verify `[OK] Connected`.
 ```
