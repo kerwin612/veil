@@ -4,6 +4,8 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-05
+
 ### Fixed & Improved
 - Fixed `veil capture lock --secondary` reusing an already-open Primary Safe Lock Preview window with a stale primary `monitor_name` (which caused Secondary captures to display the Primary layout).
 - Filtered structured visual/series payloads (`PixelFrame`, `Sparkline` `values` arrays, Stage `node` objects) out of scalar `SlotChannelView` key-value tables (fixing raw JSON leak of `cpu_history`/`mem_history` in `minimal-hud:lock`), added `.spacing(12)` + `.clip(true)` guard, and switched `system-metrics` history rounding to clean 1-decimal `f64`.
