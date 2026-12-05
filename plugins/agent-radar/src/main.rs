@@ -200,6 +200,7 @@ fn main() {
         let active_push_sources = active_push_agent_sources(&client);
 
         sys.refresh_processes(ProcessesToUpdate::All, true);
+        #[allow(unused_mut)]
         let mut discovered = scan_processes(&sys, &active_push_sources);
 
         #[cfg(target_os = "windows")]

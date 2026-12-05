@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use veil_core::StateHub;
-use veil_platform::{SurfaceWindowPolicy, default_backend};
+#[cfg(target_os = "windows")]
+use veil_platform::SurfaceWindowPolicy;
+use veil_platform::default_backend;
 use veil_plugin::PluginHost;
 use veil_protocol::{LockMode, MonitorRole, PlatformCapabilitiesDto, PluginState, SurfaceKind};
 use veil_watchdog::ArmedWatchdog;
