@@ -18,6 +18,7 @@ use veil_core::{
     BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_DEFAULT, ScreenCareMode,
     SurfaceModuleConfig, VeilConfig, VeilTheme,
 };
+use veil_platform::MonitorRect;
 use veil_protocol::{
     ActiveLayoutsDto, AgentStatus, DashboardSnapshot, HotkeyStatusDto, LayoutSummaryDto, LockMode,
     LogLevel, ModuleSummaryDto, MonitorRole, PluginActionKind, PluginControlDecl, PluginFieldKind,
@@ -41,6 +42,14 @@ pub enum SurfaceSubTab {
     Lock,
     Hud,
     Desktop,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum LockMonitorTarget {
+    #[default]
+    Primary,
+    SecondaryDefault,
+    Monitor(String),
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +130,23 @@ pub enum ManagerAction {
     HudHotkeyChanged(String),
     DesktopHotkeyChanged(String),
     SaveHotkeys,
+    SelectLockMonitorTarget(LockMonitorTarget),
+    SetLockMonitorLayout {
+        target: LockMonitorTarget,
+        layout_id: String,
+    },
+    ToggleLockMonitorModule {
+        target: LockMonitorTarget,
+        id: String,
+        enabled: bool,
+    },
+    MoveLockMonitorModule {
+        target: LockMonitorTarget,
+        id: String,
+        delta: i32,
+    },
+    ResetLockMonitorModules(LockMonitorTarget),
+    OpenMonitorLockPreview(LockMonitorTarget),
     OpenLockPreview,
     OpenSecondaryLockPreview,
     OpenAllLockPreviews,
@@ -140,6 +166,7 @@ pub enum ManagerAction {
 pub struct ManagerFormState {
     pub tab: ManagerTab,
     pub surface_sub: SurfaceSubTab,
+    pub lock_monitor_target: LockMonitorTarget,
     pub password_input: String,
     pub password_confirm: String,
     pub lock_hotkey_input: String,
@@ -162,6 +189,7 @@ impl ManagerFormState {
         Self {
             tab: ManagerTab::Overview,
             surface_sub: SurfaceSubTab::Lock,
+            lock_monitor_target: LockMonitorTarget::Primary,
             password_input: String::new(),
             password_confirm: String::new(),
             lock_hotkey_input: cfg.general.lock_hotkey.clone(),
@@ -186,10 +214,13 @@ pub struct ManagerViewData<'a> {
     pub config: &'a VeilConfig,
     pub theme: &'a VeilTheme,
     pub snapshot: &'a DashboardSnapshot,
+    pub monitors: &'a [MonitorRect],
     pub layouts: &'a [LayoutSummaryDto],
     pub active_layouts: &'a ActiveLayoutsDto,
     pub modules: &'a [ModuleSummaryDto],
-    pub lock_modules: &'a [SurfaceModuleConfig],
+    pub selected_lock_layout: &'a str,
+    pub selected_lock_modules: &'a [SurfaceModuleConfig],
+    pub selected_lock_has_override: bool,
     pub hud_modules: &'a [SurfaceModuleConfig],
     pub desktop_modules: &'a [SurfaceModuleConfig],
     pub plugins: &'a [PluginStatusDto],
@@ -941,49 +972,36 @@ fn render_surfaces<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         .into()
 }
 
+fn selected_lock_target_label(data: &ManagerViewData<'_>) -> String {
+    match &data.form.lock_monitor_target {
+        LockMonitorTarget::Primary => "Display 1".into(),
+        LockMonitorTarget::SecondaryDefault => "Extra Default".into(),
+        LockMonitorTarget::Monitor(name) => data
+            .monitors
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.name == *name)
+            .map(|(idx, _)| format!("Display {}", idx + 1))
+            .unwrap_or_else(|| name.clone()),
+    }
+}
+
 fn render_surface_lock_tab<'a>(
     data: &ManagerViewData<'a>,
     pal: Palette,
 ) -> Element<'a, ManagerAction> {
     let lock_opacity_pct = (data.config.display.opacity * 100.0).round() as u32;
 
-    let mut preview_btns = row![
-        styled_button(
-            "Preview Primary",
-            ButtonTone::Primary,
-            pal,
-            ManagerAction::OpenLockPreview,
-        ),
-        styled_button(
-            "Preview Secondary",
-            ButtonTone::Secondary,
-            pal,
-            ManagerAction::OpenSecondaryLockPreview,
-        ),
-    ]
-    .spacing(8);
+    let action_strip = render_surface_action_strip(SurfaceKind::Lock, data, pal);
+    let display_content = render_lock_display_content_card(data, pal);
 
-    if data.snapshot.status.monitors > 1 {
-        preview_btns = preview_btns.push(styled_button(
-            format!("All Screens ({})", data.snapshot.status.monitors),
-            ButtonTone::Tinted(pal.info),
-            pal,
-            ManagerAction::OpenAllLockPreviews,
-        ));
-    }
-
-    let settings = card(
+    let behavior_card = card(
         column![
-            row![
-                text("LOCK SCREEN BEHAVIOR")
-                    .size(11)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text_muted),
-                space().width(Length::Fill),
-                preview_btns,
-            ]
-            .align_y(Alignment::Center),
-            space().height(10),
+            text("LOCK BEHAVIOR")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(6),
             row![
                 text("Headline")
                     .size(13)
@@ -1064,41 +1082,12 @@ fn render_surface_lock_tab<'a>(
         18.0,
     );
 
-    let primary_content = render_surface_content_card(
-        "PRIMARY MONITOR CONTENT",
-        SurfaceKind::Lock,
-        &data.active_layouts.lock_primary,
-        BUILTIN_LOCK_DEFAULT,
-        data.lock_modules,
-        data.modules,
-        data.layouts,
-        data.plugins,
-        pal,
-    );
-
-    let secondary_picker = render_layout_picker(
-        "SECONDARY MONITOR LAYOUT",
-        SurfaceKind::Lock,
-        MonitorRole::Secondary,
-        &data.active_layouts.lock_secondary,
-        data.layouts,
-        pal,
-    );
-
     let screen_care = render_screen_care_card(data, pal);
 
-    let share_bar = render_share_bar(SurfaceKind::Lock, data, pal);
-
-    column![
-        settings,
-        primary_content,
-        screen_care,
-        share_bar,
-        secondary_picker
-    ]
-    .spacing(16)
-    .width(Length::Fill)
-    .into()
+    column![action_strip, display_content, behavior_card, screen_care]
+        .spacing(16)
+        .width(Length::Fill)
+        .into()
 }
 
 fn render_screen_care_card<'a>(
@@ -1415,9 +1404,9 @@ fn render_surface_hud_tab<'a>(
         pal,
     );
 
-    let share_bar = render_share_bar(SurfaceKind::Hud, data, pal);
+    let action_strip = render_surface_action_strip(SurfaceKind::Hud, data, pal);
 
-    column![controls, hud_content, share_bar]
+    column![action_strip, controls, hud_content]
         .spacing(16)
         .width(Length::Fill)
         .into()
@@ -1551,67 +1540,147 @@ fn render_surface_desktop_tab<'a>(
         pal,
     );
 
-    let share_bar = render_share_bar(SurfaceKind::Desktop, data, pal);
+    let action_strip = render_surface_action_strip(SurfaceKind::Desktop, data, pal);
 
-    column![controls, desktop_content, share_bar]
+    column![action_strip, controls, desktop_content]
         .spacing(16)
         .width(Length::Fill)
         .into()
 }
 
-fn render_share_bar<'a>(
+fn compact_toggle_pill<'a>(
+    label: &'a str,
+    active: bool,
+    dimmed: bool,
+    pal: Palette,
+    action: ManagerAction,
+) -> Element<'a, ManagerAction> {
+    button(
+        text(label)
+            .size(11.5)
+            .font(if active {
+                FONT_SEMIBOLD
+            } else {
+                iced::Font::DEFAULT
+            })
+            .color(if dimmed {
+                with_alpha(pal.text_muted, 0.55)
+            } else if active {
+                pal.text
+            } else {
+                pal.text_secondary
+            })
+            .wrapping(text::Wrapping::None),
+    )
+    .padding(Padding::from([5, 10]))
+    .style(move |_t, status| {
+        let bg = if active && !dimmed {
+            with_alpha(pal.accent, 0.16)
+        } else if matches!(status, button::Status::Hovered) {
+            with_alpha(pal.elevated, 0.9)
+        } else {
+            with_alpha(pal.elevated, 0.4)
+        };
+        let border_col = if active && !dimmed {
+            with_alpha(pal.accent, 0.48)
+        } else {
+            pal.border_subtle
+        };
+        button::Style {
+            background: Some(bg.into()),
+            text_color: pal.text,
+            border: Border {
+                color: border_col,
+                width: 1.0,
+                radius: 7.0.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(action)
+    .into()
+}
+
+fn render_surface_action_strip<'a>(
     surface: SurfaceKind,
     data: &ManagerViewData<'a>,
     pal: Palette,
 ) -> Element<'a, ManagerAction> {
-    let (cta_label, subtitle) = match surface {
-        SurfaceKind::Lock => (
-            "Capture Lock Shot",
-            "Captures the live GPU framebuffer directly (works even with capture protection on), copies to clipboard (Ctrl+V), and saves PNG to Pictures\\Veil.",
-        ),
-        SurfaceKind::Hud => (
-            "Capture HUD Shot",
-            "Captures the live Floating HUD cleanly without drag handles, copies to clipboard (Ctrl+V), and saves PNG to Pictures\\Veil.",
-        ),
-        SurfaceKind::Desktop => (
-            "Capture Desktop Shot",
-            "Captures the live Desktop Board cleanly, copies to clipboard (Ctrl+V), and saves PNG to Pictures\\Veil.",
-        ),
-    };
+    let mut left = Row::new().spacing(8).align_y(Alignment::Center);
+    match surface {
+        SurfaceKind::Lock => {
+            let preview_label = format!("Preview {}", selected_lock_target_label(data));
+            left = left.push(styled_button(
+                preview_label,
+                ButtonTone::Primary,
+                pal,
+                ManagerAction::OpenMonitorLockPreview(data.form.lock_monitor_target.clone()),
+            ));
+            if data.monitors.len() > 1 {
+                left = left.push(styled_button(
+                    format!("All Screens ({})", data.monitors.len()),
+                    ButtonTone::Tinted(pal.info),
+                    pal,
+                    ManagerAction::OpenAllLockPreviews,
+                ));
+            }
+        }
+        SurfaceKind::Hud => {
+            let (label, col) = if data.hud_editing {
+                ("Editing · Drag / Resize", pal.warn)
+            } else if data.snapshot.status.hud_enabled {
+                ("Live · Always on Top", pal.accent)
+            } else {
+                ("Hidden", pal.text_muted)
+            };
+            left = left.push(status_dot(col, 7.0)).push(
+                text(label)
+                    .size(12)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_secondary),
+            );
+        }
+        SurfaceKind::Desktop => {
+            let (label, col) = if data.desktop_editing {
+                ("Editing · Drag / Resize", pal.warn)
+            } else if data.snapshot.status.desktop_enabled {
+                ("Live · Behind Windows", pal.info)
+            } else {
+                ("Hidden", pal.text_muted)
+            };
+            left = left.push(status_dot(col, 7.0)).push(
+                text(label)
+                    .size(12)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_secondary),
+            );
+        }
+    }
 
-    let options_row = row![
-        row![
-            styled_toggler(
-                data.form.share_card_style,
-                pal,
-                ManagerAction::ToggleShareCardStyle,
-            ),
-            text("Share Card Frame")
-                .size(12)
-                .font(FONT_SEMIBOLD)
-                .color(pal.text)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        row![
-            styled_toggler(
-                data.form.share_watermark,
-                pal,
-                ManagerAction::ToggleShareWatermark,
-            ),
-            text("Veil Footer Watermark")
-                .size(12)
-                .color(if data.form.share_card_style {
-                    pal.text_secondary
-                } else {
-                    pal.text_muted
-                })
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
+    let frame_pill = compact_toggle_pill(
+        if data.form.share_card_style {
+            "Card Frame"
+        } else {
+            "Raw PNG"
+        },
+        data.form.share_card_style,
+        false,
+        pal,
+        ManagerAction::ToggleShareCardStyle(!data.form.share_card_style),
+    );
+    let watermark_pill = compact_toggle_pill(
+        "Watermark",
+        data.form.share_watermark && data.form.share_card_style,
+        !data.form.share_card_style,
+        pal,
+        ManagerAction::ToggleShareWatermark(!data.form.share_watermark),
+    );
+
+    let bar = row![
+        left,
         space().width(Length::Fill),
+        frame_pill,
+        watermark_pill,
         styled_button(
             "Open Shots",
             ButtonTone::Ghost,
@@ -1619,42 +1688,29 @@ fn render_share_bar<'a>(
             ManagerAction::OpenScreenshotsDir,
         ),
         styled_button(
-            cta_label,
+            "Capture Shot",
             ButtonTone::Tinted(pal.accent),
             pal,
             ManagerAction::CaptureSurface(surface),
         ),
     ]
-    .spacing(12)
+    .spacing(8)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    card(
-        column![
-            row![
-                text("CAPTURE & SHARE")
-                    .size(11)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text_muted),
-                chip(
-                    if data.form.share_card_style {
-                        "Share Card PNG"
-                    } else {
-                        "1:1 Raw PNG"
-                    },
-                    pal,
-                ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-            text(subtitle).size(12).color(pal.text_muted),
-            options_row,
-        ]
-        .spacing(10)
-        .into(),
-        pal,
-        16.0,
-    )
+    container(bar)
+        .padding(Padding::from([10, 14]))
+        .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(pal.surface.into()),
+            border: Border {
+                color: pal.border_subtle,
+                width: 1.0,
+                radius: 12.0.into(),
+            },
+            ..Default::default()
+        })
+        .into()
 }
 
 fn render_appearance<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
@@ -3105,94 +3161,500 @@ fn render_surface_content_card<'a>(
     card(body.into(), pal, 18.0)
 }
 
-fn render_layout_picker<'a>(
-    title: &'a str,
-    surface: SurfaceKind,
-    role: MonitorRole,
-    active_id: &'a str,
-    layouts: &'a [LayoutSummaryDto],
+/// Unified N-Monitor Lock Screen content card:
+/// - Automatically lists every connected physical display (1..N) — or Primary + Extra Monitors (Default) on single-display setups.
+/// - Every display is 100% symmetric and supports both `Modular` (per-monitor module selection/order) and `Standalone Preset`.
+fn render_lock_display_content_card<'a>(
+    data: &ManagerViewData<'a>,
     pal: Palette,
 ) -> Element<'a, ManagerAction> {
-    let mut list = Column::new().spacing(8).width(Length::Fill);
-    let matching: Vec<&LayoutSummaryDto> =
-        layouts.iter().filter(|l| l.surface == surface).collect();
+    let target = &data.form.lock_monitor_target;
+    let active_layout_id = data.selected_lock_layout;
+    let ordered = data.selected_lock_modules;
+    let is_modular = active_layout_id == BUILTIN_LOCK_DEFAULT;
+    let standalone_layouts: Vec<&LayoutSummaryDto> = data
+        .layouts
+        .iter()
+        .filter(|l| l.surface == SurfaceKind::Lock && l.id != BUILTIN_LOCK_DEFAULT)
+        .collect();
+    let enabled_count = ordered.iter().filter(|m| m.enabled).count();
 
-    for l in matching {
-        let is_active = l.id == active_id;
-        let item_btn = button(
-            row![
-                status_dot(if is_active { pal.accent } else { pal.border }, 8.0),
-                column![
-                    text(l.name.as_str())
-                        .size(14)
-                        .font(FONT_SEMIBOLD)
-                        .color(pal.text),
-                    row![
-                        chip(l.id.as_str(), pal),
-                        text(format!("by {}", l.provider))
-                            .size(11)
-                            .color(pal.text_muted),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(4),
-                space().width(Length::Fill),
-                if is_active {
-                    badge("ACTIVE", pal.accent)
+    let first_standalone_id = standalone_layouts
+        .first()
+        .map(|l| l.id.clone())
+        .unwrap_or_else(|| active_layout_id.to_string());
+
+    // 1. Live auto-detected N-monitor tab strip
+    let mut monitor_tabs = Row::new().spacing(6).align_y(Alignment::Center);
+    let make_monitor_tab = |label: String, is_selected: bool, tab_target: LockMonitorTarget| {
+        button(
+            text(label)
+                .size(12)
+                .font(if is_selected {
+                    FONT_SEMIBOLD
                 } else {
-                    text("Select").size(12).color(pal.text_muted).into()
-                },
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
+                    iced::Font::DEFAULT
+                })
+                .color(if is_selected {
+                    pal.text
+                } else {
+                    pal.text_secondary
+                })
+                .wrapping(text::Wrapping::None),
         )
-        .width(Length::Fill)
-        .padding(12)
+        .padding(Padding::from([6, 12]))
         .style(move |_t, status| {
-            let bg = if is_active {
-                with_alpha(pal.accent, 0.11)
+            let bg = if is_selected {
+                with_alpha(pal.accent, 0.20)
             } else if matches!(status, button::Status::Hovered) {
-                lighten(pal.elevated, 0.03)
+                with_alpha(pal.elevated, 0.85)
             } else {
-                with_alpha(pal.elevated, 0.5)
+                Color::TRANSPARENT
             };
             button::Style {
                 background: Some(bg.into()),
                 text_color: pal.text,
                 border: Border {
-                    color: if is_active {
-                        with_alpha(pal.accent, 0.65)
+                    color: if is_selected {
+                        with_alpha(pal.accent, 0.55)
                     } else {
+                        Color::TRANSPARENT
+                    },
+                    width: 1.0,
+                    radius: 7.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(ManagerAction::SelectLockMonitorTarget(tab_target))
+    };
+
+    if data.monitors.len() > 1 {
+        for (idx, m) in data.monitors.iter().enumerate() {
+            let tab_target = if m.is_primary {
+                LockMonitorTarget::Primary
+            } else {
+                LockMonitorTarget::Monitor(m.name.clone())
+            };
+            let is_selected = *target == tab_target;
+            let custom_dot =
+                if !m.is_primary && data.config.surfaces.lock_monitors.contains_key(&m.name) {
+                    " · Custom"
+                } else {
+                    ""
+                };
+            let label = if m.is_primary {
+                format!("Display {} · Primary ({}×{})", idx + 1, m.width, m.height)
+            } else {
+                format!("Display {} ({}×{}){custom_dot}", idx + 1, m.width, m.height)
+            };
+            monitor_tabs = monitor_tabs.push(make_monitor_tab(label, is_selected, tab_target));
+        }
+    } else {
+        let primary_res = data
+            .monitors
+            .first()
+            .map(|m| format!(" ({}×{})", m.width, m.height))
+            .unwrap_or_default();
+        monitor_tabs = monitor_tabs
+            .push(make_monitor_tab(
+                format!("Display 1 · Primary{primary_res}"),
+                *target == LockMonitorTarget::Primary,
+                LockMonitorTarget::Primary,
+            ))
+            .push(make_monitor_tab(
+                "Extra Monitors (Default)".into(),
+                *target == LockMonitorTarget::SecondaryDefault,
+                LockMonitorTarget::SecondaryDefault,
+            ));
+    }
+
+    let monitor_strip = container(monitor_tabs)
+        .padding(4)
+        .style(move |_| container::Style {
+            background: Some(pal.input_bg.into()),
+            border: Border {
+                color: pal.border_subtle,
+                width: 1.0,
+                radius: 9.0.into(),
+            },
+            ..Default::default()
+        });
+
+    // 2. Symmetric Modular | Standalone Preset mode switcher for the selected display
+    let mut mode_pills = row![styled_button(
+        "Modular",
+        if is_modular {
+            ButtonTone::Primary
+        } else {
+            ButtonTone::Secondary
+        },
+        pal,
+        ManagerAction::SetLockMonitorLayout {
+            target: target.clone(),
+            layout_id: BUILTIN_LOCK_DEFAULT.into(),
+        },
+    )]
+    .spacing(8);
+
+    if !standalone_layouts.is_empty() {
+        mode_pills = mode_pills.push(styled_button(
+            "Standalone Preset",
+            if !is_modular {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Secondary
+            },
+            pal,
+            ManagerAction::SetLockMonitorLayout {
+                target: target.clone(),
+                layout_id: if is_modular {
+                    first_standalone_id
+                } else {
+                    active_layout_id.to_string()
+                },
+            },
+        ));
+    }
+
+    let mode_chip = if is_modular {
+        format!("Modular · {enabled_count} active")
+    } else {
+        let name = standalone_layouts
+            .iter()
+            .find(|l| l.id == active_layout_id)
+            .map(|l| l.name.as_str())
+            .unwrap_or(active_layout_id);
+        format!("Preset · {name}")
+    };
+
+    let monitor_count_chip = if data.monitors.len() > 1 {
+        format!("{} displays detected", data.monitors.len())
+    } else {
+        "1 display detected".into()
+    };
+
+    let mut header_row = row![
+        text("DISPLAY CONTENT")
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text_muted),
+        chip(monitor_count_chip, pal),
+        chip(mode_chip, pal),
+        space().width(Length::Fill),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if data.selected_lock_has_override {
+        header_row = header_row.push(styled_button(
+            "Inherit Default",
+            ButtonTone::Ghost,
+            pal,
+            ManagerAction::ResetLockMonitorModules(target.clone()),
+        ));
+    }
+    header_row = header_row.push(mode_pills);
+
+    let mut body = Column::new()
+        .spacing(12)
+        .width(Length::Fill)
+        .push(header_row)
+        .push(monitor_strip)
+        .push(hairline(pal));
+
+    if is_modular {
+        let total = ordered.len();
+        let hint = match target {
+            LockMonitorTarget::Primary => {
+                "Freely toggle and reorder built-in & plugin modules for your primary lock display. With 4+ active modules, Veil balances them across both columns."
+            }
+            LockMonitorTarget::SecondaryDefault => {
+                "Default modular layout used automatically whenever additional monitors are connected (unless overridden per display)."
+            }
+            LockMonitorTarget::Monitor(_) if data.selected_lock_has_override => {
+                "Custom modular configuration saved specifically for this monitor. Click Inherit Default anytime to return to the shared secondary layout."
+            }
+            LockMonitorTarget::Monitor(_) => {
+                "Currently inheriting the shared Extra Monitors default. Any toggle or reorder below creates an independent config for this display."
+            }
+        };
+
+        let reset_label = if matches!(target, LockMonitorTarget::Monitor(_)) {
+            if data.selected_lock_has_override {
+                "Inherit Default"
+            } else {
+                "Reset Default"
+            }
+        } else {
+            "Reset Order"
+        };
+
+        body = body.push(
+            row![
+                text(hint)
+                    .size(12)
+                    .color(pal.text_muted)
+                    .width(Length::Fill),
+                styled_button(
+                    reset_label,
+                    ButtonTone::Ghost,
+                    pal,
+                    ManagerAction::ResetLockMonitorModules(target.clone()),
+                ),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        );
+
+        let first_enabled_idx = ordered.iter().position(|m| m.enabled);
+        let mut rows = Column::new().spacing(8).width(Length::Fill);
+
+        for (idx, entry) in ordered.iter().enumerate() {
+            let meta = data.modules.iter().find(|m| m.id == entry.id);
+            let name = meta.map(|m| m.name.as_str()).unwrap_or(entry.id.as_str());
+            let desc = meta.map(|m| m.description.as_str()).unwrap_or("");
+            let provider = meta.map(|m| m.provider.as_str()).unwrap_or("plugin");
+
+            let mut title_row = row![
+                chip(format!("#{}", idx + 1), pal),
+                text(name)
+                    .size(13)
+                    .font(FONT_SEMIBOLD)
+                    .color(if entry.enabled {
+                        pal.text
+                    } else {
+                        pal.text_muted
+                    }),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center);
+
+            if provider != "builtin" {
+                title_row = title_row.push(badge(provider, pal.accent));
+            }
+            if enabled_count <= 3 && Some(idx) == first_enabled_idx {
+                title_row = title_row.push(badge("PRIMARY COL", pal.info));
+            }
+
+            let up_btn: Element<'a, ManagerAction> = if idx > 0 {
+                styled_button(
+                    "↑",
+                    ButtonTone::Secondary,
+                    pal,
+                    ManagerAction::MoveLockMonitorModule {
+                        target: target.clone(),
+                        id: entry.id.clone(),
+                        delta: -1,
+                    },
+                )
+            } else {
+                container(
+                    text("↑")
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(with_alpha(pal.text_muted, 0.35))
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding(Padding::from([8, 14]))
+                .into()
+            };
+
+            let down_btn: Element<'a, ManagerAction> = if idx + 1 < total {
+                styled_button(
+                    "↓",
+                    ButtonTone::Secondary,
+                    pal,
+                    ManagerAction::MoveLockMonitorModule {
+                        target: target.clone(),
+                        id: entry.id.clone(),
+                        delta: 1,
+                    },
+                )
+            } else {
+                container(
+                    text("↓")
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(with_alpha(pal.text_muted, 0.35))
+                        .wrapping(text::Wrapping::None),
+                )
+                .padding(Padding::from([8, 14]))
+                .into()
+            };
+
+            let has_controls = provider != "builtin"
+                && data
+                    .plugins
+                    .iter()
+                    .any(|p| p.id == provider && !p.controls.is_empty());
+
+            let mut mod_controls = Row::new().spacing(6).align_y(Alignment::Center);
+            if has_controls && entry.enabled {
+                mod_controls = mod_controls.push(styled_button(
+                    "Input",
+                    ButtonTone::Tinted(pal.accent),
+                    pal,
+                    ManagerAction::OpenPluginControls(provider.to_string()),
+                ));
+            }
+            let mod_id = entry.id.clone();
+            let toggle_target = target.clone();
+            mod_controls = mod_controls
+                .push(up_btn)
+                .push(down_btn)
+                .push(space().width(4))
+                .push(styled_toggler(entry.enabled, pal, move |val| {
+                    ManagerAction::ToggleLockMonitorModule {
+                        target: toggle_target.clone(),
+                        id: mod_id.clone(),
+                        enabled: val,
+                    }
+                }));
+
+            let item = container(
+                row![
+                    column![
+                        title_row,
+                        text(desc).size(11.5).color(if entry.enabled {
+                            pal.text_secondary
+                        } else {
+                            pal.text_muted
+                        }),
+                    ]
+                    .spacing(3)
+                    .width(Length::Fill),
+                    mod_controls,
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .padding(Padding::from([10, 12]))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(
+                    if entry.enabled {
+                        with_alpha(pal.elevated, 0.62)
+                    } else {
+                        with_alpha(pal.elevated, 0.25)
+                    }
+                    .into(),
+                ),
+                border: Border {
+                    color: if entry.enabled {
                         pal.border_subtle
+                    } else {
+                        with_alpha(pal.border_subtle, 0.5)
                     },
                     width: 1.0,
                     radius: 10.0.into(),
                 },
                 ..Default::default()
-            }
-        })
-        .on_press(ManagerAction::UseLayout {
-            surface,
-            role,
-            layout_id: l.id.clone(),
-        });
+            });
 
-        list = list.push(item_btn);
+            rows = rows.push(item);
+        }
+
+        body = body.push(rows);
+    } else {
+        body = body.push(
+            text("Replaces this display with one dedicated full-screen preset. Switch back to Modular anytime to compose multiple modules together.")
+                .size(12)
+                .color(pal.text_muted),
+        );
+
+        let mut list = Column::new().spacing(8).width(Length::Fill);
+        for l in standalone_layouts {
+            let is_active = l.id == active_layout_id;
+            let has_controls = l.provider != "builtin"
+                && data
+                    .plugins
+                    .iter()
+                    .any(|p| p.id == l.provider && !p.controls.is_empty());
+
+            let select_btn = button(
+                row![
+                    status_dot(if is_active { pal.accent } else { pal.border }, 8.0),
+                    column![
+                        text(l.name.as_str())
+                            .size(14)
+                            .font(FONT_SEMIBOLD)
+                            .color(pal.text),
+                        row![
+                            chip(l.id.as_str(), pal),
+                            text(format!("by {}", l.provider))
+                                .size(11)
+                                .color(pal.text_muted),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(4),
+                    space().width(Length::Fill),
+                    if is_active {
+                        badge("ACTIVE", pal.accent)
+                    } else {
+                        text("Select").size(12).color(pal.text_muted).into()
+                    },
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding(12)
+            .style(move |_t, status| {
+                let bg = if is_active {
+                    with_alpha(pal.accent, 0.11)
+                } else if matches!(status, button::Status::Hovered) {
+                    lighten(pal.elevated, 0.03)
+                } else {
+                    with_alpha(pal.elevated, 0.5)
+                };
+                button::Style {
+                    background: Some(bg.into()),
+                    text_color: pal.text,
+                    border: Border {
+                        color: if is_active {
+                            with_alpha(pal.accent, 0.65)
+                        } else {
+                            pal.border_subtle
+                        },
+                        width: 1.0,
+                        radius: 10.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ManagerAction::SetLockMonitorLayout {
+                target: target.clone(),
+                layout_id: l.id.clone(),
+            });
+
+            if is_active && has_controls {
+                list = list.push(
+                    row![
+                        select_btn,
+                        styled_button(
+                            "Input",
+                            ButtonTone::Tinted(pal.accent),
+                            pal,
+                            ManagerAction::OpenPluginControls(l.provider.clone()),
+                        ),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
+                );
+            } else {
+                list = list.push(select_btn);
+            }
+        }
+        body = body.push(list);
     }
 
-    card(
-        column![
-            text(title)
-                .size(11)
-                .font(FONT_SEMIBOLD)
-                .color(pal.text_muted),
-            space().height(10),
-            list,
-        ]
-        .into(),
-        pal,
-        18.0,
-    )
+    card(body.into(), pal, 18.0)
 }

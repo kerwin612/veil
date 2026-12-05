@@ -14,9 +14,10 @@ pub use builtin_layouts::{
     compose_hud_document, compose_lock_document,
 };
 pub use config::{
-    ConfigError, DisplayConfig, GeneralConfig, HudAnchor, IpcConfig, PluginsConfig, ScreenCareMode,
-    SecondaryMonitorMode, SecurityConfig, SurfaceModuleConfig, SurfacesConfig, VeilConfig,
-    default_desktop_modules, default_hud_modules, default_lock_modules,
+    ConfigError, DisplayConfig, GeneralConfig, HudAnchor, IpcConfig, MonitorLockConfig,
+    PluginsConfig, ScreenCareMode, SecondaryMonitorMode, SecurityConfig, SurfaceModuleConfig,
+    SurfacesConfig, VeilConfig, default_desktop_modules, default_hud_modules, default_lock_modules,
+    default_lock_secondary_modules,
 };
 pub use hub::{HubEvent, StateHub, UnlockIntent};
 pub use theme::{Rgba, VeilTheme};

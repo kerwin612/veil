@@ -6,6 +6,7 @@ use crate::builtin_layouts::{
 };
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
@@ -221,6 +222,42 @@ pub fn default_lock_modules() -> Vec<SurfaceModuleConfig> {
     ]
 }
 
+pub fn default_lock_secondary_modules() -> Vec<SurfaceModuleConfig> {
+    vec![
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_AGENTS.into(),
+            enabled: true,
+        },
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_WIDGETS.into(),
+            enabled: true,
+        },
+        SurfaceModuleConfig {
+            id: BUILTIN_MOD_LOGS.into(),
+            enabled: false,
+        },
+    ]
+}
+
+/// Optional per-monitor lock layout & modular composition override (keyed by OS monitor device name,
+/// e.g. `\\.\DISPLAY2`, `\\.\DISPLAY3`, `\\.\DISPLAY4`, supporting arbitrary N-monitor setups).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitorLockConfig {
+    pub layout: String,
+    #[serde(default = "default_lock_secondary_modules")]
+    pub modules: Vec<SurfaceModuleConfig>,
+}
+
+impl Default for MonitorLockConfig {
+    fn default() -> Self {
+        Self {
+            layout: BUILTIN_LOCK_CLOCK.into(),
+            modules: default_lock_secondary_modules(),
+        }
+    }
+}
+
 pub fn default_hud_modules() -> Vec<SurfaceModuleConfig> {
     vec![
         SurfaceModuleConfig {
@@ -294,6 +331,12 @@ pub struct SurfacesConfig {
     /// User-customizable ordered module lists for composable built-in surfaces.
     #[serde(default = "default_lock_modules")]
     pub lock_modules: Vec<SurfaceModuleConfig>,
+    /// Default ordered module list for secondary monitors when using `Modular` mode.
+    #[serde(default = "default_lock_secondary_modules")]
+    pub lock_secondary_modules: Vec<SurfaceModuleConfig>,
+    /// Optional per-monitor independent lock layout & module overrides for 2/3/4/N monitors.
+    #[serde(default)]
+    pub lock_monitors: BTreeMap<String, MonitorLockConfig>,
     #[serde(default = "default_hud_modules")]
     pub hud_modules: Vec<SurfaceModuleConfig>,
     #[serde(default = "default_desktop_modules")]
@@ -344,6 +387,8 @@ impl Default for SurfacesConfig {
             hud_layout: BUILTIN_HUD_DEFAULT.into(),
             desktop_layout: BUILTIN_DESKTOP_DEFAULT.into(),
             lock_modules: default_lock_modules(),
+            lock_secondary_modules: default_lock_secondary_modules(),
+            lock_monitors: BTreeMap::new(),
             hud_modules: default_hud_modules(),
             desktop_modules: default_desktop_modules(),
         }

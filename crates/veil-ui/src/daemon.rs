@@ -9,7 +9,7 @@ use crate::design::{
     status_dot, styled_button, styled_submit_input, to_color, veil_logo, with_alpha,
 };
 use crate::manager::{
-    ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, render_manager,
+    LockMonitorTarget, ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, render_manager,
 };
 use crate::share::{ShareOptions, save_and_copy_shot, screenshots_dir};
 use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
@@ -30,9 +30,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use veil_core::{
-    AuthGate, HubEvent, HudAnchor, ScreenCareMode, StateHub, SurfaceModuleConfig, UnlockIntent,
-    UnlockVerdict, VeilConfig, VeilTheme, default_desktop_modules, default_hud_modules,
-    default_lock_modules, hash_password,
+    AuthGate, HubEvent, HudAnchor, MonitorLockConfig, ScreenCareMode, StateHub,
+    SurfaceModuleConfig, UnlockIntent, UnlockVerdict, VeilConfig, VeilTheme,
+    default_desktop_modules, default_hud_modules, default_lock_modules,
+    default_lock_secondary_modules, hash_password,
 };
 use veil_platform::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, SurfaceWindowPolicy,
@@ -85,7 +86,7 @@ enum Message {
     DragResizeSurfaceWindow(window::Id, window::Direction),
     FinishSurfaceEdit(SurfaceKind),
     SurfaceBoundsCaptured(SurfaceKind, Option<(i32, i32, u32, u32)>),
-    SetPreviewRole(window::Id, bool),
+    SetPreviewRole(window::Id, bool, String),
     OpenAllLockPreviews,
     RequestWindowCapture(window::Id, String),
     RunWindowCapture(window::Id, String),
@@ -120,7 +121,11 @@ struct VeilDaemon {
     desktop_modules: Vec<SurfaceModuleConfig>,
     plugins_list: Vec<PluginStatusDto>,
     hotkey_status: HotkeyStatusDto,
+    monitors: Vec<MonitorRect>,
+    selected_lock_layout: String,
+    selected_lock_modules: Vec<SurfaceModuleConfig>,
     cached_layouts: HashMap<(SurfaceKind, bool), LayoutDocument>,
+    cached_lock_monitors: HashMap<String, LayoutDocument>,
     now: chrono::DateTime<Local>,
 
     manager_form: ManagerFormState,
@@ -219,11 +224,17 @@ impl VeilDaemon {
         rt.hub
             .set_surface_modules(SurfaceKind::Lock, rt.config.surfaces.lock_modules.clone());
         rt.hub
+            .set_lock_secondary_modules(rt.config.surfaces.lock_secondary_modules.clone());
+        rt.hub
+            .set_lock_monitors(rt.config.surfaces.lock_monitors.clone());
+        rt.hub
             .set_surface_modules(SurfaceKind::Hud, rt.config.surfaces.hud_modules.clone());
         rt.hub.set_surface_modules(
             SurfaceKind::Desktop,
             rt.config.surfaces.desktop_modules.clone(),
         );
+        let monitors = rt.backend.list_monitors();
+        rt.hub.set_monitors(monitors.len());
 
         let snapshot = rt.hub.snapshot();
         let (layouts_list, active_layouts) = rt.hub.list_layouts();
@@ -261,7 +272,11 @@ impl VeilDaemon {
             desktop_modules,
             plugins_list,
             hotkey_status,
+            monitors,
+            selected_lock_layout: String::new(),
+            selected_lock_modules: Vec::new(),
             cached_layouts: HashMap::new(),
+            cached_lock_monitors: HashMap::new(),
             now: Local::now(),
             manager_form,
             locked: false,
@@ -341,6 +356,23 @@ impl VeilDaemon {
             (SurfaceKind::Desktop, true),
             self.hub.resolve_layout(SurfaceKind::Desktop, true),
         );
+
+        self.cached_lock_monitors.clear();
+        for mon in &self.monitors {
+            self.cached_lock_monitors.insert(
+                mon.name.clone(),
+                self.hub
+                    .resolve_lock_layout_for_monitor(Some(&mon.name), mon.is_primary),
+            );
+        }
+
+        let (sel_name, sel_primary) = match &self.manager_form.lock_monitor_target {
+            LockMonitorTarget::Primary => (None, true),
+            LockMonitorTarget::SecondaryDefault => (None, false),
+            LockMonitorTarget::Monitor(name) => (Some(name.as_str()), false),
+        };
+        self.selected_lock_layout = self.hub.lock_layout_for_monitor(sel_name, sel_primary);
+        self.selected_lock_modules = self.hub.lock_modules_for_monitor(sel_name, sel_primary);
     }
 
     fn title(&self, window: window::Id) -> String {
@@ -436,12 +468,14 @@ impl VeilDaemon {
                 }
                 self.reapply_surface_policy(surface)
             }
-            Message::SetPreviewRole(id, is_primary) => {
+            Message::SetPreviewRole(id, is_primary, monitor_name) => {
                 if let Some(WindowRole::LockPreview {
-                    is_primary: slot, ..
+                    is_primary: slot,
+                    monitor_name: name_slot,
                 }) = self.windows.get_mut(&id)
                 {
                     *slot = is_primary;
+                    *name_slot = monitor_name;
                 }
                 Task::none()
             }
@@ -592,35 +626,52 @@ impl VeilDaemon {
 
     fn view(&self, window_id: window::Id) -> Element<'_, Message> {
         match self.windows.get(&window_id) {
-            Some(WindowRole::Manager) => render_manager(ManagerViewData {
-                form: &self.manager_form,
-                config: &self.config,
-                theme: &self.theme,
-                snapshot: &self.snapshot,
-                layouts: &self.layouts_list,
-                active_layouts: &self.active_layouts,
-                modules: &self.modules_list,
-                lock_modules: &self.lock_modules,
-                hud_modules: &self.hud_modules,
-                desktop_modules: &self.desktop_modules,
-                plugins: &self.plugins_list,
-                hotkey_status: &self.hotkey_status,
-                hud_editing: self.hud_editing,
-                desktop_editing: self.desktop_editing,
-                has_demo_data: has_demo_data(&self.snapshot),
-                config_path: &self.config_path_display,
-            })
-            .map(Message::Manager),
+            Some(WindowRole::Manager) => {
+                let selected_lock_has_override = match &self.manager_form.lock_monitor_target {
+                    LockMonitorTarget::Monitor(name) => {
+                        self.config.surfaces.lock_monitors.contains_key(name)
+                    }
+                    _ => false,
+                };
+                render_manager(ManagerViewData {
+                    form: &self.manager_form,
+                    config: &self.config,
+                    theme: &self.theme,
+                    snapshot: &self.snapshot,
+                    monitors: &self.monitors,
+                    layouts: &self.layouts_list,
+                    active_layouts: &self.active_layouts,
+                    modules: &self.modules_list,
+                    selected_lock_layout: &self.selected_lock_layout,
+                    selected_lock_modules: &self.selected_lock_modules,
+                    selected_lock_has_override,
+                    hud_modules: &self.hud_modules,
+                    desktop_modules: &self.desktop_modules,
+                    plugins: &self.plugins_list,
+                    hotkey_status: &self.hotkey_status,
+                    hud_editing: self.hud_editing,
+                    desktop_editing: self.desktop_editing,
+                    has_demo_data: has_demo_data(&self.snapshot),
+                    config_path: &self.config_path_display,
+                })
+                .map(Message::Manager)
+            }
             Some(WindowRole::RemoteUnlock) => self.render_remote_unlock_dialog(),
             Some(WindowRole::LockPreview {
                 is_primary,
                 monitor_name,
             }) => {
                 let is_primary = *is_primary;
-                let doc = self
-                    .cached_layouts
-                    .get(&(SurfaceKind::Lock, is_primary))
-                    .expect("lock layout");
+                let doc = if !is_primary {
+                    self.cached_lock_monitors
+                        .get(monitor_name)
+                        .or_else(|| self.cached_layouts.get(&(SurfaceKind::Lock, false)))
+                        .expect("secondary lock layout")
+                } else {
+                    self.cached_layouts
+                        .get(&(SurfaceKind::Lock, true))
+                        .expect("primary lock layout")
+                };
                 let ctx = ViewContext {
                     surface: SurfaceKind::Lock,
                     snapshot: &self.snapshot,
@@ -653,44 +704,49 @@ impl VeilDaemon {
                 }
 
                 let pal = Palette::from_theme(&self.theme);
-                let role_pill = |label: &'static str, active: bool, target_primary: bool| {
-                    button(
-                        text(label)
-                            .size(12)
-                            .font(FONT_SEMIBOLD)
-                            .color(if active {
-                                Color::from_rgb(0.04, 0.06, 0.10)
-                            } else {
-                                Color::from_rgb(0.86, 0.90, 0.96)
-                            })
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .padding(Padding::from([5, 11]))
-                    .style(move |_, status| {
-                        let bg = if active {
-                            pal.accent
-                        } else if matches!(status, button::Status::Hovered) {
-                            with_alpha(pal.elevated, 0.9)
-                        } else {
-                            with_alpha(pal.elevated, 0.45)
-                        };
-                        button::Style {
-                            background: Some(bg.into()),
-                            text_color: Color::WHITE,
-                            border: Border {
-                                color: if active {
-                                    pal.accent
+                let make_pill =
+                    |label: String, active: bool, target_primary: bool, target_name: String| {
+                        button(
+                            text(label)
+                                .size(12)
+                                .font(FONT_SEMIBOLD)
+                                .color(if active {
+                                    Color::from_rgb(0.04, 0.06, 0.10)
                                 } else {
-                                    pal.border_subtle
+                                    Color::from_rgb(0.86, 0.90, 0.96)
+                                })
+                                .wrapping(text::Wrapping::None),
+                        )
+                        .padding(Padding::from([5, 11]))
+                        .style(move |_, status| {
+                            let bg = if active {
+                                pal.accent
+                            } else if matches!(status, button::Status::Hovered) {
+                                with_alpha(pal.elevated, 0.9)
+                            } else {
+                                with_alpha(pal.elevated, 0.45)
+                            };
+                            button::Style {
+                                background: Some(bg.into()),
+                                text_color: Color::WHITE,
+                                border: Border {
+                                    color: if active {
+                                        pal.accent
+                                    } else {
+                                        pal.border_subtle
+                                    },
+                                    width: 1.0,
+                                    radius: 7.0.into(),
                                 },
-                                width: 1.0,
-                                radius: 7.0.into(),
-                            },
-                            ..Default::default()
-                        }
-                    })
-                    .on_press(Message::SetPreviewRole(window_id, target_primary))
-                };
+                                ..Default::default()
+                            }
+                        })
+                        .on_press(Message::SetPreviewRole(
+                            window_id,
+                            target_primary,
+                            target_name,
+                        ))
+                    };
 
                 let slug = if is_primary {
                     "lock-primary".to_string()
@@ -703,11 +759,37 @@ impl VeilDaemon {
                         .size(12)
                         .font(FONT_SEMIBOLD)
                         .color(Color::from_rgb(0.98, 0.78, 0.24)),
-                    role_pill("Primary", is_primary, true),
-                    role_pill("Secondary", !is_primary, false),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center);
+
+                if self.monitors.len() > 1 {
+                    for (idx, m) in self.monitors.iter().enumerate() {
+                        let active = (m.is_primary && is_primary)
+                            || (!m.is_primary && !is_primary && monitor_name == &m.name);
+                        let label = if m.is_primary {
+                            format!("Display {} (Primary)", idx + 1)
+                        } else {
+                            format!("Display {}", idx + 1)
+                        };
+                        bar_row =
+                            bar_row.push(make_pill(label, active, m.is_primary, m.name.clone()));
+                    }
+                } else {
+                    let primary_name = self
+                        .monitors
+                        .first()
+                        .map(|m| m.name.clone())
+                        .unwrap_or_else(|| "DISPLAY1".into());
+                    bar_row = bar_row
+                        .push(make_pill("Primary".into(), is_primary, true, primary_name))
+                        .push(make_pill(
+                            "Secondary (Default)".into(),
+                            !is_primary,
+                            false,
+                            "SECONDARY".into(),
+                        ));
+                }
 
                 if self.snapshot.status.monitors > 1 {
                     bar_row = bar_row.push(
@@ -814,14 +896,19 @@ impl VeilDaemon {
                         .into();
                 }
 
-                let layout_key = match surface {
-                    SurfaceKind::Lock => (SurfaceKind::Lock, monitor.is_primary),
-                    other => (*other, true),
+                let doc = if *surface == SurfaceKind::Lock {
+                    self.cached_lock_monitors
+                        .get(&monitor.name)
+                        .or_else(|| {
+                            self.cached_layouts
+                                .get(&(SurfaceKind::Lock, monitor.is_primary))
+                        })
+                        .expect("cached lock layout exists")
+                } else {
+                    self.cached_layouts
+                        .get(&(*surface, true))
+                        .expect("cached layout exists")
                 };
-                let doc = self
-                    .cached_layouts
-                    .get(&layout_key)
-                    .expect("cached layout exists");
                 let ctx = ViewContext {
                     surface: *surface,
                     snapshot: &self.snapshot,
@@ -1602,6 +1689,182 @@ impl VeilDaemon {
                 ));
                 Task::none()
             }
+            ManagerAction::SelectLockMonitorTarget(target) => {
+                self.manager_form.lock_monitor_target = target;
+                self.refresh_cached_state();
+                Task::none()
+            }
+            ManagerAction::SetLockMonitorLayout { target, layout_id } => {
+                match target {
+                    LockMonitorTarget::Primary => {
+                        if let Err(err) = self.hub.set_active_layout(
+                            SurfaceKind::Lock,
+                            MonitorRole::Primary,
+                            layout_id.clone(),
+                        ) {
+                            self.manager_form.notice = Some((err, true));
+                            return Task::none();
+                        }
+                        self.config.surfaces.lock_primary_layout = layout_id.clone();
+                    }
+                    LockMonitorTarget::SecondaryDefault => {
+                        if let Err(err) = self.hub.set_active_layout(
+                            SurfaceKind::Lock,
+                            MonitorRole::Secondary,
+                            layout_id.clone(),
+                        ) {
+                            self.manager_form.notice = Some((err, true));
+                            return Task::none();
+                        }
+                        self.config.surfaces.lock_secondary_layout = layout_id.clone();
+                    }
+                    LockMonitorTarget::Monitor(name) => {
+                        let fallback_mods = self.hub.lock_modules_for_monitor(Some(&name), false);
+                        let entry = self
+                            .config
+                            .surfaces
+                            .lock_monitors
+                            .entry(name)
+                            .or_insert_with(|| MonitorLockConfig {
+                                layout: layout_id.clone(),
+                                modules: fallback_mods,
+                            });
+                        entry.layout = layout_id.clone();
+                        self.hub
+                            .set_lock_monitors(self.config.surfaces.lock_monitors.clone());
+                    }
+                }
+                let _ = self.config.save(&self.config_path);
+                self.refresh_cached_state();
+                self.manager_form.notice =
+                    Some((format!("Updated lock layout to `{layout_id}`"), false));
+                Task::none()
+            }
+            ManagerAction::ToggleLockMonitorModule {
+                target,
+                id,
+                enabled,
+            } => {
+                match target {
+                    LockMonitorTarget::Primary => {
+                        let mut list = self.hub.surface_modules(SurfaceKind::Lock);
+                        if let Some(item) = list.iter_mut().find(|m| m.id == id) {
+                            item.enabled = enabled;
+                        } else {
+                            list.push(SurfaceModuleConfig { id, enabled });
+                        }
+                        self.config.surfaces.lock_modules = list.clone();
+                        self.hub.set_surface_modules(SurfaceKind::Lock, list);
+                    }
+                    LockMonitorTarget::SecondaryDefault => {
+                        let mut list = self.hub.lock_modules_for_monitor(None, false);
+                        if let Some(item) = list.iter_mut().find(|m| m.id == id) {
+                            item.enabled = enabled;
+                        } else {
+                            list.push(SurfaceModuleConfig { id, enabled });
+                        }
+                        self.config.surfaces.lock_secondary_modules = list.clone();
+                        self.hub.set_lock_secondary_modules(list);
+                    }
+                    LockMonitorTarget::Monitor(name) => {
+                        let mut list = self.hub.lock_modules_for_monitor(Some(&name), false);
+                        if let Some(item) = list.iter_mut().find(|m| m.id == id) {
+                            item.enabled = enabled;
+                        } else {
+                            list.push(SurfaceModuleConfig { id, enabled });
+                        }
+                        let cur_layout = self.hub.lock_layout_for_monitor(Some(&name), false);
+                        self.config.surfaces.lock_monitors.insert(
+                            name,
+                            MonitorLockConfig {
+                                layout: cur_layout,
+                                modules: list,
+                            },
+                        );
+                        self.hub
+                            .set_lock_monitors(self.config.surfaces.lock_monitors.clone());
+                    }
+                }
+                let _ = self.config.save(&self.config_path);
+                self.refresh_cached_state();
+                Task::none()
+            }
+            ManagerAction::MoveLockMonitorModule { target, id, delta } => {
+                let mut list = match &target {
+                    LockMonitorTarget::Primary => self.hub.surface_modules(SurfaceKind::Lock),
+                    LockMonitorTarget::SecondaryDefault => {
+                        self.hub.lock_modules_for_monitor(None, false)
+                    }
+                    LockMonitorTarget::Monitor(name) => {
+                        self.hub.lock_modules_for_monitor(Some(name), false)
+                    }
+                };
+                if let Some(pos) = list.iter().position(|m| m.id == id) {
+                    let dst = (pos as isize + delta as isize)
+                        .clamp(0, list.len().saturating_sub(1) as isize)
+                        as usize;
+                    if dst != pos {
+                        list.swap(pos, dst);
+                        match target {
+                            LockMonitorTarget::Primary => {
+                                self.config.surfaces.lock_modules = list.clone();
+                                self.hub.set_surface_modules(SurfaceKind::Lock, list);
+                            }
+                            LockMonitorTarget::SecondaryDefault => {
+                                self.config.surfaces.lock_secondary_modules = list.clone();
+                                self.hub.set_lock_secondary_modules(list);
+                            }
+                            LockMonitorTarget::Monitor(name) => {
+                                let cur_layout =
+                                    self.hub.lock_layout_for_monitor(Some(&name), false);
+                                self.config.surfaces.lock_monitors.insert(
+                                    name,
+                                    MonitorLockConfig {
+                                        layout: cur_layout,
+                                        modules: list,
+                                    },
+                                );
+                                self.hub
+                                    .set_lock_monitors(self.config.surfaces.lock_monitors.clone());
+                            }
+                        }
+                        let _ = self.config.save(&self.config_path);
+                        self.refresh_cached_state();
+                    }
+                }
+                Task::none()
+            }
+            ManagerAction::ResetLockMonitorModules(target) => {
+                match target {
+                    LockMonitorTarget::Primary => {
+                        let defs = default_lock_modules();
+                        self.config.surfaces.lock_modules = defs.clone();
+                        self.hub.set_surface_modules(SurfaceKind::Lock, defs);
+                    }
+                    LockMonitorTarget::SecondaryDefault => {
+                        let defs = default_lock_secondary_modules();
+                        self.config.surfaces.lock_secondary_modules = defs.clone();
+                        self.hub.set_lock_secondary_modules(defs);
+                    }
+                    LockMonitorTarget::Monitor(name) => {
+                        self.config.surfaces.lock_monitors.remove(&name);
+                        self.hub
+                            .set_lock_monitors(self.config.surfaces.lock_monitors.clone());
+                    }
+                }
+                let _ = self.config.save(&self.config_path);
+                self.refresh_cached_state();
+                self.manager_form.notice =
+                    Some(("Reset lock monitor module configuration".into(), false));
+                Task::none()
+            }
+            ManagerAction::OpenMonitorLockPreview(target) => match target {
+                LockMonitorTarget::Primary => self.open_lock_preview_window(true),
+                LockMonitorTarget::SecondaryDefault => self.open_lock_preview_window(false),
+                LockMonitorTarget::Monitor(name) => {
+                    self.open_lock_preview_for_monitor(false, Some(name))
+                }
+            },
             ManagerAction::OpenLockPreview => self.open_lock_preview_window(true),
             ManagerAction::OpenSecondaryLockPreview => self.open_lock_preview_window(false),
             ManagerAction::OpenAllLockPreviews => self.open_all_lock_previews(),
@@ -1767,6 +2030,9 @@ impl VeilDaemon {
     }
 
     fn open_manager_window(&mut self) -> Task<Message> {
+        self.monitors = self.backend.list_monitors();
+        self.hub.set_monitors(self.monitors.len());
+        self.refresh_cached_state();
         for (&id, role) in &self.windows {
             if matches!(role, WindowRole::Manager) {
                 return window::gain_focus(id);
@@ -1788,24 +2054,44 @@ impl VeilDaemon {
     }
 
     fn open_lock_preview_window(&mut self, is_primary: bool) -> Task<Message> {
+        self.open_lock_preview_for_monitor(is_primary, None)
+    }
+
+    fn open_lock_preview_for_monitor(
+        &mut self,
+        is_primary: bool,
+        explicit_name: Option<String>,
+    ) -> Task<Message> {
         self.preview_notice = None;
+        self.monitors = self.backend.list_monitors();
+        self.hub.set_monitors(self.monitors.len());
+        self.refresh_cached_state();
+
+        let monitor_name = explicit_name.unwrap_or_else(|| {
+            self.monitors
+                .iter()
+                .find(|m| m.is_primary == is_primary)
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| {
+                    if is_primary {
+                        "DISPLAY1".into()
+                    } else {
+                        "SECONDARY".into()
+                    }
+                })
+        });
+
         for (&id, role) in &mut self.windows {
             if let WindowRole::LockPreview {
-                is_primary: slot, ..
+                is_primary: slot,
+                monitor_name: name_slot,
             } = role
             {
                 *slot = is_primary;
+                *name_slot = monitor_name;
                 return window::gain_focus(id);
             }
         }
-        let monitors = self.backend.list_monitors();
-        self.hub.set_monitors(monitors.len());
-        let monitor_name = monitors
-            .iter()
-            .find(|m| m.is_primary == is_primary)
-            .or_else(|| monitors.first())
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| "DISPLAY1".into());
         let settings = window::Settings {
             size: Size::new(1240.0, 760.0),
             position: window::Position::Centered,
@@ -1831,7 +2117,9 @@ impl VeilDaemon {
         self.preview_notice = None;
         let close_existing = self.close_preview_windows();
         let monitors = self.backend.list_monitors();
+        self.monitors = monitors.clone();
         self.hub.set_monitors(monitors.len());
+        self.refresh_cached_state();
         let mut open_tasks = Vec::new();
 
         for monitor in monitors {
@@ -1881,6 +2169,20 @@ impl VeilDaemon {
     }
 
     fn capture_surface(&mut self, surface: SurfaceKind) -> Task<Message> {
+        if surface == SurfaceKind::Lock {
+            let (secondary, monitor_override) = match &self.manager_form.lock_monitor_target {
+                LockMonitorTarget::Primary => (false, None),
+                LockMonitorTarget::SecondaryDefault => (true, None),
+                LockMonitorTarget::Monitor(name) => (true, Some(name.clone())),
+            };
+            return self.capture_surface_for_monitor(
+                surface,
+                secondary,
+                monitor_override,
+                None,
+                false,
+            );
+        }
         self.capture_surface_ext(surface, false, None, false)
     }
 
@@ -1888,6 +2190,23 @@ impl VeilDaemon {
         &mut self,
         surface: SurfaceKind,
         secondary: bool,
+        override_style: Option<(bool, bool)>,
+        close_temp_preview: bool,
+    ) -> Task<Message> {
+        self.capture_surface_for_monitor(
+            surface,
+            secondary,
+            None,
+            override_style,
+            close_temp_preview,
+        )
+    }
+
+    fn capture_surface_for_monitor(
+        &mut self,
+        surface: SurfaceKind,
+        secondary: bool,
+        monitor_override: Option<String>,
         override_style: Option<(bool, bool)>,
         close_temp_preview: bool,
     ) -> Task<Message> {
@@ -1916,7 +2235,10 @@ impl VeilDaemon {
                                     surface: SurfaceKind::Lock,
                                     monitor,
                                     ..
-                                } if monitor.is_primary == want_primary
+                                } if monitor_override
+                                    .as_deref()
+                                    .map(|n| monitor.name == n)
+                                    .unwrap_or(monitor.is_primary == want_primary)
                             )
                         })
                         .or_else(|| {
@@ -1938,13 +2260,22 @@ impl VeilDaemon {
                 }
 
                 // If a Safe Lock Preview window is already open, reuse it.
-                if let Some((&id, WindowRole::LockPreview { is_primary, .. })) = self
+                if let Some((
+                    &id,
+                    WindowRole::LockPreview {
+                        is_primary,
+                        monitor_name,
+                    },
+                )) = self
                     .windows
                     .iter_mut()
                     .find(|(_, r)| matches!(r, WindowRole::LockPreview { .. }))
                 {
-                    if override_style.is_some() {
+                    if override_style.is_some() || monitor_override.is_some() {
                         *is_primary = want_primary;
+                        if let Some(name) = monitor_override.clone() {
+                            *monitor_name = name;
+                        }
                     }
                     let actual_slug = if *is_primary {
                         "lock-primary"
@@ -1956,7 +2287,7 @@ impl VeilDaemon {
                 }
 
                 // Open Safe Lock Preview first, then auto-capture cleanly after first GPU frame.
-                let open_task = self.open_lock_preview_window(want_primary);
+                let open_task = self.open_lock_preview_for_monitor(want_primary, monitor_override);
                 if let Some(&id) = self
                     .windows
                     .iter()
@@ -2462,6 +2793,7 @@ impl VeilDaemon {
             .collect();
 
         let monitors = self.backend.list_monitors();
+        self.monitors = monitors.clone();
         self.hub.set_monitors(monitors.len());
         self.locked = true;
         self.lock_mode = mode;
@@ -2806,11 +3138,17 @@ impl VeilDaemon {
                 self.hub
                     .set_surface_modules(SurfaceKind::Lock, cfg.surfaces.lock_modules.clone());
                 self.hub
+                    .set_lock_secondary_modules(cfg.surfaces.lock_secondary_modules.clone());
+                self.hub
+                    .set_lock_monitors(cfg.surfaces.lock_monitors.clone());
+                self.hub
                     .set_surface_modules(SurfaceKind::Hud, cfg.surfaces.hud_modules.clone());
                 self.hub.set_surface_modules(
                     SurfaceKind::Desktop,
                     cfg.surfaces.desktop_modules.clone(),
                 );
+                self.monitors = self.backend.list_monitors();
+                self.hub.set_monitors(self.monitors.len());
                 if !self.locked {
                     let _ = self.backend.set_keep_awake(
                         cfg.general.keep_awake_always,

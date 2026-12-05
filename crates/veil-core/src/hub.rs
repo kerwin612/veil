@@ -10,7 +10,8 @@ use crate::builtin_layouts::{
     compose_lock_document,
 };
 use crate::config::{
-    SurfaceModuleConfig, default_desktop_modules, default_hud_modules, default_lock_modules,
+    MonitorLockConfig, SurfaceModuleConfig, default_desktop_modules, default_hud_modules,
+    default_lock_modules, default_lock_secondary_modules,
 };
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -103,6 +104,8 @@ struct HubInner {
     layouts: HashMap<String, LayoutRegistration>,
     modules: HashMap<String, ModuleRegistration>,
     lock_modules: Vec<SurfaceModuleConfig>,
+    lock_secondary_modules: Vec<SurfaceModuleConfig>,
+    lock_monitors: BTreeMap<String, MonitorLockConfig>,
     hud_modules: Vec<SurfaceModuleConfig>,
     desktop_modules: Vec<SurfaceModuleConfig>,
     active_layouts: ActiveLayoutsDto,
@@ -157,6 +160,8 @@ impl StateHub {
             layouts,
             modules,
             lock_modules: default_lock_modules(),
+            lock_secondary_modules: default_lock_secondary_modules(),
+            lock_monitors: BTreeMap::new(),
             hud_modules: default_hud_modules(),
             desktop_modules: default_desktop_modules(),
             active_layouts: ActiveLayoutsDto {
@@ -535,18 +540,14 @@ impl StateHub {
     /// surfaces from the user's module order/visibility list, and falling back safely to
     /// built-in defaults if a third-party layout plugin crashed or was unloaded.
     pub fn resolve_layout(&self, surface: SurfaceKind, is_primary: bool) -> LayoutDocument {
+        if surface == SurfaceKind::Lock {
+            return self.resolve_lock_layout_for_monitor(None, is_primary);
+        }
         let g = self.inner.read().expect("hub lock");
-        let (preferred_id, fallback_id) = match (surface, is_primary) {
-            (SurfaceKind::Lock, true) => {
-                (g.active_layouts.lock_primary.as_str(), BUILTIN_LOCK_DEFAULT)
-            }
-            (SurfaceKind::Lock, false) => {
-                (g.active_layouts.lock_secondary.as_str(), BUILTIN_LOCK_CLOCK)
-            }
-            (SurfaceKind::Hud, _) => (g.active_layouts.hud.as_str(), BUILTIN_HUD_DEFAULT),
-            (SurfaceKind::Desktop, _) => {
-                (g.active_layouts.desktop.as_str(), BUILTIN_DESKTOP_DEFAULT)
-            }
+        let (preferred_id, fallback_id) = match surface {
+            SurfaceKind::Hud => (g.active_layouts.hud.as_str(), BUILTIN_HUD_DEFAULT),
+            SurfaceKind::Desktop => (g.active_layouts.desktop.as_str(), BUILTIN_DESKTOP_DEFAULT),
+            SurfaceKind::Lock => unreachable!(),
         };
 
         let effective_id = if g.layouts.contains_key(preferred_id) {
@@ -556,15 +557,115 @@ impl StateHub {
         };
 
         match effective_id {
-            BUILTIN_LOCK_DEFAULT => compose_lock_document(&g.lock_modules, &g.modules),
             BUILTIN_HUD_DEFAULT => compose_hud_document(&g.hud_modules, &g.modules),
             BUILTIN_DESKTOP_DEFAULT => compose_desktop_document(&g.desktop_modules, &g.modules),
             other => g
                 .layouts
                 .get(other)
                 .map(|r| r.document.clone())
-                .unwrap_or_else(|| compose_lock_document(&g.lock_modules, &g.modules)),
+                .unwrap_or_else(|| compose_hud_document(&g.hud_modules, &g.modules)),
         }
+    }
+
+    /// Resolve the lock `LayoutDocument` for a specific physical monitor (supports 1/2/3/4/N
+    /// monitors with optional per-monitor overrides + full symmetric `Modular` support on every screen).
+    pub fn resolve_lock_layout_for_monitor(
+        &self,
+        monitor_name: Option<&str>,
+        is_primary: bool,
+    ) -> LayoutDocument {
+        let g = self.inner.read().expect("hub lock");
+        let per_mon = monitor_name.and_then(|name| g.lock_monitors.get(name));
+
+        let (preferred_id, fallback_id, modules): (&str, &str, &[SurfaceModuleConfig]) =
+            if let Some(ov) = per_mon {
+                (
+                    ov.layout.as_str(),
+                    if is_primary {
+                        BUILTIN_LOCK_DEFAULT
+                    } else {
+                        BUILTIN_LOCK_CLOCK
+                    },
+                    &ov.modules,
+                )
+            } else if is_primary {
+                (
+                    g.active_layouts.lock_primary.as_str(),
+                    BUILTIN_LOCK_DEFAULT,
+                    &g.lock_modules,
+                )
+            } else {
+                (
+                    g.active_layouts.lock_secondary.as_str(),
+                    BUILTIN_LOCK_CLOCK,
+                    &g.lock_secondary_modules,
+                )
+            };
+
+        let effective_id = if g.layouts.contains_key(preferred_id) {
+            preferred_id
+        } else {
+            fallback_id
+        };
+
+        match effective_id {
+            BUILTIN_LOCK_DEFAULT => compose_lock_document(modules, &g.modules),
+            other => g
+                .layouts
+                .get(other)
+                .map(|r| r.document.clone())
+                .unwrap_or_else(|| compose_lock_document(modules, &g.modules)),
+        }
+    }
+
+    pub fn set_lock_secondary_modules(&self, modules: Vec<SurfaceModuleConfig>) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.lock_secondary_modules = modules;
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn set_lock_monitors(&self, monitors: BTreeMap<String, MonitorLockConfig>) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.lock_monitors = monitors;
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    /// Return the effective active lock layout ID for a monitor (override if set, else Primary/Secondary default).
+    pub fn lock_layout_for_monitor(&self, monitor_name: Option<&str>, is_primary: bool) -> String {
+        let g = self.inner.read().expect("hub lock");
+        if let Some(ov) = monitor_name.and_then(|n| g.lock_monitors.get(n)) {
+            return ov.layout.clone();
+        }
+        if is_primary {
+            g.active_layouts.lock_primary.clone()
+        } else {
+            g.active_layouts.lock_secondary.clone()
+        }
+    }
+
+    /// Return the normalized ordered module list for a specific lock monitor.
+    pub fn lock_modules_for_monitor(
+        &self,
+        monitor_name: Option<&str>,
+        is_primary: bool,
+    ) -> Vec<SurfaceModuleConfig> {
+        let g = self.inner.read().expect("hub lock");
+        let saved = if let Some(ov) = monitor_name.and_then(|n| g.lock_monitors.get(n)) {
+            &ov.modules
+        } else if is_primary {
+            &g.lock_modules
+        } else {
+            &g.lock_secondary_modules
+        };
+        normalize_module_list(saved, &g.modules)
     }
 
     // ---- Composable Surface Modules Registry & User Ordering ----
@@ -642,30 +743,7 @@ impl StateHub {
             SurfaceKind::Hud => &g.hud_modules,
             SurfaceKind::Desktop => &g.desktop_modules,
         };
-        let mut out: Vec<SurfaceModuleConfig> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for entry in saved {
-            if g.modules.contains_key(&entry.id) && seen.insert(entry.id.clone()) {
-                out.push(entry.clone());
-            }
-        }
-        let mut extras: Vec<&ModuleRegistration> = g
-            .modules
-            .values()
-            .filter(|m| !seen.contains(&m.id))
-            .collect();
-        extras.sort_by(|a, b| {
-            let a_bi = a.provider == "builtin";
-            let b_bi = b.provider == "builtin";
-            b_bi.cmp(&a_bi).then_with(|| a.id.cmp(&b.id))
-        });
-        for m in extras {
-            out.push(SurfaceModuleConfig {
-                id: m.id.clone(),
-                enabled: false,
-            });
-        }
-        out
+        normalize_module_list(saved, &g.modules)
     }
 
     pub fn list_layouts(&self) -> (Vec<LayoutSummaryDto>, ActiveLayoutsDto) {
@@ -858,10 +936,100 @@ fn status_rank(status: AgentStatus) -> u8 {
     }
 }
 
+fn normalize_module_list(
+    saved: &[SurfaceModuleConfig],
+    registry: &HashMap<String, ModuleRegistration>,
+) -> Vec<SurfaceModuleConfig> {
+    let mut out: Vec<SurfaceModuleConfig> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in saved {
+        if registry.contains_key(&entry.id) && seen.insert(entry.id.clone()) {
+            out.push(entry.clone());
+        }
+    }
+    let mut extras: Vec<&ModuleRegistration> = registry
+        .values()
+        .filter(|m| !seen.contains(&m.id))
+        .collect();
+    extras.sort_by(|a, b| {
+        let a_bi = a.provider == "builtin";
+        let b_bi = b.provider == "builtin";
+        b_bi.cmp(&a_bi).then_with(|| a.id.cmp(&b.id))
+    });
+    for m in extras {
+        out.push(SurfaceModuleConfig {
+            id: m.id.clone(),
+            enabled: false,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use veil_protocol::{LayoutNode, LogLevel, WidgetTone};
+
+    #[test]
+    fn per_monitor_n_screen_lock_resolution_supports_independent_modular_and_presets() {
+        let hub = StateHub::new(
+            "0.1.5",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        // Primary stays builtin:lock-default; Secondary default is builtin:lock-clock;
+        // Monitor 2 uses Modular with only widgets enabled; Monitor 3 uses builtin:lock-blackout;
+        // Monitor 4 has no override -> inherits Secondary default (builtin:lock-clock).
+        let mut overrides = BTreeMap::new();
+        overrides.insert(
+            r"\\.\DISPLAY2".into(),
+            MonitorLockConfig {
+                layout: BUILTIN_LOCK_DEFAULT.into(),
+                modules: vec![SurfaceModuleConfig {
+                    id: crate::BUILTIN_MOD_WIDGETS.into(),
+                    enabled: true,
+                }],
+            },
+        );
+        overrides.insert(
+            r"\\.\DISPLAY3".into(),
+            MonitorLockConfig {
+                layout: crate::BUILTIN_LOCK_BLACKOUT.into(),
+                modules: default_lock_secondary_modules(),
+            },
+        );
+        hub.set_lock_monitors(overrides);
+
+        assert_eq!(
+            hub.lock_layout_for_monitor(Some(r"\\.\DISPLAY1"), true),
+            BUILTIN_LOCK_DEFAULT
+        );
+        assert_eq!(
+            hub.lock_layout_for_monitor(Some(r"\\.\DISPLAY2"), false),
+            BUILTIN_LOCK_DEFAULT
+        );
+        assert_eq!(
+            hub.lock_layout_for_monitor(Some(r"\\.\DISPLAY3"), false),
+            crate::BUILTIN_LOCK_BLACKOUT
+        );
+        assert_eq!(
+            hub.lock_layout_for_monitor(Some(r"\\.\DISPLAY4"), false),
+            BUILTIN_LOCK_CLOCK
+        );
+
+        let d2_mods = hub.lock_modules_for_monitor(Some(r"\\.\DISPLAY2"), false);
+        assert!(
+            d2_mods
+                .iter()
+                .any(|m| m.id == crate::BUILTIN_MOD_WIDGETS && m.enabled)
+        );
+        let d2_doc = hub.resolve_lock_layout_for_monitor(Some(r"\\.\DISPLAY2"), false);
+        let d3_doc = hub.resolve_lock_layout_for_monitor(Some(r"\\.\DISPLAY3"), false);
+        assert_ne!(d2_doc, d3_doc);
+    }
 
     #[test]
     fn hub_orders_attention_first_and_supports_custom_channels() {
