@@ -4,6 +4,11 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-05
+
+### Fixed & Changed
+- Removed the redundant **Quit Veil** button from the Control Center sidebar footer so the sidebar stays clean (Quit remains available from the system tray and `veil quit`).
+
 ## [0.1.1] - 2026-12-05
 
 ### Added
