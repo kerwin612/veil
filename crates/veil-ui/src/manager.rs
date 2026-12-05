@@ -12,8 +12,8 @@ use chrono::Local;
 use iced::widget::{Column, Row, button, column, container, progress_bar, row, space, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
 use veil_core::{
-    BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_DEFAULT, SurfaceModuleConfig,
-    VeilConfig, VeilTheme,
+    BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_DEFAULT, ScreenCareMode,
+    SurfaceModuleConfig, VeilConfig, VeilTheme,
 };
 use veil_protocol::{
     ActiveLayoutsDto, AgentStatus, DashboardSnapshot, HotkeyStatusDto, LayoutSummaryDto, LockMode,
@@ -57,6 +57,14 @@ pub enum ManagerAction {
     HeadlineChanged(String),
     IdleMinsChanged(String),
     SaveLockBehavior,
+    SetScreenCareMode(ScreenCareMode),
+    BlackoutMinsChanged(String),
+    PulseIntervalMinsChanged(String),
+    PulseDurationSecsChanged(String),
+    SaveScreenCare,
+    ToggleWakeOnAttention(bool),
+    ToggleOledPixelShift(bool),
+    ToggleAllowOsDisplaySleep(bool),
     SetTheme(String),
     ToggleShowSeconds(bool),
     UseLayout {
@@ -117,6 +125,9 @@ pub struct ManagerFormState {
     pub desktop_hotkey_input: String,
     pub headline_input: String,
     pub idle_mins_input: String,
+    pub blackout_mins_input: String,
+    pub pulse_interval_mins_input: String,
+    pub pulse_duration_secs_input: String,
     pub share_card_style: bool,
     pub share_watermark: bool,
     pub notice: Option<(String, bool)>,
@@ -134,6 +145,9 @@ impl ManagerFormState {
             desktop_hotkey_input: cfg.general.desktop_hotkey.clone(),
             headline_input: cfg.general.headline.clone(),
             idle_mins_input: (cfg.general.idle_auto_lock_secs / 60).to_string(),
+            blackout_mins_input: cfg.display.blackout_after_mins.to_string(),
+            pulse_interval_mins_input: cfg.display.pulse_interval_mins.to_string(),
+            pulse_duration_secs_input: cfg.display.pulse_duration_secs.to_string(),
             share_card_style: true,
             share_watermark: true,
             notice: None,
@@ -1021,10 +1035,13 @@ fn render_surface_lock_tab<'a>(
         pal,
     );
 
+    let screen_care = render_screen_care_card(data, pal);
+
     let share_bar = render_share_bar(SurfaceKind::Lock, data, pal);
 
     column![
         settings,
+        screen_care,
         share_bar,
         module_composer,
         primary_picker,
@@ -1033,6 +1050,184 @@ fn render_surface_lock_tab<'a>(
     .spacing(16)
     .width(Length::Fill)
     .into()
+}
+
+fn render_screen_care_card<'a>(
+    data: &ManagerViewData<'a>,
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let mode = data.config.display.screen_care_mode;
+    let is_blackout = mode == ScreenCareMode::SoftBlackout;
+
+    let mode_pills = row![
+        styled_button(
+            "Always On",
+            if !is_blackout {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Secondary
+            },
+            pal,
+            ManagerAction::SetScreenCareMode(ScreenCareMode::AlwaysOn),
+        ),
+        styled_button(
+            "Soft Blackout (Agent-Safe)",
+            if is_blackout {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Secondary
+            },
+            pal,
+            ManagerAction::SetScreenCareMode(ScreenCareMode::SoftBlackout),
+        ),
+    ]
+    .spacing(8);
+
+    let mut body = Column::new()
+        .spacing(12)
+        .push(
+            row![
+                text("SCREEN CARE & OLED PROTECTION")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                chip(
+                    if is_blackout {
+                        "Pure #000000 · OS Awake"
+                    } else {
+                        "Always Lit"
+                    },
+                    pal,
+                ),
+                space().width(Length::Fill),
+                mode_pills,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .push(
+            text(if is_blackout {
+                "Switches the lock surface to pure #000000 after physical inactivity (OLED pixels turn off) while keeping Windows display & DWM 100% awake so CLI, Computer-Use agents, and Remote Desktop never pause. Any physical mouse move or keypress wakes the lock screen instantly."
+            } else {
+                "Keeps your Lock Screen dashboard, clock, or away notice illuminated continuously while locked."
+            })
+            .size(12)
+            .color(pal.text_muted),
+        );
+
+    if is_blackout {
+        body = body
+            .push(hairline(pal))
+            .push(
+                row![
+                    text("Blackout After (min)")
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text)
+                        .width(Length::Fixed(155.0)),
+                    container(styled_input(
+                        "5",
+                        &data.form.blackout_mins_input,
+                        pal,
+                        false,
+                        ManagerAction::BlackoutMinsChanged,
+                    ))
+                    .width(Length::Fixed(90.0)),
+                    text("Minutes of physical inactivity (1–120)")
+                        .size(12)
+                        .color(pal.text_muted)
+                        .width(Length::Fill),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
+                    text("Periodic Pulse")
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text)
+                        .width(Length::Fixed(155.0)),
+                    text("Every").size(12).color(pal.text_secondary),
+                    container(styled_input(
+                        "0",
+                        &data.form.pulse_interval_mins_input,
+                        pal,
+                        false,
+                        ManagerAction::PulseIntervalMinsChanged,
+                    ))
+                    .width(Length::Fixed(72.0)),
+                    text("min, wake for").size(12).color(pal.text_secondary),
+                    container(styled_input(
+                        "20",
+                        &data.form.pulse_duration_secs_input,
+                        pal,
+                        false,
+                        ManagerAction::PulseDurationSecsChanged,
+                    ))
+                    .width(Length::Fixed(72.0)),
+                    text("sec (0 = stay black until touched)")
+                        .size(12)
+                        .color(pal.text_muted)
+                        .width(Length::Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .push(
+                row![
+                    styled_button(
+                        "Save Screen Care",
+                        ButtonTone::Secondary,
+                        pal,
+                        ManagerAction::SaveScreenCare,
+                    ),
+                    text("Agent / Remote Desktop input will never wake the physical blackout.")
+                        .size(12)
+                        .color(pal.text_muted)
+                        .width(Length::Fill),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
+            .push(hairline(pal))
+            .push(setting_row(
+                "Auto-Wake on Agent Attention",
+                "Briefly illuminates the lock screen (60s) when an AI Agent enters Waiting for Attention or Error.",
+                styled_toggler(
+                    data.config.display.wake_on_agent_attention,
+                    pal,
+                    ManagerAction::ToggleWakeOnAttention,
+                ),
+                pal,
+            ));
+    }
+
+    body = body
+        .push(hairline(pal))
+        .push(setting_row(
+            "OLED Pixel Shift",
+            "Gently shifts lock-screen content by a few pixels every minute to prevent burn-in even when Always On.",
+            styled_toggler(
+                data.config.display.oled_pixel_shift,
+                pal,
+                ManagerAction::ToggleOledPixelShift,
+            ),
+            pal,
+        ))
+        .push(hairline(pal))
+        .push(setting_row(
+            "Allow OS Hardware Display Sleep (CLI Agents Only)",
+            "Advanced: keeps CPU awake while letting Windows power off the monitor. Keep OFF for Computer-Use GUI agents & Remote Desktop.",
+            styled_toggler(
+                !data.config.general.keep_awake_display,
+                pal,
+                ManagerAction::ToggleAllowOsDisplaySleep,
+            ),
+            pal,
+        ));
+
+    card(body.into(), pal, 18.0)
 }
 
 fn render_surface_hud_tab<'a>(

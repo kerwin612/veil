@@ -11,7 +11,7 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -22,8 +22,9 @@ use windows_sys::Win32::Foundation::{
     GetLastError, GlobalFree, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_DISALLOW_PEEK, DWMWA_EXCLUDED_FROM_PEEK,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC,
@@ -75,6 +76,22 @@ struct ActiveHookContext {
     shift_down: AtomicBool,
     ctrl_down: AtomicBool,
     alt_down: AtomicBool,
+    last_activity_ms: AtomicU64,
+}
+
+impl ActiveHookContext {
+    fn notify_physical_activity(&self) {
+        let now = unsafe { GetTickCount64() };
+        let prev = self.last_activity_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(prev) >= 250
+            && self
+                .last_activity_ms
+                .compare_exchange(prev, now, Ordering::Relaxed, Ordering::Relaxed)
+                .is_ok()
+        {
+            let _ = self.tx.send(PhysicalKeyEvent::PhysicalActivity);
+        }
+    }
 }
 
 static ACTIVE_HOOK: OnceLock<Mutex<Option<Arc<ActiveHookContext>>>> = OnceLock::new();
@@ -321,6 +338,23 @@ impl PlatformBackend for WindowsBackend {
                 &corner_pref as *const _ as *const c_void,
                 size_of::<u32>() as u32,
             );
+            if policy.surface == SurfaceKind::Lock {
+                // Prevent DWM Aero Peek / Taskbar Live Preview (e.g. when a remote session hovers
+                // over a taskbar thumbnail) from fading or hiding the physical Lock shield.
+                let enabled: i32 = 1;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_EXCLUDED_FROM_PEEK as u32,
+                    &enabled as *const _ as *const c_void,
+                    size_of::<i32>() as u32,
+                );
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_DISALLOW_PEEK as u32,
+                    &enabled as *const _ as *const c_void,
+                    size_of::<i32>() as u32,
+                );
+            }
             if matches!(policy.surface, SurfaceKind::Hud | SurfaceKind::Desktop) {
                 // Bright accent border (#60A5FA) while unlocked for drag/resize; subtle slate (#3B5278) when pinned.
                 let border_rgb: u32 = if policy.editable {
@@ -569,6 +603,7 @@ impl PlatformBackend for WindowsBackend {
             shift_down: AtomicBool::new(false),
             ctrl_down: AtomicBool::new(false),
             alt_down: AtomicBool::new(false),
+            last_activity_ms: AtomicU64::new(0),
         });
 
         {
@@ -827,7 +862,8 @@ unsafe extern "system" fn low_level_mouse_proc(
                 // Computer-Use Agent simulated mouse input passes cleanly through!
                 return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
             }
-            // Swallow physical mouse events (and all mouse events in Strict mode).
+            // Real physical mouse movement/click: wake Soft Blackout (throttled) and swallow.
+            ctx.notify_physical_activity();
             return 1;
         }
     }
@@ -859,14 +895,23 @@ unsafe extern "system" fn low_level_keyboard_proc(
             match vk {
                 VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
                     ctx.shift_down.store(is_down, Ordering::Relaxed);
+                    if is_down {
+                        ctx.notify_physical_activity();
+                    }
                     return 1;
                 }
                 VK_CONTROL | VK_LCONTROL | VK_RCONTROL => {
                     ctx.ctrl_down.store(is_down, Ordering::Relaxed);
+                    if is_down {
+                        ctx.notify_physical_activity();
+                    }
                     return 1;
                 }
                 VK_MENU | VK_LMENU | VK_RMENU => {
                     ctx.alt_down.store(is_down, Ordering::Relaxed);
+                    if is_down {
+                        ctx.notify_physical_activity();
+                    }
                     return 1;
                 }
                 _ => {}

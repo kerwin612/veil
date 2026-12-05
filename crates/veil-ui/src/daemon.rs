@@ -6,7 +6,7 @@
 
 use crate::design::{
     ButtonTone, FONT_BOLD, FONT_SEMIBOLD, Palette, badge, build_app_icon_rgba, hairline,
-    status_dot, styled_button, styled_submit_input, veil_logo, with_alpha,
+    status_dot, styled_button, styled_submit_input, to_color, veil_logo, with_alpha,
 };
 use crate::manager::{
     ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, render_manager,
@@ -26,13 +26,13 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use veil_core::{
-    AuthGate, HubEvent, HudAnchor, StateHub, SurfaceModuleConfig, UnlockIntent, UnlockVerdict,
-    VeilConfig, VeilTheme, default_desktop_modules, default_hud_modules, default_lock_modules,
-    hash_password,
+    AuthGate, HubEvent, HudAnchor, ScreenCareMode, StateHub, SurfaceModuleConfig, UnlockIntent,
+    UnlockVerdict, VeilConfig, VeilTheme, default_desktop_modules, default_hud_modules,
+    default_lock_modules, hash_password,
 };
 use veil_platform::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, SurfaceWindowPolicy,
@@ -141,6 +141,10 @@ struct VeilDaemon {
     remote_unlock_feedback: String,
     remote_unlock_is_error: bool,
     remote_unlock_intent: UnlockIntent,
+    last_physical_activity: Instant,
+    lock_blacked_out: bool,
+    attention_wake_until: Option<Instant>,
+    last_attention_count: usize,
     secure_desktop_seen: bool,
 
     watchdog: Option<ArmedWatchdog>,
@@ -274,6 +278,10 @@ impl VeilDaemon {
             remote_unlock_feedback: String::new(),
             remote_unlock_is_error: false,
             remote_unlock_intent: UnlockIntent::UnlockOnly,
+            last_physical_activity: Instant::now(),
+            lock_blacked_out: false,
+            attention_wake_until: None,
+            last_attention_count: 0,
             secure_desktop_seen: false,
             watchdog: None,
             input_gate: None,
@@ -775,6 +783,19 @@ impl VeilDaemon {
             Some(WindowRole::Surface {
                 surface, monitor, ..
             }) => {
+                if *surface == SurfaceKind::Lock && self.locked && self.lock_blacked_out {
+                    // Pure #000000 software blackout: OLED pixels turn off completely while
+                    // Windows display, DWM, Computer-Use agents, and Remote Desktop stay 100% awake.
+                    return container(space().width(Length::Fill).height(Length::Fill))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_| container::Style {
+                            background: Some(Color::BLACK.into()),
+                            ..Default::default()
+                        })
+                        .into();
+                }
+
                 let layout_key = match surface {
                     SurfaceKind::Lock => (SurfaceKind::Lock, monitor.is_primary),
                     other => (*other, true),
@@ -795,7 +816,24 @@ impl VeilDaemon {
                     is_primary: monitor.is_primary,
                     monitor_name: monitor.name.as_str(),
                 };
-                let body = render_surface(&ctx, doc).map(Message::SurfaceUi);
+                let rendered = render_surface(&ctx, doc).map(Message::SurfaceUi);
+                let body = if *surface == SurfaceKind::Lock && self.config.display.oled_pixel_shift
+                {
+                    let minute_step = (self.now.timestamp().max(0) / 60) as u64;
+                    let pad = oled_pixel_shift_padding(minute_step);
+                    let bg = to_color(self.theme.bg_primary_rgba());
+                    container(rendered)
+                        .padding(pad)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(bg.into()),
+                            ..Default::default()
+                        })
+                        .into()
+                } else {
+                    rendered
+                };
 
                 let is_editing = self.capturing_window != Some(window_id)
                     && match surface {
@@ -1083,6 +1121,103 @@ impl VeilDaemon {
                 let _ = self.config.save(&self.config_path);
                 self.manager_form.notice =
                     Some(("Saved Lock Screen headline & idle policy".into(), false));
+                Task::none()
+            }
+            ManagerAction::SetScreenCareMode(mode) => {
+                self.config.display.screen_care_mode = mode;
+                let _ = self.config.save(&self.config_path);
+                let msg = match mode {
+                    ScreenCareMode::AlwaysOn => "Screen Care set to Always On".into(),
+                    ScreenCareMode::SoftBlackout => format!(
+                        "Screen Care set to Soft Blackout ({} min idle · 100% agent-safe)",
+                        self.config.display.blackout_after_mins.max(1)
+                    ),
+                };
+                self.manager_form.notice = Some((msg, false));
+                Task::none()
+            }
+            ManagerAction::BlackoutMinsChanged(s) => {
+                self.manager_form.blackout_mins_input = s;
+                Task::none()
+            }
+            ManagerAction::PulseIntervalMinsChanged(s) => {
+                self.manager_form.pulse_interval_mins_input = s;
+                Task::none()
+            }
+            ManagerAction::PulseDurationSecsChanged(s) => {
+                self.manager_form.pulse_duration_secs_input = s;
+                Task::none()
+            }
+            ManagerAction::SaveScreenCare => {
+                let blackout_mins = self
+                    .manager_form
+                    .blackout_mins_input
+                    .trim()
+                    .parse::<u32>()
+                    .unwrap_or(5)
+                    .clamp(1, 120);
+                let pulse_interval = self
+                    .manager_form
+                    .pulse_interval_mins_input
+                    .trim()
+                    .parse::<u32>()
+                    .unwrap_or(0)
+                    .min(240);
+                let pulse_duration = self
+                    .manager_form
+                    .pulse_duration_secs_input
+                    .trim()
+                    .parse::<u32>()
+                    .unwrap_or(20)
+                    .clamp(5, 300);
+
+                self.config.display.blackout_after_mins = blackout_mins;
+                self.config.display.pulse_interval_mins = pulse_interval;
+                self.config.display.pulse_duration_secs = pulse_duration;
+                self.manager_form.blackout_mins_input = blackout_mins.to_string();
+                self.manager_form.pulse_interval_mins_input = pulse_interval.to_string();
+                self.manager_form.pulse_duration_secs_input = pulse_duration.to_string();
+                let _ = self.config.save(&self.config_path);
+
+                let summary = if pulse_interval > 0 {
+                    format!(
+                        "Saved Screen Care: blackout after {blackout_mins}m · pulse {pulse_duration}s every {pulse_interval}m"
+                    )
+                } else {
+                    format!(
+                        "Saved Screen Care: blackout after {blackout_mins}m · wake on physical touch"
+                    )
+                };
+                self.manager_form.notice = Some((summary, false));
+                Task::none()
+            }
+            ManagerAction::ToggleWakeOnAttention(enabled) => {
+                self.config.display.wake_on_agent_attention = enabled;
+                let _ = self.config.save(&self.config_path);
+                Task::none()
+            }
+            ManagerAction::ToggleOledPixelShift(enabled) => {
+                self.config.display.oled_pixel_shift = enabled;
+                let _ = self.config.save(&self.config_path);
+                Task::none()
+            }
+            ManagerAction::ToggleAllowOsDisplaySleep(allow) => {
+                self.config.general.keep_awake_display = !allow;
+                let _ = self.config.save(&self.config_path);
+                let _ = self.backend.set_keep_awake(
+                    self.config.general.keep_awake_always || self.locked,
+                    self.config.general.keep_awake_display,
+                );
+                self.manager_form.notice = Some((
+                    if allow {
+                        "Hardware display sleep allowed (CLI-only agents; Computer-Use & RDP may pause if monitor powers off)."
+                            .into()
+                    } else {
+                        "Display sleep prevented (recommended for Computer-Use agents & Remote Desktop)."
+                            .into()
+                    },
+                    allow,
+                ));
                 Task::none()
             }
             ManagerAction::SetTheme(preset) => {
@@ -1779,7 +1914,13 @@ impl VeilDaemon {
         if !self.locked {
             return Task::none();
         }
+        // Any real physical mouse movement or keypress immediately wakes Soft Blackout
+        // (INJECTED input from Agents / Remote Desktop never triggers this handler).
+        self.last_physical_activity = Instant::now();
+        self.lock_blacked_out = false;
+
         match ev {
+            PhysicalKeyEvent::PhysicalActivity => Task::none(),
             PhysicalKeyEvent::Char(ch) => {
                 if self.password_buf.len() < 128 {
                     self.password_buf.push(ch);
@@ -1816,6 +1957,25 @@ impl VeilDaemon {
         self.refresh_cached_state();
 
         if self.locked {
+            let now_inst = Instant::now();
+            let cur_attention = self.snapshot.status.attention_count;
+            if self.config.display.wake_on_agent_attention
+                && cur_attention > self.last_attention_count
+            {
+                let wake_secs = (self.config.display.pulse_duration_secs as u64).max(60);
+                self.attention_wake_until = Some(now_inst + Duration::from_secs(wake_secs));
+            }
+            self.last_attention_count = cur_attention;
+
+            let idle_secs = now_inst
+                .saturating_duration_since(self.last_physical_activity)
+                .as_secs();
+            let attention_wake_active = self
+                .attention_wake_until
+                .is_some_and(|until| now_inst < until);
+            self.lock_blacked_out =
+                should_lock_screen_blackout(&self.config.display, idle_secs, attention_wake_active);
+
             if self.config.security.fallback_lock_on_secure_desktop {
                 if self.backend.is_secure_desktop_active() {
                     if !self.secure_desktop_seen {
@@ -2077,6 +2237,10 @@ impl VeilDaemon {
         self.hub.set_monitors(monitors.len());
         self.locked = true;
         self.lock_mode = mode;
+        self.last_physical_activity = Instant::now();
+        self.lock_blacked_out = false;
+        self.attention_wake_until = None;
+        self.last_attention_count = self.snapshot.status.attention_count;
         self.password_buf.clear();
         self.auth_gate.reset();
         self.secure_desktop_seen = false;
@@ -2192,6 +2356,8 @@ impl VeilDaemon {
 
     fn exit_lock_with_intent(&mut self, intent: Option<UnlockIntent>) -> Task<Message> {
         self.locked = false;
+        self.lock_blacked_out = false;
+        self.attention_wake_until = None;
         self.password_buf.clear();
         self.remote_unlock_input.clear();
         self.remote_unlock_feedback.clear();
@@ -2687,9 +2853,100 @@ fn remote_unlock_input_id() -> iced::widget::Id {
     iced::widget::Id::new("remote-unlock-password")
 }
 
+/// Pure, deterministic Screen Care blackout evaluator (100% software `#000000` veil — never alters OS display sleep).
+fn should_lock_screen_blackout(
+    display: &veil_core::DisplayConfig,
+    physical_idle_secs: u64,
+    attention_wake_active: bool,
+) -> bool {
+    if display.screen_care_mode != ScreenCareMode::SoftBlackout {
+        return false;
+    }
+    if attention_wake_active {
+        return false;
+    }
+    let blackout_after_secs = (display.blackout_after_mins.max(1) as u64).saturating_mul(60);
+    if physical_idle_secs < blackout_after_secs {
+        return false;
+    }
+    if display.pulse_interval_mins > 0 {
+        let elapsed = physical_idle_secs - blackout_after_secs;
+        let interval_secs = (display.pulse_interval_mins as u64).saturating_mul(60);
+        let dur_secs = (display.pulse_duration_secs.clamp(5, 300)) as u64;
+        let cycle = interval_secs.saturating_add(dur_secs).max(1);
+        let pos = elapsed % cycle;
+        if pos >= interval_secs {
+            return false;
+        }
+    }
+    true
+}
+
+/// Subtle 16-step OLED pixel-shift padding (constant total `24px` X / `16px` Y so inner layout never reflows).
+fn oled_pixel_shift_padding(minute_step: u64) -> Padding {
+    const OFFSETS: [(f32, f32); 16] = [
+        (0.0, 0.0),
+        (5.0, -3.0),
+        (9.0, -6.0),
+        (12.0, -3.0),
+        (10.0, 2.0),
+        (6.0, 6.0),
+        (2.0, 8.0),
+        (-3.0, 6.0),
+        (-8.0, 4.0),
+        (-12.0, 1.0),
+        (-10.0, -4.0),
+        (-6.0, -7.0),
+        (-1.0, -8.0),
+        (4.0, -6.0),
+        (8.0, 0.0),
+        (3.0, 4.0),
+    ];
+    let (dx, dy) = OFFSETS[(minute_step as usize) % OFFSETS.len()];
+    Padding {
+        top: 8.0 + dy,
+        right: 12.0 - dx,
+        bottom: 8.0 - dy,
+        left: 12.0 + dx,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_care_soft_blackout_pulse_and_attention_wake_behave_deterministically() {
+        let mut cfg = veil_core::DisplayConfig::default();
+        assert!(!should_lock_screen_blackout(&cfg, 9999, false));
+
+        cfg.screen_care_mode = ScreenCareMode::SoftBlackout;
+        cfg.blackout_after_mins = 5; // 300s
+        cfg.pulse_interval_mins = 0;
+        assert!(!should_lock_screen_blackout(&cfg, 299, false));
+        assert!(should_lock_screen_blackout(&cfg, 300, false));
+        // Attention auto-wake temporarily illuminates the screen.
+        assert!(!should_lock_screen_blackout(&cfg, 900, true));
+
+        // Periodic pulse: black for 10m (600s), lit for 20s, then black again.
+        cfg.pulse_interval_mins = 10;
+        cfg.pulse_duration_secs = 20;
+        assert!(should_lock_screen_blackout(&cfg, 300, false)); // t=0 in blackout
+        assert!(should_lock_screen_blackout(&cfg, 899, false)); // t=599s still black
+        assert!(!should_lock_screen_blackout(&cfg, 900, false)); // t=600s pulse wakes!
+        assert!(!should_lock_screen_blackout(&cfg, 919, false)); // t=619s still lit
+        assert!(should_lock_screen_blackout(&cfg, 920, false)); // t=620s back to pure black
+    }
+
+    #[test]
+    fn oled_pixel_shift_keeps_constant_outer_padding_budget() {
+        for step in 0..32 {
+            let p = oled_pixel_shift_padding(step);
+            assert!((p.left + p.right - 24.0).abs() < f32::EPSILON);
+            assert!((p.top + p.bottom - 16.0).abs() < f32::EPSILON);
+            assert!(p.left >= 0.0 && p.right >= 0.0 && p.top >= 0.0 && p.bottom >= 0.0);
+        }
+    }
 
     #[test]
     fn hidpi_monitors_convert_to_logical_bounds_so_hud_and_desktop_stay_onscreen() {

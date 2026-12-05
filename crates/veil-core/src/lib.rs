@@ -14,7 +14,7 @@ pub use builtin_layouts::{
     compose_hud_document, compose_lock_document,
 };
 pub use config::{
-    ConfigError, DisplayConfig, GeneralConfig, HudAnchor, IpcConfig, PluginsConfig,
+    ConfigError, DisplayConfig, GeneralConfig, HudAnchor, IpcConfig, PluginsConfig, ScreenCareMode,
     SecondaryMonitorMode, SecurityConfig, SurfaceModuleConfig, SurfacesConfig, VeilConfig,
     default_desktop_modules, default_hud_modules, default_lock_modules,
 };

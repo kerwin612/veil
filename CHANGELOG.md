@@ -4,6 +4,12 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Lock Screen Care & OLED Protection (`Always On` / `Soft Blackout`)**: Pure `#000000` software blackout after configurable physical inactivity (default off; 100% agent-safe — Windows display, DWM, Computer-Use agents, and Remote Desktop stay awake while OLED pixels turn off), instant wake on physical mouse/keyboard touch (ignoring `INJECTED` agent/RDP input), optional **Periodic Pulse** wake schedule, **Auto-Wake on Agent Attention**, **OLED Pixel Shift** (±12px micro-drift every minute), and an opt-in **Allow OS Hardware Display Sleep (CLI Agents Only)** toggle.
+
+### Fixed
+- Exempted Veil's Windows Lock window from DWM Aero Peek (`DWMWA_EXCLUDED_FROM_PEEK` + `DWMWA_DISALLOW_PEEK`) so hovering over taskbar thumbnails in a remote session cannot fade or hide the physical lock shield.
+
 ## [0.1.3] - 2026-12-05
 
 ### Added & Improved

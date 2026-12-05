@@ -136,6 +136,17 @@ impl Default for IpcConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenCareMode {
+    /// Keep the lock screen illuminated continuously while locked (default).
+    #[default]
+    AlwaysOn,
+    /// Transition the lock surface to pure `#000000` software blackout after physical inactivity
+    /// while keeping OS display & DWM 100% awake for CLI/Computer-Use agents and Remote Desktop.
+    SoftBlackout,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DisplayConfig {
@@ -149,6 +160,18 @@ pub struct DisplayConfig {
     pub show_logs_on_primary: bool,
     /// Background opacity in `[0.5, 1.0]` (1.0 = completely opaque privacy shield).
     pub opacity: f32,
+    /// Lock screen hardware protection policy (`always_on` or `soft_blackout`).
+    pub screen_care_mode: ScreenCareMode,
+    /// Minutes of physical inactivity before entering `#000000` Soft Blackout (`1..=120`).
+    pub blackout_after_mins: u32,
+    /// Optional periodic wake interval in minutes while blacked out (`0` = stay black until touched).
+    pub pulse_interval_mins: u32,
+    /// Seconds to stay illuminated during each periodic pulse (`5..=300`).
+    pub pulse_duration_secs: u32,
+    /// Automatically wake the blacked-out lock screen for 60s when an AI Agent needs attention.
+    pub wake_on_agent_attention: bool,
+    /// Gently shift lock-screen content by ±12px every minute to prevent OLED burn-in.
+    pub oled_pixel_shift: bool,
 }
 
 impl Default for DisplayConfig {
@@ -159,6 +182,12 @@ impl Default for DisplayConfig {
             show_seconds: true,
             show_logs_on_primary: true,
             opacity: 0.98,
+            screen_care_mode: ScreenCareMode::AlwaysOn,
+            blackout_after_mins: 5,
+            pulse_interval_mins: 0,
+            pulse_duration_secs: 20,
+            wake_on_agent_attention: true,
+            oled_pixel_shift: false,
         }
     }
 }

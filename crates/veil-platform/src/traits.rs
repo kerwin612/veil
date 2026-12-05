@@ -31,7 +31,7 @@ pub struct MonitorRect {
     pub scale_factor: f32,
 }
 
-/// Physical keyboard events intercepted while locked (never leaked to underlying windows).
+/// Physical input events intercepted while locked (never leaked to underlying windows).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PhysicalKeyEvent {
     Char(char),
@@ -39,6 +39,8 @@ pub enum PhysicalKeyEvent {
     Enter,
     Clear,
     BlockedShortcut(String),
+    /// Throttled physical mouse movement or modifier tap (wakes Soft Blackout without altering password buffer).
+    PhysicalActivity,
 }
 
 /// RAII guard for an active OS-level input interception hook.
