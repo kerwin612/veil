@@ -128,5 +128,5 @@ Loopback HTTP API (`127.0.0.1:17420`, served by the isolated `plugins/http-gatew
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Microkernel, 3-surface GPU engine, and security model
 - [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) — Complete guide to writing Veil plugins (Rust `veil-sdk` & Python/Node/Go wire protocol)
 - [integrations/README.md](integrations/README.md) & [integrations/INSTALL_PROMPTS.md](integrations/INSTALL_PROMPTS.md) — Official Claude Code, Gemini CLI, Cursor, OpenCode & Codex CLI integrations
-- [CONTRIBUTING.md](CONTRIBUTING.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASING.md](RELEASING.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)
 - Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).

@@ -31,10 +31,10 @@ cargo test --workspace
 - `crates/veil-platform/` — Cross-platform trait + Windows Ghost Overlay / InputGate / Keep-Awake backend (macOS & Linux native implementations welcome!)
 - `crates/veil-watchdog/` — Dual-process crash/kill hard-lock Watchdog
 - `crates/veil-plugin/` — Unified least-privilege plugin supervisor
-- `crates/veil-ipc/` — Named Pipe / Unix Socket + loopback HTTP/1.1 API
+- `crates/veil-ipc/` — OS-native local IPC server & client (Windows Named Pipe / Unix Domain Socket)
 - `crates/veil-ui/` — Iced 0.14 + wgpu 3-Surface renderer, Control Center, and Tray/Hotkeys
 - `crates/veil/` — Unified `veil` CLI + daemon + watchdog entry binary
-- `plugins/` — Official Veil-side plugins (`agent-radar`, `system-metrics`, `busy-coder`, `minimal-hud`)
+- `plugins/` — Official bundled Veil-side plugins (`http-gateway`, `agent-radar`, `system-metrics`, `busy-coder`, `minimal-hud`)
 - `integrations/` — Official **Agent-side** hooks & plugins (`claude-code`, `gemini-cli`, `cursor`, `opencode`, `codex-cli`)
 
 ## Great Ways to Contribute
@@ -43,5 +43,6 @@ cargo test --workspace
 3. **macOS & Linux Platform Backends (`crates/veil-platform/src/unix_impl.rs`)** — Implement native screen-capture exclusion, input gating, global hotkeys, and startup registration on macOS/Wayland/X11.
 4. **Themes & Composable Layouts** — Contribute clean dark/light themes or minimalist layouts.
 
-## Security Policy
-Please **do not** open public issues for security vulnerabilities (especially around InputGate bypasses, Watchdog evasion, or Argon2id unlock handling). See [SECURITY.md](SECURITY.md).
+## Security & Release Process
+- Please **do not** open public issues for security vulnerabilities (especially around InputGate bypasses, Watchdog evasion, or Argon2id unlock handling). See [SECURITY.md](SECURITY.md).
+- For versioning, tagging, and release procedures, see [RELEASING.md](RELEASING.md).

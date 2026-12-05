@@ -2,7 +2,14 @@
 
 All notable changes to **Veil** will be documented in this file.
 
-## [0.1.0] - Unreleased
+## [Unreleased]
+
+### Fixed & Changed
+- Fixed cross-platform CI (`ubuntu-latest` / `macos-latest` clippy warnings and `windows-latest` Cargo test binary plugin staging).
+- Refined README, repo metadata, and docs to focus on core Ghost-Surface & AI Agent value proposition.
+- Added [RELEASING.md](RELEASING.md) release SOP, versioning contract, and evolution roadmap.
+
+## [0.1.0] - 2026-12-05
 
 ### Core Runtime & Security
 - **3 Composable Desktop Surfaces (`Lock`, `Hud`, `Desktop`)** sharing one native GPU (`iced 0.14` + `wgpu`) layout engine, Bus, and theme system.
