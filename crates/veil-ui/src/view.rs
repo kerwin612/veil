@@ -1319,6 +1319,22 @@ fn render_log_panel<'a, M: 'a>(
         .into()
 }
 
+fn is_structured_visual_payload(v: &serde_json::Value) -> bool {
+    if v.is_array() {
+        return true;
+    }
+    if let Some(obj) = v.as_object() {
+        // PixelFrame (`rows` + `palette`), Sparkline series (`values` array), or Stage `node`.
+        if (obj.get("rows").is_some() && obj.get("palette").is_some())
+            || obj.get("values").is_some_and(|x| x.is_array())
+            || obj.get("node").is_some_and(|x| x.is_object())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn render_channel_view_slot<'a, M: 'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
@@ -1341,23 +1357,25 @@ fn render_channel_view_slot<'a, M: 'a>(
         Some(map) if !map.is_empty() => {
             for (k, entry) in map
                 .iter()
-                .filter(|(_, e)| {
-                    !(e.value.is_object()
-                        && e.value.get("rows").is_some()
-                        && e.value.get("palette").is_some())
-                })
+                .filter(|(_, e)| !is_structured_visual_payload(&e.value))
                 .take(max_items)
             {
+                let mut val = format_json_value(&entry.value);
+                if val.chars().count() > 72 {
+                    val = format!("{}…", val.chars().take(71).collect::<String>());
+                }
                 col = col.push(
                     row![
-                        text(k.as_str()).size(12).color(pal.text_secondary),
-                        space().width(Length::Fill),
-                        text(format_json_value(&entry.value))
+                        text(k.as_str())
                             .size(12)
-                            .font(FONT_MONO_SEMIBOLD)
-                            .color(pal.text),
+                            .color(pal.text_secondary)
+                            .wrapping(text::Wrapping::None),
+                        space().width(Length::Fill),
+                        text(val).size(12).font(FONT_MONO_SEMIBOLD).color(pal.text),
                     ]
-                    .align_y(Alignment::Center),
+                    .spacing(12)
+                    .align_y(Alignment::Center)
+                    .width(Length::Fill),
                 );
             }
         }
@@ -1373,6 +1391,7 @@ fn render_channel_view_slot<'a, M: 'a>(
     container(col)
         .padding(14)
         .width(Length::Fill)
+        .clip(true)
         .style(move |_| container::Style {
             background: Some(pal.surface.into()),
             border: Border {

@@ -4,6 +4,9 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- Filtered structured visual/series payloads (`PixelFrame`, `Sparkline` `values` arrays, Stage `node` objects) out of scalar `SlotChannelView` key-value tables (fixing raw JSON leak of `cpu_history`/`mem_history` in `minimal-hud:lock`), added `.spacing(12)` + `.clip(true)` guard, and switched `system-metrics` history rounding to clean 1-decimal `f64`.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added — Programmable Ambient Live Stage

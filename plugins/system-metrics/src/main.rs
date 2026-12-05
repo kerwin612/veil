@@ -52,8 +52,8 @@ fn main() {
 
     let mut sys = System::new();
     let mut disks = Disks::new_with_refreshed_list();
-    let mut cpu_history: VecDeque<f32> = VecDeque::with_capacity(24);
-    let mut mem_history: VecDeque<f32> = VecDeque::with_capacity(24);
+    let mut cpu_history: VecDeque<f64> = VecDeque::with_capacity(24);
+    let mut mem_history: VecDeque<f64> = VecDeque::with_capacity(24);
 
     // Prime CPU usage baseline.
     sys.refresh_cpu_usage();
@@ -180,8 +180,8 @@ fn main() {
         }
 
         // 4. Structured custom channel (`custom/system-metrics`)
-        let cpu_sample = (cpu_pct * 10.0).round() / 10.0;
-        let mem_sample = (mem_pct * 10.0).round() / 10.0;
+        let cpu_sample = ((cpu_pct as f64) * 10.0).round() / 10.0;
+        let mem_sample = ((mem_pct as f64) * 10.0).round() / 10.0;
         if cpu_history.is_empty() {
             cpu_history.push_back(cpu_sample);
         }
@@ -206,7 +206,7 @@ fn main() {
         publish_channel(
             "cpu_history",
             serde_json::json!({
-                "values": cpu_history.iter().copied().collect::<Vec<f32>>(),
+                "values": cpu_history.iter().copied().collect::<Vec<f64>>(),
                 "label": "CPU LOAD WAVEFORM",
                 "unit": "%"
             }),
@@ -215,7 +215,7 @@ fn main() {
         publish_channel(
             "mem_history",
             serde_json::json!({
-                "values": mem_history.iter().copied().collect::<Vec<f32>>(),
+                "values": mem_history.iter().copied().collect::<Vec<f64>>(),
                 "label": "MEMORY PRESSURE",
                 "unit": "%"
             }),
