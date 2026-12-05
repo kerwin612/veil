@@ -688,10 +688,7 @@ mod tests {
         // Native Linux/WSL installer: comm is version number `2.1.283`, argv[0] is `~/.local/bin/claude`.
         let sig = match_signature(
             "2.1.283",
-            &[
-                "/kerwin612/.in_wsl/.home/.local/bin/claude".into(),
-                "--resume".into(),
-            ],
+            &["/home/dev/.local/bin/claude".into(), "--resume".into()],
             &empty,
         );
         assert_eq!(sig.map(|s| s.key), Some("claude-code"));
@@ -757,7 +754,7 @@ mod tests {
     fn scans_wsl_ps_output_and_yields_to_push_hooks() {
         let ps = "\
   101  42000  0.5 /sbin/init
-  205 262144  4.2 /kerwin612/.in_wsl/.home/.local/bin/claude --dangerously-skip-permissions
+  205 262144  4.2 /home/dev/.local/bin/claude --dangerously-skip-permissions
   310  98304  1.1 node /usr/local/bin/codex
   400   2048  0.0 grep -i claude-code
 ";
