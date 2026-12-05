@@ -4,8 +4,9 @@ Copy and paste **one single prompt** into your AI coding agent (**Claude Code**,
 
 Your agent will automatically:
 1. Download and install the latest portable **Veil** release from `kerwin612/veil` (or reuse an existing installation in `%LOCALAPPDATA%\Veil` / `~/.veil/app`);
-2. Install its own official **Agent-side hook/plugin** safely (backing up existing config before merging);
-3. Launch `veil.exe` in the background and verify live connectivity via `install.mjs` (HTTP loopback on native Windows, or WSL Interop Named Pipe inside WSL2).
+2. Install its own official **Agent-side hook/plugin** safely (backing up existing config before merging) — streaming live status, **Live Agent Console (`custom/terminal/*`)**, **Agent Live Stage Spotlights (`custom/stage/*`)**, and polite **Multi-Source Notices (`custom/notice/*`)**;
+3. Install the complete **`veil` Skill (`SKILL.md`)** so your agent knows how to broadcast dynamic JSON cards (`Sparkline`, `Carousel`, `TerminalFeed`, `Ticker`), author custom Veil plugins with native GUI `[[controls]]`, and configure N-monitor setups & themes;
+4. Launch `veil.exe` in the background and verify live connectivity via `install.mjs` (HTTP loopback `127.0.0.1:17420` + self-describing `/api/v1/guide`, or WSL2 Interop Named Pipe).
 
 > Replace `kerwin612/veil` below with your repository slug if you are hosting a fork.
 
@@ -81,8 +82,8 @@ Install Veil from the latest GitHub release of `kerwin612/veil` (if not already 
 
 ---
 
-## Universal Multi-Agent Prompt (Auto-Detect All Installed Agents)
+## Universal Multi-Agent Prompt (Auto-Detect All Installed Agents + Full Veil Skill)
 
 ```text
-Install Veil from the latest GitHub release of `kerwin612/veil` (if not already installed), run `node <veil-dir>/integrations/install.mjs --agent all` to auto-configure telemetry hooks for every supported coding agent on this machine, ensure `veil.exe` is running in the background, and verify `[OK] Connected`.
+Install Veil from the latest GitHub release of `kerwin612/veil` (if not already installed), run `node <veil-dir>/integrations/install.mjs --agent all` to auto-configure live telemetry/terminal/stage hooks AND the complete `veil` Skill (Live Stage dynamic JSON cards, plugin authoring with `[[controls]]`, and N-monitor configuration) for every supported coding agent on this machine, ensure `veil.exe` is running in the background, and verify `[OK] Connected` (and inspect `GET http://127.0.0.1:17420/api/v1/guide` if available).
 ```

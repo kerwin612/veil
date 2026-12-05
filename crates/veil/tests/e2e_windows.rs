@@ -248,6 +248,39 @@ auto_restart = false
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
 
+    // Verify `/api/v1/guide` self-discovery & `/api/v1/stage` Agent Live Stage shortcut!
+    let guide_resp = http_request(&addr, "GET", "/api/v1/guide", Some("secret-tok"), None).await;
+    assert!(
+        guide_resp.starts_with("HTTP/1.1 200")
+            && guide_resp.contains("bento_grid")
+            && guide_resp.contains("plugin_authoring"),
+        "expected /api/v1/guide capability manifest, got: {guide_resp}"
+    );
+
+    let stage_body = r#"{"key":"claude","title":"BUILD GREEN","text":"All checks passed","badge":"SPOTLIGHT","tone":"success","sparkline":[10,50,100],"ttl_secs":120}"#;
+    let stage_resp = http_request(
+        &addr,
+        "POST",
+        "/api/v1/stage",
+        Some("secret-tok"),
+        Some(stage_body),
+    )
+    .await;
+    assert!(
+        stage_resp.starts_with("HTTP/1.1 200"),
+        "expected 200 on /api/v1/stage, got: {stage_resp}"
+    );
+    assert_eq!(
+        hub.snapshot()
+            .channels
+            .get("stage")
+            .and_then(|m| m.get("claude"))
+            .and_then(|e| e.value.get("title"))
+            .and_then(|v| v.as_str()),
+        Some("BUILD GREEN"),
+        "POST /api/v1/stage must publish cleanly onto custom/stage/<key>"
+    );
+
     // Push PermissionRequest (`waiting_attention`) through http-gateway -> busy-coder must alert!
     let attn_body = r#"{"id":"claude-live-1","title":"Claude Code · veil","source":"claude-code","status":"waiting_attention","step":"Awaiting approval: Bash","pinned":true}"#;
     let resp_attn = http_request(

@@ -127,12 +127,26 @@ try {
     .map((r) => `${r.body.id}:${r.body.status}`);
   const rpcs = received
     .filter((r) => r.url === "/api/v1/rpc")
-    .map((r) => `${r.body.type}:${r.body.id}`);
+    .map((r) => `${r.body.type}:${r.body.id || `${r.body.namespace}/${r.body.key}`}`);
+  const stageKeys = received
+    .filter((r) => r.url === "/api/v1/stage")
+    .map((r) => `${r.body.key}:${r.body.badge}`);
+  const channelNamespaces = received
+    .filter((r) => r.url === "/api/v1/channels")
+    .map((r) => r.body.namespace);
 
   assert.ok(agentStates.includes("claude-s1:running"));
   assert.ok(agentStates.includes("claude-s1:waiting_attention"));
   assert.ok(agentStates.includes("claude-s1:done"));
   assert.ok(rpcs.includes("remove_agent:claude-s1"));
+  assert.ok(rpcs.includes("remove_channel:stage/claude-s1"));
+  assert.ok(stageKeys.includes("claude-s1:ATTENTION"));
+  assert.ok(stageKeys.includes("claude-s1:DONE"));
+  assert.ok(stageKeys.includes("gemini-g1:ATTENTION"));
+  assert.ok(stageKeys.includes("codex-x1:DONE"));
+  assert.ok(stageKeys.includes("opencode-oc1:ATTENTION"));
+  assert.ok(channelNamespaces.includes("terminal"));
+  assert.ok(channelNamespaces.includes("notice"));
   assert.ok(agentStates.includes("gemini-g1:waiting_attention"));
   assert.ok(agentStates.includes("cursor-c1:running"));
   assert.ok(agentStates.includes("codex-x1:done"));
@@ -140,10 +154,11 @@ try {
   assert.ok(agentStates.includes("opencode-oc1:waiting_attention"));
   assert.ok(agentStates.includes("opencode-oc1:done"));
 
-  console.log("PASS: All 5 Agent-Side Integrations verified live!", {
+  console.log("PASS: All 5 Agent-Side Integrations (agents + live stage + terminal + notice) verified!", {
     totalEvents: received.length,
-    agentStates,
-    rpcs,
+    stageCount: stageKeys.length,
+    terminalCount: channelNamespaces.filter((n) => n === "terminal").length,
+    noticeCount: channelNamespaces.filter((n) => n === "notice").length,
   });
 } finally {
   server.close();

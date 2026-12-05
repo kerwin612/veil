@@ -170,8 +170,11 @@ fn handle_connection(mut stream: TcpStream, client: &VeilPluginClient, auth_toke
                 &mut stream,
                 200,
                 "OK",
-                &serde_json::json!({ "ok": true, "gateway": "http-gateway" }),
+                &serde_json::json!({ "ok": true, "gateway": "http-gateway", "guide": "/api/v1/guide" }),
             );
+        }
+        ("GET", "/api/v1/guide") => {
+            write_json(&mut stream, 200, "OK", &build_agent_guide());
         }
         ("GET", "/api/v1/status") => forward_rpc(&mut stream, client, IpcRequest::GetStatus),
         ("GET", "/api/v1/snapshot") => forward_rpc(&mut stream, client, IpcRequest::GetSnapshot),
@@ -211,6 +214,47 @@ fn handle_connection(mut stream: TcpStream, client: &VeilPluginClient, auth_toke
                 400,
                 "Bad Request",
                 &serde_json::json!({ "error": format!("invalid channel payload: {err}") }),
+            ),
+        },
+        ("POST", "/api/v1/stage") => match serde_json::from_slice::<serde_json::Value>(&body) {
+            Ok(mut val) => {
+                let key = val
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("agent")
+                    .to_string();
+                let ttl_secs = val
+                    .get("ttl_secs")
+                    .and_then(|v| v.as_u64())
+                    .filter(|&s| s > 0);
+                if let Some(obj) = val.as_object_mut() {
+                    obj.remove("key");
+                    obj.remove("ttl_secs");
+                }
+                match serde_json::from_value::<ChannelEntry>(serde_json::json!({
+                    "namespace": "stage",
+                    "key": key,
+                    "value": val,
+                    "ttl_secs": ttl_secs,
+                })) {
+                    Ok(entry) => {
+                        forward_rpc(&mut stream, client, IpcRequest::PublishChannel { entry })
+                    }
+                    Err(err) => write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &serde_json::json!({ "error": format!("invalid stage payload: {err}") }),
+                    ),
+                }
+            }
+            Err(err) => write_json(
+                &mut stream,
+                400,
+                "Bad Request",
+                &serde_json::json!({ "error": format!("invalid json: {err}") }),
             ),
         },
         ("POST", "/api/v1/rpc") => match serde_json::from_slice::<IpcRequest>(&body) {
@@ -254,6 +298,95 @@ fn forward_rpc(stream: &mut TcpStream, client: &VeilPluginClient, req: IpcReques
             );
         }
     }
+}
+
+fn build_agent_guide() -> serde_json::Value {
+    serde_json::json!({
+        "name": "Veil Programmable Ambient Surface Runtime",
+        "version": env!("CARGO_PKG_VERSION"),
+        "endpoints": {
+            "GET /api/v1/health": "Liveness probe",
+            "GET /api/v1/guide": "This self-describing AI Agent capability manifest",
+            "GET /api/v1/status": "Live daemon status, monitors, active layouts & capabilities",
+            "GET /api/v1/snapshot": "Full Bus snapshot (agents, widgets, logs, custom channels)",
+            "GET /api/v1/layouts": "Registered layouts and current surface bindings",
+            "GET /api/v1/plugins": "Discovered plugins, permissions, and declarative controls",
+            "POST /api/v1/agents": "Upsert an AI agent card on std/agents (status: pending|running|waiting_attention|done|failed|stale)",
+            "POST /api/v1/widgets": "Upsert a KPI/progress metric card on std/widgets",
+            "POST /api/v1/logs": "Append a line to std/logs",
+            "POST /api/v1/channels": "Publish onto custom/<namespace>/<key> (stage, terminal, notice, ticker, or any plugin namespace)",
+            "POST /api/v1/stage": "Ergonomic shortcut to broadcast a spotlight, waveform, terminal snippet, or sandboxed LayoutNode JSON card onto custom/stage/<key>"
+        },
+        "standard_channels": {
+            "stage": "Agent Live Stage (SlotStage): spotlight cards, sparkline arrays, terminal lines, or sandboxed declarative `node` (LayoutNode JSON). Multi-agent entries rotate automatically.",
+            "terminal": "Live Agent Console (TerminalFeed): `{ prefix, text, tone }` lines streamed onto the dark monospace console.",
+            "notice": "Multi-Source Away Notice Board (SlotChannelFeed): `{ text, tag, meta, pinned, tone }`. Use your own key (e.g. `claude`, `codex`) — NEVER overwrite `owner`.",
+            "ticker": "Scrolling Cyberpunk Marquee (Ticker): plain strings or `{ text }` streamed horizontally with zero vertical overflow.",
+            "system-metrics": "Host telemetry (`host_cpu`, `host_memory`, `disks_summary`, `cpu_history`, `mem_history`)."
+        },
+        "layout_primitives": [
+            "column", "row", "card", "bento_grid", "carousel", "sparkline", "ticker",
+            "terminal_feed", "pixel_canvas", "action_button", "text", "badge", "progress_bar",
+            "divider", "spacer", "slot_status_bar", "slot_clock", "slot_agent_list",
+            "slot_widget_grid", "slot_log_stream", "slot_channel_view", "slot_channel_feed",
+            "slot_stage", "slot_unlock_hud"
+        ],
+        "templates": [
+            "{{now.time}}", "{{now.date}}", "{{headline}}", "{{monitor}}", "{{theme}}",
+            "{{status.active_agents}}", "{{status.total_agents}}", "{{status.attention_count}}",
+            "{{status.widget_count}}", "{{status.active_plugins}}", "{{status.locked_elapsed}}",
+            "{{channel.<namespace>.<key>|<fallback>}}"
+        ],
+        "plugin_authoring": {
+            "discover_dir_cli": "veil plugin dir",
+            "manifest": "plugins/<id>/plugin.toml with id, name, version, permissions (bus.publish|bus.subscribe|layout.provide), [[layouts]], [[modules]], [[controls]], optional executable `entry`",
+            "zero_code_plugins": "Declarative plugins need only plugin.toml + layout/module TOML files (no binary required). Add [[controls]] for native Control Center GUI input forms.",
+            "security_red_lines": "Plugins & HTTP clients can NEVER unlock, lock, shut down, modify passwords, capture raw keystrokes, or spoof SlotUnlockHud/ActionButton inside SlotStage."
+        },
+        "cli_capabilities": {
+            "stage": "veil stage push|card|clear",
+            "channel": "veil channel publish <ns> <key> --file <json_path> --ttl <secs>",
+            "config": "veil config path|show|reload|export-theme",
+            "surfaces": "veil surface hud|desktop on|off · veil layout list|use · veil capture lock|hud|desktop",
+            "plugins": "veil plugin list|enable|disable|restart|dir"
+        },
+        "examples": {
+            "post_stage_spotlight": {
+                "key": "claude",
+                "title": "33/33 TESTS PASSED",
+                "subtitle": "claude-code · repo",
+                "text": "Refactor verified and ready for review",
+                "badge": "SPOTLIGHT",
+                "tone": "success",
+                "sparkline": [25, 48, 72, 91, 100],
+                "lines": ["$ cargo test", "ok. 33 passed"],
+                "priority": 20,
+                "spotlight": true,
+                "ttl_secs": 300
+            },
+            "post_stage_custom_node": {
+                "key": "agent-card",
+                "title": "DYNAMIC CARD",
+                "badge": "JSON",
+                "tone": "info",
+                "ttl_secs": 300,
+                "node": {
+                    "type": "column",
+                    "spacing": 8,
+                    "children": [
+                        { "type": "badge", "label": "AGENT AUTHORED", "color": "accent" },
+                        { "type": "progress_bar", "value": 85, "color": "success" }
+                    ]
+                }
+            },
+            "post_notice": {
+                "namespace": "notice",
+                "key": "claude",
+                "ttl_secs": 600,
+                "value": { "text": "PR #42 ready for review", "tag": "CLAUDE", "tone": "info" }
+            }
+        }
+    })
 }
 
 fn write_json(stream: &mut TcpStream, status: u16, reason: &str, value: &impl serde::Serialize) {

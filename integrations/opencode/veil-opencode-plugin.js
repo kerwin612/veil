@@ -52,6 +52,13 @@ function pushViaWslInterop(endpoint, body) {
     if (body.pinned) args.push("--pin");
   } else if (endpoint === "/api/v1/logs" && body?.message) {
     args = ["log", "--source", String(body.source || "agent"), "--level", String(body.level || "info"), "--", String(body.message)];
+  } else if (endpoint === "/api/v1/channels" && body?.namespace && body?.key) {
+    args = ["channel", "publish", String(body.namespace), String(body.key), JSON.stringify(body.value ?? "")];
+    if (body.ttl_secs !== undefined && body.ttl_secs !== null) args.push("--ttl", String(body.ttl_secs));
+  } else if (endpoint === "/api/v1/stage" && body?.key) {
+    const { key, ttl_secs, ...rest } = body;
+    args = ["channel", "publish", "stage", String(key), JSON.stringify(rest)];
+    if (ttl_secs !== undefined && ttl_secs !== null) args.push("--ttl", String(ttl_secs));
   }
   if (!args) return Promise.resolve();
   return new Promise((resolve) => {
@@ -100,14 +107,57 @@ export const VeilTelemetryPlugin = async ({ directory }) => {
       pinned: Boolean(opts.pinned),
     };
     if (opts.progress !== undefined) payload.progress = opts.progress;
-    await postJson("/api/v1/agents", payload);
+    const tasks = [postJson("/api/v1/agents", payload)];
     if (opts.logLevel) {
-      await postJson("/api/v1/logs", {
-        source: "opencode",
-        level: opts.logLevel,
-        message: `${title}: ${step}`,
-      });
+      tasks.push(
+        postJson("/api/v1/logs", {
+          source: "opencode",
+          level: opts.logLevel,
+          message: `${title}: ${step}`,
+        }),
+      );
     }
+    if (opts.terminal) {
+      const seq = String(Math.floor(Date.now() / 100) % 100000).padStart(5, "0");
+      tasks.push(
+        postJson("/api/v1/channels", {
+          namespace: "terminal",
+          key: `opencode-${seq}`,
+          ttl_secs: 300,
+          value: {
+            prefix: `opencode/${project}`,
+            text: step,
+            tone: status === "waiting_attention" ? "warn" : status === "failed" ? "danger" : "info",
+          },
+        }),
+      );
+    }
+    if (status === "waiting_attention" || status === "failed" || status === "done") {
+      tasks.push(
+        postJson("/api/v1/stage", {
+          key: id,
+          title: `${title} · ${status === "done" ? "COMPLETE" : status === "failed" ? "ERROR" : "NEEDS INPUT"}`,
+          subtitle: "opencode",
+          text: step,
+          badge: status === "done" ? "DONE" : status === "failed" ? "ERROR" : "ATTENTION",
+          tone: status === "done" ? "success" : status === "failed" ? "danger" : "warn",
+          priority: status === "done" ? 10 : 25,
+          spotlight: status !== "done",
+          ttl_secs: status === "done" ? 240 : 600,
+        }),
+      );
+      if (status === "waiting_attention") {
+        tasks.push(
+          postJson("/api/v1/channels", {
+            namespace: "notice",
+            key: id,
+            ttl_secs: 600,
+            value: { text: `${title}: ${step}`, tag: "OPENCODE", tone: "warn" },
+          }),
+        );
+      }
+    }
+    await Promise.all(tasks);
   };
 
   return {
@@ -138,7 +188,7 @@ export const VeilTelemetryPlugin = async ({ directory }) => {
     },
     "tool.execute.before": async (input) => {
       const tool = input?.tool || "tool";
-      await report(input?.sessionID, "running", `Running ${tool}`);
+      await report(input?.sessionID, "running", `Running ${tool}`, { terminal: true });
     },
     "tool.execute.after": async (input) => {
       const tool = input?.tool || "tool";

@@ -57,6 +57,13 @@ function pushViaWslInterop(endpoint, body) {
     if (body.pinned) args.push("--pin");
   } else if (endpoint === "/api/v1/logs" && body?.message) {
     args = ["log", "--source", String(body.source || "agent"), "--level", String(body.level || "info"), "--", String(body.message)];
+  } else if (endpoint === "/api/v1/channels" && body?.namespace && body?.key) {
+    args = ["channel", "publish", String(body.namespace), String(body.key), JSON.stringify(body.value ?? "")];
+    if (body.ttl_secs !== undefined && body.ttl_secs !== null) args.push("--ttl", String(body.ttl_secs));
+  } else if (endpoint === "/api/v1/stage" && body?.key) {
+    const { key, ttl_secs, ...rest } = body;
+    args = ["channel", "publish", "stage", String(key), JSON.stringify(rest)];
+    if (ttl_secs !== undefined && ttl_secs !== null) args.push("--ttl", String(ttl_secs));
   }
   if (!args) return Promise.resolve();
   return new Promise((resolve) => {
@@ -142,14 +149,58 @@ async function main() {
   };
   if (progress !== null) payload.progress = progress;
 
-  await postJson("/api/v1/agents", payload);
+  const tasks = [postJson("/api/v1/agents", payload)];
   if (logLevel) {
-    await postJson("/api/v1/logs", {
-      source: "codex-cli",
-      level: logLevel,
-      message: `${title}: ${step}`,
-    });
+    tasks.push(
+      postJson("/api/v1/logs", {
+        source: "codex-cli",
+        level: logLevel,
+        message: `${title}: ${step}`,
+      }),
+    );
   }
+
+  const seq = String(Math.floor(Date.now() / 100) % 100000).padStart(5, "0");
+  tasks.push(
+    postJson("/api/v1/channels", {
+      namespace: "terminal",
+      key: `codex-${seq}`,
+      ttl_secs: 300,
+      value: {
+        prefix: `codex/${project}`,
+        text: step,
+        tone: status === "done" ? "success" : status === "failed" ? "danger" : status === "waiting_attention" ? "warn" : "info",
+      },
+    }),
+  );
+
+  if (status === "done" || status === "waiting_attention" || status === "failed") {
+    tasks.push(
+      postJson("/api/v1/stage", {
+        key: agentId,
+        title: `${title} · ${status === "done" ? "COMPLETE" : status === "failed" ? "ERROR" : "NEEDS INPUT"}`,
+        subtitle: "codex-cli",
+        text: step,
+        badge: status === "done" ? "DONE" : status === "failed" ? "ERROR" : "ATTENTION",
+        tone: status === "done" ? "success" : status === "failed" ? "danger" : "warn",
+        priority: status === "done" ? 10 : 25,
+        spotlight: status !== "done",
+        ttl_secs: status === "done" ? 240 : 600,
+      }),
+    );
+    if (status === "waiting_attention" || status === "done") {
+      tasks.push(
+        postJson("/api/v1/channels", {
+          namespace: "notice",
+          key: agentId,
+          ttl_secs: status === "done" ? 300 : 600,
+          value: { text: `${title}: ${step}`, tag: "CODEX", tone: status === "done" ? "success" : "warn" },
+        }),
+      );
+    }
+  }
+
+  await Promise.all(tasks);
 }
 
 main().catch(() => {});

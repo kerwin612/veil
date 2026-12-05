@@ -78,6 +78,20 @@ function copyScript(relSrc, destDir, destName) {
   return dst;
 }
 
+function copySkill(destDir) {
+  const src = path.join(__dirname, "skills", "veil", "SKILL.md");
+  if (!fs.existsSync(src)) return null;
+  ensureDir(destDir);
+  const dst = path.join(destDir, "SKILL.md");
+  fs.copyFileSync(src, dst);
+  return dst;
+}
+
+function installAntigravitySkill() {
+  const dst = copySkill(path.join(HOME, ".gemini", "antigravity", "skills", "veil"));
+  if (dst) console.log(`[OK] Antigravity full Veil Skill installed -> ${dst}`);
+}
+
 function quoteCmd(scriptPath) {
   return `node "${scriptPath.replace(/\\/g, "/")}"`;
 }
@@ -118,7 +132,9 @@ function installClaudeCode() {
   }
 
   writeJsonPretty(settingsPath, settings);
+  const skillDst = copySkill(path.join(HOME, ".claude", "skills", "veil"));
   console.log(`[OK] Claude Code hooks installed -> ${settingsPath}`);
+  if (skillDst) console.log(`[OK] Claude Code full Veil Skill installed -> ${skillDst}`);
 }
 
 function installGeminiCli() {
@@ -140,7 +156,11 @@ function installGeminiCli() {
   }
 
   writeJsonPretty(settingsPath, settings);
+  const skillDst = copySkill(path.join(HOME, ".gemini", "skills", "veil"));
+  const agySkillDst = copySkill(path.join(HOME, ".gemini", "antigravity", "skills", "veil"));
   console.log(`[OK] Gemini CLI hooks installed -> ${settingsPath}`);
+  if (skillDst) console.log(`[OK] Gemini CLI full Veil Skill installed -> ${skillDst}`);
+  if (agySkillDst) console.log(`[OK] Antigravity full Veil Skill installed -> ${agySkillDst}`);
 }
 
 function installCursor() {
@@ -162,7 +182,9 @@ function installCursor() {
   }
 
   writeJsonPretty(hooksPath, cfg);
+  const skillDst = copySkill(path.join(HOME, ".cursor", "skills", "veil"));
   console.log(`[OK] Cursor Agent hooks installed -> ${hooksPath}`);
+  if (skillDst) console.log(`[OK] Cursor full Veil Skill installed -> ${skillDst}`);
 }
 
 function installOpenCode() {
@@ -173,6 +195,8 @@ function installOpenCode() {
     "veil-opencode-plugin.js",
   );
   console.log(`[OK] OpenCode plugin installed -> ${dst}`);
+  const skillDst = copySkill(path.join(HOME, ".config", "opencode", "skills", "veil"));
+  if (skillDst) console.log(`[OK] OpenCode full Veil Skill installed -> ${skillDst}`);
 }
 
 function installCodexCli() {
@@ -192,6 +216,8 @@ function installCodexCli() {
     fs.writeFileSync(cfgPath, content, "utf8");
   }
   console.log(`[OK] Codex CLI notify hook installed -> ${cfgPath}`);
+  const skillDst = copySkill(path.join(HOME, ".codex", "skills", "veil"));
+  if (skillDst) console.log(`[OK] Codex CLI full Veil Skill installed -> ${skillDst}`);
 }
 
 function findWslVeilExe() {
@@ -250,6 +276,7 @@ async function main() {
     opencode: installOpenCode,
     "codex-cli": installCodexCli,
     codex: installCodexCli,
+    antigravity: installAntigravitySkill,
   };
 
   if (agent === "all") {
@@ -281,7 +308,7 @@ async function main() {
   } else if (installers[agent]) {
     installers[agent]();
   } else {
-    console.error(`Unknown agent "${agent}". Supported: claude-code, gemini-cli, cursor, opencode, codex-cli, all`);
+    console.error(`Unknown agent "${agent}". Supported: claude-code, gemini-cli, cursor, opencode, codex-cli, antigravity, all`);
     process.exit(1);
   }
 

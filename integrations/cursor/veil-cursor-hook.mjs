@@ -54,6 +54,13 @@ function pushViaWslInterop(endpoint, body) {
     if (body.pinned) args.push("--pin");
   } else if (endpoint === "/api/v1/logs" && body?.message) {
     args = ["log", "--source", String(body.source || "agent"), "--level", String(body.level || "info"), "--", String(body.message)];
+  } else if (endpoint === "/api/v1/channels" && body?.namespace && body?.key) {
+    args = ["channel", "publish", String(body.namespace), String(body.key), JSON.stringify(body.value ?? "")];
+    if (body.ttl_secs !== undefined && body.ttl_secs !== null) args.push("--ttl", String(body.ttl_secs));
+  } else if (endpoint === "/api/v1/stage" && body?.key) {
+    const { key, ttl_secs, ...rest } = body;
+    args = ["channel", "publish", "stage", String(key), JSON.stringify(rest)];
+    if (ttl_secs !== undefined && ttl_secs !== null) args.push("--ttl", String(ttl_secs));
   }
   if (!args) return Promise.resolve();
   return new Promise((resolve) => {
@@ -159,14 +166,43 @@ async function main() {
   };
   if (progress !== null) payload.progress = progress;
 
-  await postJson("/api/v1/agents", payload);
+  const tasks = [postJson("/api/v1/agents", payload)];
   if (logLevel && logMessage) {
-    await postJson("/api/v1/logs", {
-      source: "cursor",
-      level: logLevel,
-      message: logMessage,
-    });
+    tasks.push(
+      postJson("/api/v1/logs", {
+        source: "cursor",
+        level: logLevel,
+        message: logMessage,
+      }),
+    );
   }
+  if (eventName === "beforeShellExecution" || eventName === "preToolUse") {
+    const seq = String(Math.floor(Date.now() / 100) % 100000).padStart(5, "0");
+    tasks.push(
+      postJson("/api/v1/channels", {
+        namespace: "terminal",
+        key: `cursor-${seq}`,
+        ttl_secs: 300,
+        value: { prefix: `cursor/${project}`, text: step, tone: "accent" },
+      }),
+    );
+  }
+  if (eventName === "stop") {
+    tasks.push(
+      postJson("/api/v1/stage", {
+        key: agentId,
+        title: `${title} · ${status === "failed" ? "ERROR" : "COMPLETE"}`,
+        subtitle: "cursor-agent",
+        text: step,
+        badge: status === "failed" ? "ERROR" : "DONE",
+        tone: status === "failed" ? "danger" : "success",
+        priority: status === "failed" ? 25 : 10,
+        spotlight: status === "failed",
+        ttl_secs: 240,
+      }),
+    );
+  }
+  await Promise.all(tasks);
 
   process.stdout.write("{}\n");
 }

@@ -54,8 +54,17 @@ function pushViaWslInterop(endpoint, body) {
     if (body.pinned) args.push("--pin");
   } else if (endpoint === "/api/v1/logs" && body?.message) {
     args = ["log", "--source", String(body.source || "agent"), "--level", String(body.level || "info"), "--", String(body.message)];
+  } else if (endpoint === "/api/v1/channels" && body?.namespace && body?.key) {
+    args = ["channel", "publish", String(body.namespace), String(body.key), JSON.stringify(body.value ?? "")];
+    if (body.ttl_secs !== undefined && body.ttl_secs !== null) args.push("--ttl", String(body.ttl_secs));
+  } else if (endpoint === "/api/v1/stage" && body?.key) {
+    const { key, ttl_secs, ...rest } = body;
+    args = ["channel", "publish", "stage", String(key), JSON.stringify(rest)];
+    if (ttl_secs !== undefined && ttl_secs !== null) args.push("--ttl", String(ttl_secs));
   } else if (endpoint === "/api/v1/rpc" && body?.type === "remove_agent" && body?.id) {
     args = ["agent", "remove", String(body.id)];
+  } else if (endpoint === "/api/v1/rpc" && body?.type === "remove_channel" && body?.namespace && body?.key) {
+    args = ["channel", "remove", String(body.namespace), String(body.key)];
   }
   if (!args) return Promise.resolve();
   return new Promise((resolve) => {
@@ -118,7 +127,11 @@ async function main() {
   const eventName = String(ev.hook_event_name || "");
 
   if (eventName === "SessionEnd") {
-    await postJson("/api/v1/rpc", { type: "remove_agent", id: agentId });
+    await Promise.all([
+      postJson("/api/v1/rpc", { type: "remove_agent", id: agentId }),
+      postJson("/api/v1/rpc", { type: "remove_channel", namespace: "stage", key: agentId }),
+      postJson("/api/v1/rpc", { type: "remove_channel", namespace: "notice", key: agentId }),
+    ]);
     process.stdout.write("{}\n");
     return;
   }
@@ -174,14 +187,66 @@ async function main() {
   };
   if (progress !== null) payload.progress = progress;
 
-  await postJson("/api/v1/agents", payload);
+  const tasks = [postJson("/api/v1/agents", payload)];
   if (logLevel && logMessage) {
-    await postJson("/api/v1/logs", {
-      source: "gemini-cli",
-      level: logLevel,
-      message: logMessage,
-    });
+    tasks.push(
+      postJson("/api/v1/logs", {
+        source: "gemini-cli",
+        level: logLevel,
+        message: logMessage,
+      }),
+    );
   }
+  if (eventName === "BeforeTool" || eventName === "Notification") {
+    const seq = String(Math.floor(Date.now() / 100) % 100000).padStart(5, "0");
+    tasks.push(
+      postJson("/api/v1/channels", {
+        namespace: "terminal",
+        key: `gemini-${seq}`,
+        ttl_secs: 300,
+        value: {
+          prefix: `gemini/${project}`,
+          text: step,
+          tone: status === "waiting_attention" ? "warn" : "info",
+        },
+      }),
+    );
+  }
+  if (status === "waiting_attention") {
+    tasks.push(
+      postJson("/api/v1/stage", {
+        key: agentId,
+        title: `${title} · NEEDS INPUT`,
+        subtitle: "gemini-cli · approval required",
+        text: step,
+        badge: "ATTENTION",
+        tone: "warn",
+        priority: 25,
+        spotlight: true,
+        ttl_secs: 600,
+      }),
+      postJson("/api/v1/channels", {
+        namespace: "notice",
+        key: agentId,
+        ttl_secs: 600,
+        value: { text: `${title}: ${step}`, tag: "GEMINI CLI", tone: "warn" },
+      }),
+    );
+  } else if (status === "done") {
+    tasks.push(
+      postJson("/api/v1/stage", {
+        key: agentId,
+        title: `${title} · COMPLETE`,
+        subtitle: "gemini-cli · turn finished",
+        text: step,
+        badge: "DONE",
+        tone: "success",
+        priority: 10,
+        ttl_secs: 240,
+      }),
+    );
+  }
+  await Promise.all(tasks);
 
   // Gemini CLI requires valid JSON on stdout.
   process.stdout.write("{}\n");
