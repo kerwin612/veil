@@ -21,7 +21,7 @@ All notable changes to **Veil** will be documented in this file.
 - Unified capability-based `PluginHost` (`bus.publish`, `bus.subscribe`, `layout.provide`, `theme.provide`, `session.lock`, `session.keep_awake`) over language-agnostic stdio JSON-RPC.
 - **`crates/veil-sdk/`**: Official Rust plugin SDK with bidirectional RPC, event stream, `ui_action` callbacks, and `PixelGrid` GPU canvas builder.
 - Generic `LayoutNode::PixelCanvas`, `LayoutNode::ActionButton`, `LayoutNode::Scroll`, and `Text.monospace`.
-- 5 Official Dogfooded Plugins (keeping Veil's kernel 100% zero-TCP-port):
+- 5 Official Bundled Plugins (isolated out-of-process / declarative):
   - `plugins/http-gateway/` — Least-privilege loopback HTTP/1.1 telemetry bridge (`127.0.0.1:17420`, `bus.publish` only)
   - `plugins/agent-radar/` — Passive AI coding agent & Ollama discovery built on `veil-sdk` with automatic yielding to push integrations
   - `plugins/system-metrics/` — Host CPU, Memory, and per-volume Disk space monitoring

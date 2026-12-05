@@ -550,7 +550,7 @@ fn start_daemon(
         source: "veil".into(),
         level: LogLevel::Info,
         message: format!(
-            "Veil microkernel started · local IPC={} (zero kernel TCP ports)",
+            "Veil runtime started · local IPC={}",
             endpoint_path(&cfg.ipc.pipe_name),
         ),
     });
@@ -1142,7 +1142,6 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
         }
     );
     println!("IPC endpoint:     {}", endpoint_path(&cfg.ipc.pipe_name));
-    println!("Kernel TCP ports: 0 (HTTP bridge runs isolated in plugins/http-gateway)");
 
     let daemon_live = send_request(
         &cfg.ipc.pipe_name,

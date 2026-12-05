@@ -1,6 +1,6 @@
 # `http-gateway` — Official Veil HTTP Telemetry Gateway Plugin
 
-An isolated, least-privilege Veil plugin (built 100% on `veil-sdk`) that exposes Veil's loopback HTTP/1.1 API (`127.0.0.1:17420`) so **Veil's security microkernel binds zero TCP ports**.
+An isolated, least-privilege Veil plugin (built on `veil-sdk`) that exposes Veil's loopback HTTP/1.1 telemetry API (`127.0.0.1:17420`) for external Agent hooks and scripts.
 
 ## Why a Plugin Instead of Inside the Kernel?
 1. **Strict Least-Privilege Security**: `http-gateway` only declares `bus.publish`. Even if an external client sends `POST /api/v1/rpc` with `{"type":"unlock"}`, `{"type":"shutdown"}`, or `{"type":"lock"}`, Veil's `PluginHost` automatically rejects it (`403 Forbidden`).

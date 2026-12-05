@@ -1,8 +1,8 @@
 # Veil Microkernel Architecture
 
-Veil is designed as a **strictly minimal, zero-TCP-port security microkernel** with a **unified capability-based plugin host**, **3 composable OS surfaces (`Lock`, `Hud`, `Desktop`)**, and a **universal declarative GPU `LayoutDocument` renderer (`iced` + `wgpu`)**.
+Veil is designed as a **clean, minimal security microkernel** with a **unified capability-based plugin host**, **3 composable OS surfaces (`Lock`, `Hud`, `Desktop`)**, and a **universal declarative GPU `LayoutDocument` renderer (`iced` + `wgpu`)**.
 
-External network listeners (like the loopback HTTP/1.1 telemetry bridge) do **not** live inside the kernel — they run as ordinary, least-privilege user-space plugins (`plugins/http-gateway/`) over Veil's unified `veil-sdk` stdio JSON-RPC bus.
+Protocol bridges such as the loopback HTTP/1.1 telemetry gateway run as ordinary, least-privilege plugins (`plugins/http-gateway/`) over Veil's unified `veil-sdk` stdio JSON-RPC bus.
 
 ```text
    External AI Coding Agents (Push rich session/tool/approval state via HTTP)
@@ -22,7 +22,7 @@ External network listeners (like the loopback HTTP/1.1 telemetry bridge) do **no
                                         │ Public stdio JSON-RPC (`veil-sdk`)
                                         ▼
                     ┌──────────────────────────────────────────┐
-                    │   veil (Zero-TCP-Port Microkernel)       │
+                    │         veil (Core Microkernel)          │
                     │        daemon | --watchdog | cli         │
                     └──────┬─────────────┬──────────────┬──────┘
                            │             │              │
@@ -52,7 +52,7 @@ External network listeners (like the loopback HTTP/1.1 telemetry bridge) do **no
 
 ## Architectural Principles
 
-1. **Zero TCP Ports in the Security Kernel**: Veil's core only exposes OS-local IPC (Windows Named Pipe / Unix Domain Socket) for CLI & single-instance focus. External HTTP ingestion runs isolated in `plugins/http-gateway/` with **only `bus.publish` permission** — any privileged RPC (`unlock`, `shutdown`, `lock`, `set_active_layout`) is automatically rejected by `PluginHost`.
+1. **Clean Kernel / Plugin Separation**: Veil's core exposes OS-local IPC (Windows Named Pipe / Unix Domain Socket) for CLI & single-instance focus, while external HTTP telemetry ingestion runs isolated in `plugins/http-gateway/` with **only `bus.publish` permission** — any privileged RPC (`unlock`, `shutdown`, `lock`, `set_active_layout`) is automatically rejected by `PluginHost`.
 2. **Clear Separation: Veil Plugins (`plugins/`) vs Agent Integrations (`integrations/`)**:
    - **Veil-side plugins (`plugins/`)** extend Veil itself and communicate via the unified Bus (`veil-sdk` / stdio JSON-RPC).
    - **Agent-side integrations (`integrations/`)** live inside Claude Code, Gemini CLI, Cursor, OpenCode, and Codex CLI, pushing exact tool/approval/completion events into `plugins/http-gateway/`.

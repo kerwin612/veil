@@ -26,7 +26,7 @@ Download `veil-vX.Y.Z-windows-x86_64.zip` from [GitHub Releases](https://github.
 
 ```text
 Veil/
-├── veil.exe                        # Zero-TCP-port microkernel + Control Center + 3-surface GPU engine
+├── veil.exe                        # Microkernel runtime + Control Center + 3-surface GPU engine
 ├── plugins/                        # Self-contained official plugins (standard plugin.toml + isolated .exe)
 │   ├── agent-radar/                # Native Windows + WSL2 process scanner
 │   ├── http-gateway/               # Isolated loopback HTTP/1.1 bridge (127.0.0.1:17420)
@@ -71,7 +71,7 @@ All three surfaces share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`)
 | **Agent Integrations** | [`integrations/`](integrations/README.md) | Inside **Claude Code, Gemini CLI, Cursor, OpenCode, Codex CLI** | Native agent hooks/plugins that **push** exact tool executions, approval prompts (`WaitingAttention`), and turn completions (`Done`) to Veil's loopback HTTP API. |
 
 ### 3. Official Bundled Veil Plugins (100% Dogfooding, Zero Kernel Bloat)
-- **[`plugins/http-gateway/`](plugins/http-gateway/README.md)** — Least-privilege loopback HTTP/1.1 bridge (`127.0.0.1:17420`, `bus.publish` only) receiving external Agent hooks and `curl` calls so **Veil's security kernel binds zero TCP ports**. Disable in one click to close the port.
+- **[`plugins/http-gateway/`](plugins/http-gateway/README.md)** — Least-privilege loopback HTTP/1.1 bridge (`127.0.0.1:17420`, `bus.publish` only) receiving external Agent hooks and `curl` calls. Can be enabled or disabled in one click from Control Center.
 - **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — Passive AI coding agent & local Ollama discovery (`veil-sdk`) that automatically yields to richer Agent-side push integrations to prevent duplicate cards.
 - **[`plugins/system-metrics/`](plugins/system-metrics/README.md)** — Host CPU, Memory, and per-volume Disk space monitoring (`std/widgets` & `custom/system-metrics`).
 - **[`plugins/busy-coder/`](plugins/busy-coder/README.md)** — 8 FPS GPU pixel-art programmer/hacker pet built on `veil-sdk` (`PixelCanvas` + `ActionButton` + `[[modules]]`), reacting live to real AI Agent states and user clicks.
@@ -97,7 +97,7 @@ Start-Process .\target\release\veil.exe
 ```
 
 Produces:
-- `target/release/veil.exe` (zero-TCP-port microkernel daemon, Watchdog, Control Center, GPU renderer, and CLI)
+- `target/release/veil.exe` (microkernel daemon, Watchdog, Control Center, GPU renderer, and CLI)
 - `target/release/veil-plugin-http-gateway.exe` (least-privilege loopback HTTP telemetry bridge)
 - `target/release/veil-plugin-agent-radar.exe`
 - `target/release/veil-plugin-system-metrics.exe`

@@ -1,7 +1,7 @@
 //! Cross-platform OS-native local IPC server & client (Windows Named Pipe / Unix Domain Socket).
 //!
-//! Veil's microkernel binds **zero TCP ports**: external HTTP/Webhook/MCP gateways are
-//! implemented as least-privilege user-space plugins (e.g. `plugins/http-gateway/`).
+//! External protocol bridges (such as HTTP/Webhook/MCP gateways) are implemented as
+//! least-privilege plugins (e.g. `plugins/http-gateway/`).
 
 pub mod dispatcher;
 pub mod transport;

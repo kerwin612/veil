@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Official least-privilege Veil plugin exposing a loopback HTTP/1.1 telemetry gateway (`127.0.0.1:17420`) over veil-sdk so Veil's kernel binds zero TCP ports."
+description = "Official least-privilege Veil plugin exposing a loopback HTTP/1.1 telemetry gateway (127.0.0.1:17420) over veil-sdk."
 
 [[bin]]
 name = "veil-plugin-http-gateway"
