@@ -65,10 +65,10 @@ Wait for the `CI` workflow on `main` to pass **3/3** (`windows-latest`, `ubuntu-
 
 ### Step 4 — Tag & Trigger Automated GitHub Release
 ```bash
-git tag -a vX.Y.Z -m "Veil vX.Y.Z"
+git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin vX.Y.Z
 ```
-Pushing `v*` automatically runs [.github/workflows/release.yml](.github/workflows/release.yml), which builds the workspace in release mode, packages the self-contained portable bundle via [scripts/package-windows.ps1](scripts/package-windows.ps1), computes `SHA256SUMS.txt`, and publishes the GitHub Release with auto-generated notes.
+Pushing `v*` automatically runs [.github/workflows/release.yml](.github/workflows/release.yml), which builds the workspace in release mode, packages the self-contained portable bundle via [scripts/package-windows.ps1](scripts/package-windows.ps1), computes `SHA256SUMS.txt`, and publishes the GitHub Release with uniform title **`vX.Y.Z`** (`name: ${{ github.ref_name }}`, never prefixed with `Veil `) and auto-generated notes.
 
 ### Step 5 — Post-Release Smoke Check
 1. Verify both `veil-vX.Y.Z-windows-x86_64.zip` and `SHA256SUMS.txt` are attached on the GitHub Releases page.
