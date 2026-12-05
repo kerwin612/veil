@@ -4,6 +4,13 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-06
+
+### Fixed
+- **Control Center Config Sync on Reload & Reopen (fixes #1)**: `VeilDaemon::reload_config()` (triggered by `veil config reload`, Tray "Reload Config", and the live `config.toml` file watcher) and `open_manager_window()` now re-sync all config-backed form fields (`blackout_after_mins`, `pulse_interval_mins`, `pulse_duration_secs`, `headline`, `idle_auto_lock_secs`, and global hotkeys) via `ManagerFormState::sync_from_config(&cfg)`, and hot-reload updated hotkeys — preventing stale defaults from showing in Screen Care or overwriting `config.toml` on Save.
+- **Safe Fallbacks on Form Save**: `SaveScreenCare` and `SaveLockBehavior` now fall back to the current effective `self.config` values instead of hardcoded defaults (`5/0/20` or `0`) if an input is temporarily invalid.
+- **Clean `veil quit` Exit Synchronization**: `veil quit` now waits until the daemon's IPC pipe closes (up to 3s) before returning, preventing an immediate restart (`veil quit` → `veil.exe`) from racing the single-instance guard against the exiting daemon.
+
 ## [0.2.2] - 2026-12-06
 
 ### Added — Full AI-Native Open Agent Ecosystem
