@@ -23,6 +23,16 @@ use veil_protocol::{
     PluginActionKind, PluginState, PluginStatusDto, SurfaceKind, WidgetItem,
 };
 
+/// Post-unlock action requested when prompting for a password while the workspace is locked
+/// (e.g. clicking Quit or Control Center from the system tray over Remote Desktop).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UnlockIntent {
+    #[default]
+    UnlockOnly,
+    OpenManager,
+    Quit,
+}
+
 /// Real-time events broadcast from `StateHub` to Surface Engine, IPC, and subscribed plugins.
 #[derive(Debug, Clone)]
 pub enum HubEvent {
@@ -34,6 +44,9 @@ pub enum HubEvent {
     },
     UnlockRequested {
         password: String,
+    },
+    RemoteUnlockRequested {
+        intent: UnlockIntent,
     },
     KeepAwakeChanged {
         enabled: bool,

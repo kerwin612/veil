@@ -572,6 +572,53 @@ pub fn styled_input<'a, M: Clone + 'a>(
         .into()
 }
 
+/// Custom recessed dark text input with explicit focus ID and Enter-to-submit support.
+pub fn styled_submit_input<'a, M: Clone + 'a>(
+    id: iced::widget::Id,
+    placeholder: &str,
+    value: &str,
+    pal: Palette,
+    secure: bool,
+    on_input: impl Fn(String) -> M + 'a,
+    on_submit: M,
+) -> Element<'a, M> {
+    text_input(placeholder, value)
+        .id(id)
+        .secure(secure)
+        .padding(Padding::from([10, 14]))
+        .size(13)
+        .font(if secure { FONT_MONO } else { Font::DEFAULT })
+        .style(move |_theme, status| {
+            let (bg, border_col, border_w) = match status {
+                text_input::Status::Active => (pal.input_bg, pal.border_subtle, 1.0),
+                text_input::Status::Hovered => (lighten(pal.input_bg, 0.02), pal.border, 1.0),
+                text_input::Status::Focused { .. } => (
+                    lighten(pal.input_bg, 0.03),
+                    with_alpha(pal.accent, 0.85),
+                    1.5,
+                ),
+                text_input::Status::Disabled => {
+                    (with_alpha(pal.input_bg, 0.5), pal.border_subtle, 1.0)
+                }
+            };
+            text_input::Style {
+                background: bg.into(),
+                border: Border {
+                    color: border_col,
+                    width: border_w,
+                    radius: 9.0.into(),
+                },
+                icon: pal.text_muted,
+                placeholder: pal.text_muted,
+                value: pal.text,
+                selection: with_alpha(pal.accent, 0.32),
+            }
+        })
+        .on_input(on_input)
+        .on_submit(on_submit)
+        .into()
+}
+
 /// Custom slim pill toggler matching Veil's obsidian/aurora/amber palette.
 pub fn styled_toggler<'a, M: 'a>(
     is_checked: bool,

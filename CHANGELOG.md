@@ -4,6 +4,9 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Added & Improved
+- **Lock-Aware Tray Menu & Remote Desktop Unlock Dialog**: While the physical screen is Ghost-Locked (hidden from screen capture/Remote Desktop via `WDA_EXCLUDEFROMCAPTURE`), the system tray menu and tooltip now dynamically switch to show `[LOCKED] Ghost Mode Active` and `Unlock Veil (Enter Password)...`. Clicking the tray, `Open Control Center (Unlock First)`, or `Quit Veil (Unlock First)` opens a sleek non-topmost **Remote Unlock** password dialog (stays behind the physical `HWND_TOPMOST` lock shield for passersby, while 100% visible & interactive in Remote Desktop) so you immediately see why actions are blocked and can unlock (or unlock & open / unlock & quit) directly from Remote Desktop without walking to the physical PC.
+
 ## [0.1.2] - 2026-12-05
 
 ### Fixed & Changed

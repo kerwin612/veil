@@ -4,7 +4,10 @@
 //! - All 3 OS surfaces (`Lock`, `Hud`, `Desktop`) with Free Drag/Resize Edit Mode,
 //!   persisted multi-monitor-clamped bounds, and live opacity updates
 
-use crate::design::{FONT_SEMIBOLD, Palette, build_app_icon_rgba, status_dot, with_alpha};
+use crate::design::{
+    ButtonTone, FONT_BOLD, FONT_SEMIBOLD, Palette, badge, build_app_icon_rgba, hairline,
+    status_dot, styled_button, styled_submit_input, veil_logo, with_alpha,
+};
 use crate::manager::{
     ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, render_manager,
 };
@@ -14,7 +17,7 @@ use crate::view::{SurfaceUiEvent, ViewContext, render_surface};
 use crate::watcher::spawn_config_watcher;
 use chrono::{Local, Utc};
 use iced::futures::SinkExt;
-use iced::widget::{button, column, container, mouse_area, row, space, text};
+use iced::widget::{button, column, container, mouse_area, operation, row, space, text};
 use iced::{
     Alignment, Border, Color, Element, Length, Padding, Point, Size, Subscription, Task, Theme,
     mouse, window,
@@ -27,8 +30,9 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use veil_core::{
-    AuthGate, HubEvent, HudAnchor, StateHub, SurfaceModuleConfig, UnlockVerdict, VeilConfig,
-    VeilTheme, default_desktop_modules, default_hud_modules, default_lock_modules, hash_password,
+    AuthGate, HubEvent, HudAnchor, StateHub, SurfaceModuleConfig, UnlockIntent, UnlockVerdict,
+    VeilConfig, VeilTheme, default_desktop_modules, default_hud_modules, default_lock_modules,
+    hash_password,
 };
 use veil_platform::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, SurfaceWindowPolicy,
@@ -56,6 +60,7 @@ pub struct DaemonRuntime {
 #[derive(Clone)]
 enum WindowRole {
     Manager,
+    RemoteUnlock,
     LockPreview {
         is_primary: bool,
         monitor_name: String,
@@ -73,6 +78,9 @@ enum Message {
     PhysicalKey(PhysicalKeyEvent),
     Manager(ManagerAction),
     SurfaceUi(SurfaceUiEvent),
+    RemoteUnlockInputChanged(String),
+    SubmitRemoteUnlock,
+    CloseRemoteUnlock,
     DragSurfaceWindow(window::Id),
     DragResizeSurfaceWindow(window::Id, window::Direction),
     FinishSurfaceEdit(SurfaceKind),
@@ -129,6 +137,10 @@ struct VeilDaemon {
     password_buf: String,
     feedback: String,
     feedback_is_error: bool,
+    remote_unlock_input: String,
+    remote_unlock_feedback: String,
+    remote_unlock_is_error: bool,
+    remote_unlock_intent: UnlockIntent,
     secure_desktop_seen: bool,
 
     watchdog: Option<ArmedWatchdog>,
@@ -258,6 +270,10 @@ impl VeilDaemon {
             password_buf: String::new(),
             feedback: "Ready".into(),
             feedback_is_error: false,
+            remote_unlock_input: String::new(),
+            remote_unlock_feedback: String::new(),
+            remote_unlock_is_error: false,
+            remote_unlock_intent: UnlockIntent::UnlockOnly,
             secure_desktop_seen: false,
             watchdog: None,
             input_gate: None,
@@ -316,6 +332,7 @@ impl VeilDaemon {
     fn title(&self, window: window::Id) -> String {
         match self.windows.get(&window) {
             Some(WindowRole::Manager) => "Veil Control Center".into(),
+            Some(WindowRole::RemoteUnlock) => "Veil · Unlock Required".into(),
             Some(WindowRole::LockPreview {
                 is_primary,
                 monitor_name,
@@ -367,6 +384,15 @@ impl VeilDaemon {
                     .dispatch_plugin_ui_action(plugin_id, action, serde_json::json!({}));
                 Task::none()
             }
+            Message::RemoteUnlockInputChanged(s) => {
+                self.remote_unlock_input = s;
+                Task::none()
+            }
+            Message::SubmitRemoteUnlock => {
+                let candidate = std::mem::take(&mut self.remote_unlock_input);
+                self.attempt_unlock_with_intent(&candidate, Some(self.remote_unlock_intent))
+            }
+            Message::CloseRemoteUnlock => self.close_remote_unlock_windows(),
             Message::DragSurfaceWindow(id) => window::drag(id),
             Message::DragResizeSurfaceWindow(id, dir) => window::drag_resize(id, dir),
             Message::FinishSurfaceEdit(surface) => self.set_surface_edit_mode(surface, false),
@@ -489,6 +515,15 @@ impl VeilDaemon {
                             Message::WindowConfigured(id)
                         })
                     }
+                    Some(WindowRole::RemoteUnlock) => Task::batch([
+                        window::run(id, move |win| {
+                            if let Ok(handle) = win.window_handle() {
+                                let _ = backend.style_app_window(handle.as_raw());
+                            }
+                            Message::WindowConfigured(id)
+                        }),
+                        operation::focus(remote_unlock_input_id()),
+                    ]),
                     None => Task::none(),
                 }
             }
@@ -499,6 +534,12 @@ impl VeilDaemon {
                     if self.capturing_window == Some(id) {
                         self.capturing_window = None;
                     }
+                    window::close(id)
+                }
+                Some(WindowRole::RemoteUnlock) => {
+                    self.windows.remove(&id);
+                    self.remote_unlock_input.clear();
+                    self.remote_unlock_is_error = false;
                     window::close(id)
                 }
                 _ => Task::none(),
@@ -544,6 +585,7 @@ impl VeilDaemon {
                 config_path: &self.config_path_display,
             })
             .map(Message::Manager),
+            Some(WindowRole::RemoteUnlock) => self.render_remote_unlock_dialog(),
             Some(WindowRole::LockPreview {
                 is_primary,
                 monitor_name,
@@ -1652,23 +1694,22 @@ impl VeilDaemon {
                 Task::none()
             }
             HubEvent::LockRequested { mode } => self.enter_lock(mode),
-            HubEvent::UnlockRequested { password } => self.attempt_unlock(&password),
+            HubEvent::UnlockRequested { password } => {
+                self.attempt_unlock_with_intent(&password, None)
+            }
+            HubEvent::RemoteUnlockRequested { intent } => self.open_remote_unlock_window(intent),
             HubEvent::OpenManagerRequested => {
                 if !self.locked {
                     self.open_manager_window()
                 } else {
-                    self.feedback = "Screen is locked — enter your password to unlock first".into();
-                    self.feedback_is_error = true;
-                    Task::none()
+                    self.open_remote_unlock_window(UnlockIntent::OpenManager)
                 }
             }
             HubEvent::PreviewLockRequested => {
                 if !self.locked {
                     self.open_lock_preview_window(true)
                 } else {
-                    self.feedback = "Screen is already locked".into();
-                    self.feedback_is_error = false;
-                    Task::none()
+                    self.open_remote_unlock_window(UnlockIntent::UnlockOnly)
                 }
             }
             HubEvent::SurfaceEditToggled { surface } => {
@@ -1764,7 +1805,7 @@ impl VeilDaemon {
             }
             PhysicalKeyEvent::Enter => {
                 let candidate = std::mem::take(&mut self.password_buf);
-                self.attempt_unlock(&candidate)
+                self.attempt_unlock_with_intent(&candidate, None)
             }
         }
     }
@@ -2089,7 +2130,11 @@ impl VeilDaemon {
         Task::batch(tasks)
     }
 
-    fn attempt_unlock(&mut self, candidate: &str) -> Task<Message> {
+    fn attempt_unlock_with_intent(
+        &mut self,
+        candidate: &str,
+        intent: Option<UnlockIntent>,
+    ) -> Task<Message> {
         if !self.locked {
             return Task::none();
         }
@@ -2101,25 +2146,31 @@ impl VeilDaemon {
         match verdict {
             UnlockVerdict::Accepted => {
                 info!("unlock password accepted");
-                self.exit_lock()
+                self.exit_lock_with_intent(intent)
             }
             UnlockVerdict::Rejected {
                 attempts,
                 cooldown_ms,
             } => {
-                self.feedback = format!(
+                let msg = format!(
                     "Invalid password (attempt {attempts}) · wait {:.1}s",
                     cooldown_ms as f64 / 1000.0
                 );
+                self.feedback = msg.clone();
                 self.feedback_is_error = true;
+                self.remote_unlock_feedback = msg;
+                self.remote_unlock_is_error = true;
                 Task::none()
             }
             UnlockVerdict::CooldownActive { remaining_ms } => {
-                self.feedback = format!(
+                let msg = format!(
                     "Too many attempts · wait {:.1}s",
                     remaining_ms as f64 / 1000.0
                 );
+                self.feedback = msg.clone();
                 self.feedback_is_error = true;
+                self.remote_unlock_feedback = msg;
+                self.remote_unlock_is_error = true;
                 Task::none()
             }
             UnlockVerdict::TriggerHardLock { attempts } => {
@@ -2127,18 +2178,25 @@ impl VeilDaemon {
                     attempts,
                     "max failed password attempts reached — triggering OS hard lock"
                 );
-                self.feedback = "Max attempts reached · engaging OS lock".into();
+                let msg = "Max attempts reached · engaging OS lock".to_string();
+                self.feedback = msg.clone();
                 self.feedback_is_error = true;
+                self.remote_unlock_feedback = msg;
+                self.remote_unlock_is_error = true;
                 let _ = self.backend.trigger_system_hard_lock();
                 Task::none()
             }
-            UnlockVerdict::NotConfigured => self.exit_lock(),
+            UnlockVerdict::NotConfigured => self.exit_lock_with_intent(intent),
         }
     }
 
-    fn exit_lock(&mut self) -> Task<Message> {
+    fn exit_lock_with_intent(&mut self, intent: Option<UnlockIntent>) -> Task<Message> {
         self.locked = false;
         self.password_buf.clear();
+        self.remote_unlock_input.clear();
+        self.remote_unlock_feedback.clear();
+        self.remote_unlock_is_error = false;
+        self.remote_unlock_intent = UnlockIntent::UnlockOnly;
 
         if let Some(wd) = self.watchdog.take() {
             wd.disarm();
@@ -2166,8 +2224,169 @@ impl VeilDaemon {
             .map(|(id, _)| window::close(id))
             .collect();
 
-        let restore_task = self.sync_unlocked_surfaces();
-        Task::batch(close_tasks).chain(restore_task)
+        if intent == Some(UnlockIntent::Quit) {
+            self.hub.emit(HubEvent::ShutdownRequested);
+            return Task::batch(close_tasks).chain(self.perform_shutdown());
+        }
+
+        let mut after_tasks = vec![self.sync_unlocked_surfaces()];
+        if intent == Some(UnlockIntent::OpenManager) {
+            after_tasks.push(self.open_manager_window());
+        }
+        Task::batch(close_tasks).chain(Task::batch(after_tasks))
+    }
+
+    fn open_remote_unlock_window(&mut self, intent: UnlockIntent) -> Task<Message> {
+        if !self.locked {
+            return match intent {
+                UnlockIntent::UnlockOnly => Task::none(),
+                UnlockIntent::OpenManager => self.open_manager_window(),
+                UnlockIntent::Quit => {
+                    self.hub.emit(HubEvent::ShutdownRequested);
+                    self.perform_shutdown()
+                }
+            };
+        }
+
+        self.remote_unlock_intent = intent;
+        self.remote_unlock_input.clear();
+        self.remote_unlock_is_error = false;
+        let prompt_msg = match intent {
+            UnlockIntent::UnlockOnly => "Enter your password to unlock this workspace.",
+            UnlockIntent::OpenManager => {
+                "Screen is locked — enter your password to unlock and open Control Center."
+            }
+            UnlockIntent::Quit => {
+                "Cannot quit while locked — enter your password to unlock and quit Veil."
+            }
+        };
+        self.remote_unlock_feedback = prompt_msg.into();
+        self.feedback = prompt_msg.into();
+        self.feedback_is_error = intent == UnlockIntent::Quit;
+
+        for (&id, role) in &self.windows {
+            if matches!(role, WindowRole::RemoteUnlock) {
+                return Task::batch([
+                    window::gain_focus(id),
+                    operation::focus(remote_unlock_input_id()),
+                ]);
+            }
+        }
+
+        // Normal Z-order (NOT AlwaysOnTop) and NO WDA_EXCLUDEFROMCAPTURE:
+        // - Behind the physical HWND_TOPMOST lock shield on the local monitor (safe against passersby).
+        // - 100% visible & interactive over Remote Desktop where the Ghost lock shield is excluded.
+        let settings = window::Settings {
+            size: Size::new(450.0, 268.0),
+            position: window::Position::Centered,
+            decorations: true,
+            transparent: false,
+            resizable: false,
+            level: window::Level::Normal,
+            icon: window::icon::from_rgba(build_app_icon_rgba(32), 32, 32).ok(),
+            exit_on_close_request: false,
+            ..Default::default()
+        };
+        let (id, task) = window::open(settings);
+        self.windows.insert(id, WindowRole::RemoteUnlock);
+        task.map(Message::WindowOpened)
+    }
+
+    fn close_remote_unlock_windows(&mut self) -> Task<Message> {
+        self.remote_unlock_input.clear();
+        self.remote_unlock_is_error = false;
+        let ids: Vec<window::Id> = self
+            .windows
+            .iter()
+            .filter_map(|(&id, role)| matches!(role, WindowRole::RemoteUnlock).then_some(id))
+            .collect();
+        for id in &ids {
+            self.windows.remove(id);
+        }
+        Task::batch(ids.into_iter().map(window::close))
+    }
+
+    fn render_remote_unlock_dialog(&self) -> Element<'_, Message> {
+        let pal = Palette::from_theme(&self.theme);
+        let mode_badge = match self.lock_mode {
+            LockMode::Ghost => badge("GHOST LOCK", pal.warn),
+            LockMode::Strict => badge("STRICT LOCK", pal.danger),
+        };
+        let (submit_label, submit_tone) = match self.remote_unlock_intent {
+            UnlockIntent::UnlockOnly => ("Unlock", ButtonTone::Primary),
+            UnlockIntent::OpenManager => ("Unlock & Open", ButtonTone::Primary),
+            UnlockIntent::Quit => ("Unlock & Quit", ButtonTone::Danger),
+        };
+
+        let header = row![
+            veil_logo(pal, 28.0),
+            column![
+                row![
+                    text("Veil is Locked")
+                        .size(16)
+                        .font(FONT_BOLD)
+                        .color(pal.text),
+                    mode_badge,
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                text("Physical screen is veiled · Remote Desktop prompt")
+                    .size(11)
+                    .color(pal.text_muted),
+            ]
+            .spacing(2),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+
+        let status_color = if self.remote_unlock_is_error {
+            pal.danger
+        } else {
+            pal.text_secondary
+        };
+
+        let input = styled_submit_input(
+            remote_unlock_input_id(),
+            "Enter unlock password...",
+            &self.remote_unlock_input,
+            pal,
+            true,
+            Message::RemoteUnlockInputChanged,
+            Message::SubmitRemoteUnlock,
+        );
+
+        let actions = row![
+            space().width(Length::Fill),
+            styled_button("Cancel", ButtonTone::Ghost, pal, Message::CloseRemoteUnlock,),
+            styled_button(submit_label, submit_tone, pal, Message::SubmitRemoteUnlock),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        let content = column![
+            header,
+            hairline(pal),
+            text(self.remote_unlock_feedback.as_str())
+                .size(13)
+                .color(status_color),
+            input,
+            space().height(Length::Fill),
+            actions,
+        ]
+        .spacing(14)
+        .padding(22)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+        container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(pal.canvas.into()),
+                ..Default::default()
+            })
+            .into()
     }
 
     fn reload_config(&mut self) -> Task<Message> {
@@ -2462,6 +2681,10 @@ fn build_key_stream(data: &KeySubData) -> impl iced::futures::Stream<Item = Mess
             std::future::pending::<()>().await;
         }
     })
+}
+
+fn remote_unlock_input_id() -> iced::widget::Id {
+    iced::widget::Id::new("remote-unlock-password")
 }
 
 #[cfg(test)]

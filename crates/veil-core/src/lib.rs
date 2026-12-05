@@ -18,5 +18,5 @@ pub use config::{
     SecondaryMonitorMode, SecurityConfig, SurfaceModuleConfig, SurfacesConfig, VeilConfig,
     default_desktop_modules, default_hud_modules, default_lock_modules,
 };
-pub use hub::{HubEvent, StateHub};
+pub use hub::{HubEvent, StateHub, UnlockIntent};
 pub use theme::{Rgba, VeilTheme};

@@ -10,9 +10,9 @@ use std::time::Duration;
 use tracing::{info, warn};
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
 };
-use veil_core::{HubEvent, StateHub};
+use veil_core::{HubEvent, StateHub, UnlockIntent};
 use veil_protocol::{HotkeyStatusDto, LockMode, SurfaceKind};
 
 pub struct TrayHotkeys {
@@ -28,17 +28,57 @@ struct BoundHotkeys {
     desktop: Option<HotKey>,
 }
 
-/// Spawn a dedicated background thread hosting the OS tray icon and hot-reloadable global hotkeys.
-pub fn spawn_tray_and_hotkey(hub: StateHub, hotkeys: TrayHotkeys, default_mode: LockMode) {
-    let _ = thread::Builder::new()
-        .name("veil-tray".into())
-        .spawn(move || {
-            run_tray_thread(hub, hotkeys, default_mode);
-        });
+struct TrayMenuIds {
+    unlock_now: Option<MenuId>,
+    open_manager: MenuId,
+    preview_lock: Option<MenuId>,
+    lock_ghost: Option<MenuId>,
+    lock_strict: Option<MenuId>,
+    toggle_hud: Option<MenuId>,
+    edit_hud: Option<MenuId>,
+    toggle_desktop: Option<MenuId>,
+    edit_desktop: Option<MenuId>,
+    toggle_awake: Option<MenuId>,
+    reload: Option<MenuId>,
+    quit: MenuId,
 }
 
-fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: LockMode) {
+fn build_tray_menu(locked: bool, lock_mode: LockMode) -> (Menu, TrayMenuIds, String) {
     let menu = Menu::new();
+    if locked {
+        let mode_label = match lock_mode {
+            LockMode::Ghost => "Ghost Mode",
+            LockMode::Strict => "Strict Mode",
+        };
+        let status_item = MenuItem::new(format!("[LOCKED] {mode_label} Active"), false, None);
+        let item_unlock_now = MenuItem::new("Unlock Veil (Enter Password)...", true, None);
+        let item_open_manager = MenuItem::new("Open Control Center (Unlock First)", true, None);
+        let item_quit = MenuItem::new("Quit Veil (Unlock First)", true, None);
+
+        let _ = menu.append(&status_item);
+        let _ = menu.append(&item_unlock_now);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&item_open_manager);
+        let _ = menu.append(&item_quit);
+
+        let ids = TrayMenuIds {
+            unlock_now: Some(item_unlock_now.id().clone()),
+            open_manager: item_open_manager.id().clone(),
+            preview_lock: None,
+            lock_ghost: None,
+            lock_strict: None,
+            toggle_hud: None,
+            edit_hud: None,
+            toggle_desktop: None,
+            edit_desktop: None,
+            toggle_awake: None,
+            reload: None,
+            quit: item_quit.id().clone(),
+        };
+        let tooltip = format!("Veil · LOCKED ({mode_label}) · Click to Unlock");
+        return (menu, ids, tooltip);
+    }
+
     let item_open_manager = MenuItem::new("Open Veil Control Center", true, None);
     let item_preview_lock = MenuItem::new("Safe Preview Lock Screen", true, None);
     let item_lock_ghost = MenuItem::new("Lock Screen (Ghost Mode)", true, None);
@@ -72,11 +112,44 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&item_quit);
 
+    let ids = TrayMenuIds {
+        unlock_now: None,
+        open_manager: item_open_manager.id().clone(),
+        preview_lock: Some(item_preview_lock.id().clone()),
+        lock_ghost: Some(item_lock_ghost.id().clone()),
+        lock_strict: Some(item_lock_strict.id().clone()),
+        toggle_hud: Some(item_toggle_hud.id().clone()),
+        edit_hud: Some(item_edit_hud.id().clone()),
+        toggle_desktop: Some(item_toggle_desktop.id().clone()),
+        edit_desktop: Some(item_edit_desktop.id().clone()),
+        toggle_awake: Some(item_toggle_awake.id().clone()),
+        reload: Some(item_reload.id().clone()),
+        quit: item_quit.id().clone(),
+    };
+    let tooltip = "Veil · Left-click for Control Center · Right-click for Menu".to_string();
+    (menu, ids, tooltip)
+}
+
+/// Spawn a dedicated background thread hosting the OS tray icon and hot-reloadable global hotkeys.
+pub fn spawn_tray_and_hotkey(hub: StateHub, hotkeys: TrayHotkeys, default_mode: LockMode) {
+    let _ = thread::Builder::new()
+        .name("veil-tray".into())
+        .spawn(move || {
+            run_tray_thread(hub, hotkeys, default_mode);
+        });
+}
+
+fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: LockMode) {
+    let initial_status = hub.status();
+    let mut last_locked = initial_status.locked;
+    let mut last_lock_mode = initial_status.lock_mode;
+    let (initial_menu, mut ids, initial_tooltip) = build_tray_menu(last_locked, last_lock_mode);
+
     let icon = build_shield_icon();
-    let _tray = match TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
+    let tray = match TrayIconBuilder::new()
+        .with_menu(Box::new(initial_menu))
         .with_menu_on_left_click(false)
-        .with_tooltip("Veil · Left-click for Control Center · Right-click for Menu")
+        .with_tooltip(initial_tooltip)
         .with_icon(icon)
         .build()
     {
@@ -99,6 +172,20 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
     loop {
         #[cfg(target_os = "windows")]
         pump_windows_messages();
+
+        // Sync tray menu & tooltip immediately whenever lock state changes so Remote Desktop
+        // users clearly see when the physical screen is Ghost-Locked.
+        let cur_status = hub.status();
+        if cur_status.locked != last_locked || cur_status.lock_mode != last_lock_mode {
+            last_locked = cur_status.locked;
+            last_lock_mode = cur_status.lock_mode;
+            let (next_menu, next_ids, next_tooltip) = build_tray_menu(last_locked, last_lock_mode);
+            ids = next_ids;
+            if let Some(t) = tray.as_ref() {
+                t.set_menu(Some(Box::new(next_menu)));
+                let _ = t.set_tooltip(Some(next_tooltip));
+            }
+        }
 
         // Check for hot-reloadable shortcut updates from Control Center.
         loop {
@@ -133,46 +220,65 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
                 ..
             } = ev
             {
-                hub.emit(HubEvent::OpenManagerRequested);
+                if hub.is_locked() {
+                    hub.emit(HubEvent::RemoteUnlockRequested {
+                        intent: UnlockIntent::OpenManager,
+                    });
+                } else {
+                    hub.emit(HubEvent::OpenManagerRequested);
+                }
             }
         }
 
         while let Ok(ev) = menu_rx.try_recv() {
-            if ev.id == item_open_manager.id() {
-                hub.emit(HubEvent::OpenManagerRequested);
-            } else if ev.id == item_preview_lock.id() {
+            if ids.unlock_now.as_ref().is_some_and(|id| *id == ev.id) {
+                hub.emit(HubEvent::RemoteUnlockRequested {
+                    intent: UnlockIntent::UnlockOnly,
+                });
+            } else if ev.id == ids.open_manager {
+                if hub.is_locked() {
+                    hub.emit(HubEvent::RemoteUnlockRequested {
+                        intent: UnlockIntent::OpenManager,
+                    });
+                } else {
+                    hub.emit(HubEvent::OpenManagerRequested);
+                }
+            } else if ids.preview_lock.as_ref().is_some_and(|id| *id == ev.id) {
                 hub.emit(HubEvent::PreviewLockRequested);
-            } else if ev.id == item_lock_ghost.id() {
+            } else if ids.lock_ghost.as_ref().is_some_and(|id| *id == ev.id) {
                 hub.emit(HubEvent::LockRequested {
                     mode: LockMode::Ghost,
                 });
-            } else if ev.id == item_lock_strict.id() {
+            } else if ids.lock_strict.as_ref().is_some_and(|id| *id == ev.id) {
                 hub.emit(HubEvent::LockRequested {
                     mode: LockMode::Strict,
                 });
-            } else if ev.id == item_toggle_hud.id() {
+            } else if ids.toggle_hud.as_ref().is_some_and(|id| *id == ev.id) {
                 let current = hub.status().hud_enabled;
                 hub.set_surface_enabled(SurfaceKind::Hud, !current);
-            } else if ev.id == item_edit_hud.id() {
+            } else if ids.edit_hud.as_ref().is_some_and(|id| *id == ev.id) {
                 hub.emit(HubEvent::SurfaceEditToggled {
                     surface: SurfaceKind::Hud,
                 });
-            } else if ev.id == item_toggle_desktop.id() {
+            } else if ids.toggle_desktop.as_ref().is_some_and(|id| *id == ev.id) {
                 let current = hub.status().desktop_enabled;
                 hub.set_surface_enabled(SurfaceKind::Desktop, !current);
-            } else if ev.id == item_edit_desktop.id() {
+            } else if ids.edit_desktop.as_ref().is_some_and(|id| *id == ev.id) {
                 hub.emit(HubEvent::SurfaceEditToggled {
                     surface: SurfaceKind::Desktop,
                 });
-            } else if ev.id == item_toggle_awake.id() {
+            } else if ids.toggle_awake.as_ref().is_some_and(|id| *id == ev.id) {
                 let current = hub.status().keep_awake;
                 hub.set_keep_awake(!current);
-            } else if ev.id == item_reload.id() {
+            } else if ids.reload.as_ref().is_some_and(|id| *id == ev.id) {
                 hub.emit(HubEvent::ConfigReloadRequested);
-            } else if ev.id == item_quit.id() {
-                let was_locked = hub.is_locked();
-                hub.emit(HubEvent::ShutdownRequested);
-                if !was_locked {
+            } else if ev.id == ids.quit {
+                if hub.is_locked() {
+                    hub.emit(HubEvent::RemoteUnlockRequested {
+                        intent: UnlockIntent::Quit,
+                    });
+                } else {
+                    hub.emit(HubEvent::ShutdownRequested);
                     return;
                 }
             }
