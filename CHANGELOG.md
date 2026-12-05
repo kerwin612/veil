@@ -4,6 +4,8 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-06
+
 ### Added — Full AI-Native Open Agent Ecosystem
 - **Self-Discoverable `http-gateway` (`GET /api/v1/guide` & `POST /api/v1/stage`)**: Any AI agent or script can query `/api/v1/guide` to discover all HTTP endpoints, all 24 declarative `LayoutNode` primitives, standard Bus namespaces (`stage`, `terminal`, `notice`, `ticker`), plugin authoring manifests (`[[layouts]]`, `[[modules]]`, `[[controls]]`), and CLI commands; `POST /api/v1/stage` provides a zero-boilerplate Live Stage broadcast shortcut (still strictly least-privilege `bus.publish`).
 - **Complete AI-Native Veil Skill (`integrations/skills/veil/SKILL.md`)**: Openly teaches every AI agent how to broadcast Live Stage spotlights & dynamic sandboxed JSON cards, author custom zero-code or executable Veil plugins with native GUI `[[controls]]`, and configure N-monitor lock screens, HUD, Desktop boards, themes, and OLED Screen Care.
