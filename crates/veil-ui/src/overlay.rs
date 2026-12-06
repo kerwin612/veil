@@ -500,19 +500,15 @@ impl<Message> canvas::Program<Message> for OverlayCanvasProgram {
                         .step(Some((p.x, p.y)), true, Instant::now(), spacing, ttl);
                 }
             }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
-                if local.active {
-                    let pos = cursor
-                        .position_in(bounds)
-                        .map(|p| (p.x, p.y))
-                        .or(local.state.pointer);
-                    local.state.step(pos, false, Instant::now(), spacing, ttl);
-                }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if local.active => {
+                let pos = cursor
+                    .position_in(bounds)
+                    .map(|p| (p.x, p.y))
+                    .or(local.state.pointer);
+                local.state.step(pos, false, Instant::now(), spacing, ttl);
             }
-            Event::Mouse(mouse::Event::CursorLeft) => {
-                if local.active {
-                    local.state.step(None, false, Instant::now(), spacing, ttl);
-                }
+            Event::Mouse(mouse::Event::CursorLeft) if local.active => {
+                local.state.step(None, false, Instant::now(), spacing, ttl);
             }
             _ => {}
         }
