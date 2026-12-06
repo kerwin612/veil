@@ -311,6 +311,7 @@ pub enum IpcRequest {
         id: String,
     },
     ClearCompletedAgents,
+    ClearAllAgents,
     UpsertWidget {
         widget: WidgetItem,
     },
@@ -337,6 +338,7 @@ pub enum IpcRequest {
         id: String,
     },
     ListLayouts,
+    ListModules,
     /// Explicit user arbitration: bind a surface slot to a registered layout ID.
     SetActiveLayout {
         surface: SurfaceKind,
@@ -350,7 +352,7 @@ pub enum IpcRequest {
         action: PluginActionKind,
     },
     ReloadConfig,
-    /// Capture a GPU screenshot of `lock`, `hud`, or `desktop` (saved to Pictures/Veil & clipboard).
+    /// Capture a GPU screenshot of `lock`, `hud`, or `desktop` (saved to Pictures/Veil & optionally clipboard).
     CaptureSurface {
         surface: SurfaceKind,
         #[serde(default)]
@@ -359,6 +361,8 @@ pub enum IpcRequest {
         card_style: bool,
         #[serde(default = "default_true_ipc")]
         watermark: bool,
+        #[serde(default = "default_true_ipc")]
+        copy_to_clipboard: bool,
     },
     Shutdown,
 }
@@ -398,8 +402,18 @@ pub enum IpcResponse {
         layouts: Vec<LayoutSummaryDto>,
         active: ActiveLayoutsDto,
     },
+    Modules {
+        modules: Vec<ModuleSummaryDto>,
+    },
     Plugins {
         plugins: Vec<PluginStatusDto>,
+    },
+    CaptureResult {
+        path: String,
+        width: u32,
+        height: u32,
+        rendered_at: String,
+        copied_to_clipboard: bool,
     },
     Error {
         code: String,

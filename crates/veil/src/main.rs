@@ -92,6 +92,11 @@ enum Commands {
         #[command(subcommand)]
         action: LayoutAction,
     },
+    /// Discover registered composable surface modules (`builtin:*` and `<plugin>:<id>`).
+    Module {
+        #[command(subcommand)]
+        action: ModuleAction,
+    },
     /// Manage microkernel plugins (`list`, `enable`, `disable`, `restart`, `dir`).
     Plugin {
         #[command(subcommand)]
@@ -146,15 +151,19 @@ enum Commands {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// Push sample Agent cards, widgets, custom channels, and logs to preview surfaces.
-    Demo,
+    /// Push sample Agent cards, widgets, custom channels, and logs (all auto-expire after 5m), or clear them with `--clear`.
+    Demo {
+        /// Remove demo agents, widgets, and demo channel entries without touching live telemetry.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Run environment, multi-monitor, Ghost Overlay, and Watchdog diagnostics.
     Doctor {
         /// Also verify dual-process Watchdog kill fallback using a safe dry-run marker.
         #[arg(long)]
         verify_watchdog: bool,
     },
-    /// Capture a GPU screenshot of `lock`, `hud`, or `desktop` (saved to Pictures/Veil & clipboard).
+    /// Capture a GPU screenshot of `lock`, `hud`, or `desktop` (saved to Pictures/Veil & optionally clipboard).
     Capture {
         #[arg(value_enum, default_value_t = CliSurfaceKind::Lock)]
         surface: CliSurfaceKind,
@@ -167,6 +176,9 @@ enum Commands {
         /// Omit the Veil footer watermark on Share Cards.
         #[arg(long)]
         no_watermark: bool,
+        /// Do not copy the captured screenshot to the OS clipboard (recommended for automated scripts/agents).
+        #[arg(long)]
+        no_clipboard: bool,
         /// Optional path to also copy the captured PNG file.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -206,6 +218,15 @@ enum LayoutAction {
         layout_id: String,
         #[arg(long, value_enum, default_value_t = CliMonitorRole::Primary)]
         role: CliMonitorRole,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ModuleAction {
+    /// List all registered composable modules (`builtin:*` and plugin `[[modules]]`).
+    List {
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -291,8 +312,15 @@ enum StageAction {
 
 #[derive(Subcommand, Debug)]
 enum AgentAction {
-    Remove { id: String },
-    Clear,
+    Remove {
+        id: String,
+    },
+    /// Clear completed/failed/stale agents (default); pass `--all` to remove active/waiting/pinned agents too.
+    Clear {
+        /// Also remove running, waiting, and pinned agents.
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -330,6 +358,13 @@ enum ConfigAction {
     Path,
     Show,
     Reload,
+    /// Set a validated scalar setting in `config.toml` (e.g. `display.pulse_interval_mins 10`) and reload live daemon.
+    Set {
+        /// Dotted key in `<section>.<field>` format (e.g. `general.launch_at_startup`, `display.screen_care_mode`).
+        key: String,
+        /// New value (booleans, numbers, or strings).
+        value: String,
+    },
     ExportTheme {
         #[arg(default_value = "obsidian")]
         preset: String,
@@ -836,6 +871,27 @@ async fn run_cli_command(
                 }
             }
         },
+        Commands::Module { action } => match action {
+            ModuleAction::List { json } => {
+                let resp = send_request(&pipe, IpcRequest::ListModules, token).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                } else if let IpcResponse::Modules { modules } = resp {
+                    if modules.is_empty() {
+                        println!("No modules registered.");
+                    } else {
+                        for m in modules {
+                            println!(
+                                "{:<26} [{}] {} — {}",
+                                m.id, m.provider, m.name, m.description
+                            );
+                        }
+                    }
+                } else {
+                    print_response(resp)?;
+                }
+            }
+        },
         Commands::Plugin { action } => match action {
             PluginAction::Dir => {
                 let dir = config_path
@@ -852,9 +908,24 @@ async fn run_cli_command(
                         println!("No plugins discovered.");
                     } else {
                         for p in plugins {
+                            let controls_summary = if p.controls.is_empty() {
+                                String::new()
+                            } else {
+                                let names: Vec<String> = p
+                                    .controls
+                                    .iter()
+                                    .map(|c| format!("{}({}/{})", c.id, c.namespace, c.entry_key))
+                                    .collect();
+                                format!(" · controls=[{}]", names.join(", "))
+                            };
                             println!(
-                                "{:<18} [{:?}] v{} · perms={:?} · layouts={:?}",
-                                p.id, p.state, p.version, p.permissions, p.provided_layouts
+                                "{:<18} [{:?}] v{} · perms={:?} · layouts={:?}{}",
+                                p.id,
+                                p.state,
+                                p.version,
+                                p.permissions,
+                                p.provided_layouts,
+                                controls_summary
                             );
                             if let Some(err) = p.last_error {
                                 println!("  last_error: {err}");
@@ -1122,7 +1193,8 @@ async fn run_cli_command(
         Commands::Agent { action } => {
             let req = match action {
                 AgentAction::Remove { id } => IpcRequest::RemoveAgent { id },
-                AgentAction::Clear => IpcRequest::ClearCompletedAgents,
+                AgentAction::Clear { all: true } => IpcRequest::ClearAllAgents,
+                AgentAction::Clear { all: false } => IpcRequest::ClearCompletedAgents,
             };
             let resp = send_request(&pipe, req, token).await?;
             print_response(resp)?;
@@ -1206,6 +1278,14 @@ async fn run_cli_command(
                 let resp = send_request(&pipe, IpcRequest::ReloadConfig, token).await?;
                 print_response(resp)?;
             }
+            ConfigAction::Set { key, value } => {
+                let updated = apply_config_set(&cfg, &key, &value)?;
+                updated.save(config_path)?;
+                println!("Updated `{key}` in {}", config_path.display());
+                if let Ok(resp) = send_request(&pipe, IpcRequest::ReloadConfig, token).await {
+                    let _ = print_response(resp);
+                }
+            }
             ConfigAction::ExportTheme { preset } => {
                 let theme = VeilTheme::resolve(&preset, None);
                 let content = toml::to_string_pretty(&theme)?;
@@ -1213,9 +1293,16 @@ async fn run_cli_command(
                 println!("Exported `{preset}` theme to {}", theme_path.display());
             }
         },
-        Commands::Demo => {
-            push_demo_data(&pipe, token).await?;
-            println!("Demo agents, widgets, custom channels, and logs pushed to Veil.");
+        Commands::Demo { clear } => {
+            if clear {
+                let removed = clear_demo_data_cli(&pipe, token).await?;
+                println!("OK: cleared {removed} demo entries (live telemetry untouched).");
+            } else {
+                push_demo_data(&pipe, token).await?;
+                println!(
+                    "Demo agents, widgets, custom channels, and logs pushed to Veil (TTL 5m; run `veil demo --clear` to remove early)."
+                );
+            }
         }
         Commands::Doctor { verify_watchdog } => {
             run_doctor(&cfg, config_path, verify_watchdog).await?;
@@ -1225,16 +1312,9 @@ async fn run_cli_command(
             secondary,
             raw,
             no_watermark,
+            no_clipboard,
             out,
         } => {
-            let shots_dir = veil_ui::share::screenshots_dir(config_path);
-            let before_files: std::collections::HashSet<PathBuf> = std::fs::read_dir(&shots_dir)
-                .ok()
-                .into_iter()
-                .flatten()
-                .filter_map(|e| e.ok().map(|x| x.path()))
-                .collect();
-
             let resp = send_request(
                 &pipe,
                 IpcRequest::CaptureSurface {
@@ -1242,60 +1322,48 @@ async fn run_cli_command(
                     secondary,
                     card_style: !raw,
                     watermark: !no_watermark,
+                    copy_to_clipboard: !no_clipboard,
                 },
                 token,
             )
             .await?;
 
-            if let IpcResponse::Error { code, message } = resp {
-                bail!("daemon error [{code}]: {message}");
-            }
-
-            let mut saved_path: Option<PathBuf> = None;
-            for _ in 0..30 {
-                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-                if let Ok(entries) = std::fs::read_dir(&shots_dir) {
-                    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-                    for entry in entries.flatten() {
-                        let p = entry.path();
-                        if before_files.contains(&p)
-                            || p.extension().and_then(|e| e.to_str()) != Some("png")
+            match resp {
+                IpcResponse::CaptureResult {
+                    path,
+                    width,
+                    height,
+                    rendered_at,
+                    copied_to_clipboard,
+                } => {
+                    let clip_tag = if copied_to_clipboard {
+                        "clipboard=copied"
+                    } else {
+                        "clipboard=off"
+                    };
+                    if let Some(dest) = out {
+                        if let Some(parent) = dest.parent()
+                            && !parent.as_os_str().is_empty()
                         {
-                            continue;
+                            let _ = std::fs::create_dir_all(parent);
                         }
-                        if let Ok(meta) = entry.metadata()
-                            && meta.len() > 0
-                            && let Ok(mtime) = meta.modified()
-                            && newest.as_ref().is_none_or(|(t, _)| mtime > *t)
-                        {
-                            newest = Some((mtime, p));
-                        }
-                    }
-                    if let Some((_, p)) = newest {
-                        saved_path = Some(p);
-                        break;
+                        std::fs::copy(&path, &dest).with_context(|| {
+                            format!("failed to copy shot to {}", dest.display())
+                        })?;
+                        println!(
+                            "OK: {path} (copied to {}, {width}x{height}, rendered {rendered_at}, {clip_tag})",
+                            dest.display()
+                        );
+                    } else {
+                        println!(
+                            "OK: {path} ({width}x{height}, rendered {rendered_at}, {clip_tag})"
+                        );
                     }
                 }
-            }
-
-            if let Some(path) = saved_path {
-                if let Some(dest) = out {
-                    if let Some(parent) = dest.parent()
-                        && !parent.as_os_str().is_empty()
-                    {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    std::fs::copy(&path, &dest)
-                        .with_context(|| format!("failed to copy shot to {}", dest.display()))?;
-                    println!("OK: {} (copied to {})", path.display(), dest.display());
-                } else {
-                    println!("OK: {}", path.display());
+                IpcResponse::Error { code, message } => {
+                    bail!("daemon error [{code}]: {message}");
                 }
-            } else {
-                println!(
-                    "OK: capture scheduled (check {}; ensure HUD/Desktop is enabled before capturing)",
-                    shots_dir.display()
-                );
+                other => print_response(other)?,
             }
         }
         Commands::Quit => {
@@ -1331,7 +1399,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
             progress: Some(72.0),
             step: Some("Running integration test suite (41/57 passed)...".into()),
             tags: vec!["rust".into(), "backend".into()],
-            ttl_secs: Some(600),
+            ttl_secs: Some(300),
             pinned: true,
             started_at: Utc::now(),
             updated_at: Utc::now(),
@@ -1344,7 +1412,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
             progress: Some(88.0),
             step: Some("Checkout modal ready — waiting for human confirmation".into()),
             tags: vec!["gui".into(), "qa".into()],
-            ttl_secs: None,
+            ttl_secs: Some(300),
             pinned: false,
             started_at: Utc::now(),
             updated_at: Utc::now(),
@@ -1357,7 +1425,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
             progress: Some(100.0),
             step: Some("Indexed 14,820 chunks in 38s".into()),
             tags: vec!["rag".into()],
-            ttl_secs: None,
+            ttl_secs: Some(300),
             pinned: false,
             started_at: Utc::now(),
             updated_at: Utc::now(),
@@ -1377,7 +1445,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
             progress: Some(59.2),
             tone: WidgetTone::Info,
             priority: 20,
-            ttl_secs: None,
+            ttl_secs: Some(300),
             updated_at: Utc::now(),
         },
         WidgetItem {
@@ -1388,7 +1456,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
             progress: None,
             tone: WidgetTone::Success,
             priority: 10,
-            ttl_secs: None,
+            ttl_secs: Some(300),
             updated_at: Utc::now(),
         },
     ];
@@ -1402,8 +1470,8 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
         IpcRequest::PublishChannel {
             entry: ChannelEntry {
                 namespace: "agent-radar".into(),
-                key: "host_cpu".into(),
-                value: serde_json::json!("24%"),
+                key: "demo_status".into(),
+                value: serde_json::json!("active"),
                 ttl_secs: Some(300),
                 updated_at: Utc::now(),
             },
@@ -1427,6 +1495,157 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
     .await?;
 
     Ok(())
+}
+
+async fn clear_demo_data_cli(pipe: &str, token: Option<String>) -> Result<usize> {
+    let mut removed = 0usize;
+    for id in ["claude-code-1", "cua-browser-1", "index-sync"] {
+        if matches!(
+            send_request(
+                pipe,
+                IpcRequest::RemoveAgent { id: id.into() },
+                token.clone()
+            )
+            .await?,
+            IpcResponse::Ok { .. }
+        ) {
+            removed += 1;
+        }
+    }
+    for id in ["gpu-vram", "tokens"] {
+        if matches!(
+            send_request(
+                pipe,
+                IpcRequest::RemoveWidget { id: id.into() },
+                token.clone()
+            )
+            .await?,
+            IpcResponse::Ok { .. }
+        ) {
+            removed += 1;
+        }
+    }
+    for key in ["demo_status", "host_cpu"] {
+        if matches!(
+            send_request(
+                pipe,
+                IpcRequest::RemoveChannel {
+                    namespace: "agent-radar".into(),
+                    key: key.into(),
+                },
+                token.clone(),
+            )
+            .await?,
+            IpcResponse::Ok { .. }
+        ) {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}
+
+/// Apply a schema-validated scalar mutation (`<section>.<field> <value>`) to `VeilConfig`.
+/// Rejects unknown sections/keys and invalid value types before saving.
+fn apply_config_set(cfg: &VeilConfig, dotted_key: &str, raw_value: &str) -> Result<VeilConfig> {
+    let Some((section, field)) = dotted_key.split_once('.') else {
+        bail!("key must be in `<section>.<field>` format (e.g. `display.pulse_interval_mins`)");
+    };
+    if field.contains('.') {
+        bail!(
+            "nested tables/arrays like `{dotted_key}` should be edited directly in config.toml (`veil config path`)"
+        );
+    }
+    let mut doc = toml::Value::try_from(cfg).context("failed to serialize current config")?;
+    let root = doc
+        .as_table_mut()
+        .context("config root is not a TOML table")?;
+    let Some(sec_val) = root.get_mut(section) else {
+        let mut secs: Vec<&str> = root.keys().map(String::as_str).collect();
+        secs.sort();
+        bail!(
+            "unknown config section `{section}` (available: {})",
+            secs.join(", ")
+        );
+    };
+    let sec_table = sec_val
+        .as_table_mut()
+        .with_context(|| format!("section `{section}` is not a table"))?;
+
+    // Build default schema table to also recognize Option<T> fields whose current value is None
+    // (TOML omits None fields on serialization).
+    let existing = sec_table.get(field).cloned();
+    if existing.is_none() {
+        let optional_allowed = matches!(
+            (section, field),
+            ("security", "password_hash")
+                | ("ipc", "auth_token")
+                | ("surfaces", "hud_x")
+                | ("surfaces", "hud_y")
+                | ("surfaces", "desktop_x")
+                | ("surfaces", "desktop_y")
+        );
+        if !optional_allowed {
+            let mut keys: Vec<&str> = sec_table.keys().map(String::as_str).collect();
+            keys.sort();
+            bail!(
+                "unknown key `{dotted_key}` (available in [{section}]: {})",
+                keys.join(", ")
+            );
+        }
+    }
+
+    if matches!(
+        existing,
+        Some(toml::Value::Array(_) | toml::Value::Table(_))
+    ) {
+        bail!(
+            "`{dotted_key}` is a list/table; edit it directly in config.toml (`veil config path`)"
+        );
+    }
+
+    let trimmed = raw_value.trim();
+    if trimmed.eq_ignore_ascii_case("none") || trimmed.eq_ignore_ascii_case("null") {
+        sec_table.remove(field);
+    } else {
+        let new_val = match existing {
+            Some(toml::Value::Boolean(_)) => {
+                let b = trimmed.parse::<bool>().with_context(|| {
+                    format!("`{dotted_key}` expects a boolean (`true` or `false`), got `{trimmed}`")
+                })?;
+                toml::Value::Boolean(b)
+            }
+            Some(toml::Value::Integer(_)) => {
+                let n = trimmed.parse::<i64>().with_context(|| {
+                    format!("`{dotted_key}` expects an integer, got `{trimmed}`")
+                })?;
+                toml::Value::Integer(n)
+            }
+            Some(toml::Value::Float(_)) => {
+                let f = trimmed
+                    .parse::<f64>()
+                    .with_context(|| format!("`{dotted_key}` expects a float, got `{trimmed}`"))?;
+                toml::Value::Float(f)
+            }
+            Some(toml::Value::String(_)) => toml::Value::String(raw_value.to_string()),
+            None => {
+                if matches!(field, "hud_x" | "hud_y" | "desktop_x" | "desktop_y") {
+                    let n = trimmed.parse::<i64>().with_context(|| {
+                        format!("`{dotted_key}` expects an integer or `none`, got `{trimmed}`")
+                    })?;
+                    toml::Value::Integer(n)
+                } else {
+                    toml::Value::String(raw_value.to_string())
+                }
+            }
+            _ => toml::Value::String(raw_value.to_string()),
+        };
+        sec_table.insert(field.to_string(), new_val);
+    }
+
+    let serialized = toml::to_string_pretty(&doc)?;
+    let parsed: VeilConfig = toml::from_str(&serialized)
+        .with_context(|| format!("invalid value `{raw_value}` for `{dotted_key}`"))?;
+    Ok(parsed)
 }
 
 async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool) -> Result<()> {
@@ -1586,5 +1805,41 @@ fn attach_parent_console_if_cli() {
         unsafe {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_set_validates_keys_types_and_enums() {
+        let cfg = VeilConfig::default();
+
+        let cfg = apply_config_set(&cfg, "general.launch_at_startup", "true").unwrap();
+        assert!(cfg.general.launch_at_startup);
+
+        let cfg = apply_config_set(&cfg, "display.screen_care_mode", "soft_blackout").unwrap();
+        assert_eq!(
+            cfg.display.screen_care_mode,
+            veil_core::ScreenCareMode::SoftBlackout
+        );
+
+        let cfg = apply_config_set(&cfg, "display.pulse_interval_mins", "10").unwrap();
+        assert_eq!(cfg.display.pulse_interval_mins, 10);
+
+        let cfg = apply_config_set(&cfg, "display.opacity", "0.92").unwrap();
+        assert!((cfg.display.opacity - 0.92).abs() < 0.001);
+
+        let cfg = apply_config_set(&cfg, "surfaces.hud_x", "120").unwrap();
+        assert_eq!(cfg.surfaces.hud_x, Some(120));
+        let cfg = apply_config_set(&cfg, "surfaces.hud_x", "none").unwrap();
+        assert_eq!(cfg.surfaces.hud_x, None);
+
+        // Reject typos, invalid enum variants, wrong types, and array tables.
+        assert!(apply_config_set(&cfg, "display.blackout_mins", "5").is_err());
+        assert!(apply_config_set(&cfg, "display.screen_care_mode", "invalid_mode").is_err());
+        assert!(apply_config_set(&cfg, "display.pulse_interval_mins", "abc").is_err());
+        assert!(apply_config_set(&cfg, "surfaces.lock_modules", "[]").is_err());
     }
 }

@@ -1,7 +1,72 @@
 //! Request dispatcher shared by both Named Pipe/Unix Socket IPC and loopback HTTP API.
 
+use std::time::Duration;
 use veil_core::{HubEvent, StateHub};
 use veil_protocol::{IpcRequest, IpcResponse, LockMode, PROTOCOL_VERSION, RequestEnvelope};
+
+/// Validate version + optional auth token, apply the request to `StateHub`, and await
+/// completion for asynchronous GPU operations such as `CaptureSurface`.
+pub async fn dispatch_envelope_async(
+    envelope: RequestEnvelope,
+    hub: &StateHub,
+    default_lock_mode: LockMode,
+    expected_token: Option<&str>,
+) -> IpcResponse {
+    if envelope.version != PROTOCOL_VERSION {
+        return IpcResponse::error(
+            "version_mismatch",
+            format!(
+                "unsupported protocol version {} (expected {})",
+                envelope.version, PROTOCOL_VERSION
+            ),
+        );
+    }
+
+    if let Some(expected) = expected_token
+        && !expected.is_empty()
+        && envelope.auth_token.as_deref() != Some(expected)
+    {
+        return IpcResponse::error("unauthorized", "missing or invalid auth token");
+    }
+
+    if let IpcRequest::CaptureSurface {
+        surface,
+        secondary,
+        card_style,
+        watermark,
+        copy_to_clipboard,
+    } = envelope.payload
+    {
+        let (capture_id, rx) = hub.register_capture_waiter();
+        hub.emit(HubEvent::CaptureSurfaceRequested {
+            capture_id: Some(capture_id),
+            surface,
+            secondary,
+            card_style,
+            watermark,
+            copy_to_clipboard,
+        });
+        return match tokio::time::timeout(Duration::from_secs(6), rx).await {
+            Ok(Ok(Ok(out))) => IpcResponse::CaptureResult {
+                path: out.path,
+                width: out.width,
+                height: out.height,
+                rendered_at: out.rendered_at,
+                copied_to_clipboard: out.copied_to_clipboard,
+            },
+            Ok(Ok(Err(msg))) => IpcResponse::error("capture_failed", msg),
+            Ok(Err(_)) | Err(_) => IpcResponse::error(
+                "capture_timeout",
+                format!(
+                    "timed out waiting for GPU capture ({}); ensure HUD/Desktop is enabled before capturing",
+                    surface.as_str()
+                ),
+            ),
+        };
+    }
+
+    dispatch_request(envelope.payload, hub, default_lock_mode)
+}
 
 /// Validate version + optional auth token, apply the request to `StateHub`, and return a response.
 pub fn dispatch_envelope(
@@ -92,6 +157,10 @@ pub fn dispatch_request(
             let n = hub.clear_completed_agents();
             IpcResponse::ok(format!("cleared {n} completed agent(s)"))
         }
+        IpcRequest::ClearAllAgents => {
+            let n = hub.clear_all_agents();
+            IpcResponse::ok(format!("cleared {n} agent(s)"))
+        }
         IpcRequest::UpsertWidget { widget } => {
             let id = widget.id.clone();
             hub.upsert_widget(widget);
@@ -144,6 +213,9 @@ pub fn dispatch_request(
             let (layouts, active) = hub.list_layouts();
             IpcResponse::Layouts { layouts, active }
         }
+        IpcRequest::ListModules => IpcResponse::Modules {
+            modules: hub.list_modules(),
+        },
         IpcRequest::SetActiveLayout {
             surface,
             monitor_role,
@@ -174,12 +246,15 @@ pub fn dispatch_request(
             secondary,
             card_style,
             watermark,
+            copy_to_clipboard,
         } => {
             hub.emit(HubEvent::CaptureSurfaceRequested {
+                capture_id: None,
                 surface,
                 secondary,
                 card_style,
                 watermark,
+                copy_to_clipboard,
             });
             IpcResponse::ok(format!("capture scheduled ({})", surface.as_str()))
         }

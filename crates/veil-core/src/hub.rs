@@ -15,8 +15,8 @@ use crate::config::{
 };
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Arc, RwLock};
-use tokio::sync::broadcast;
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::{broadcast, oneshot};
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DaemonStatus, DashboardSnapshot,
     HotkeyStatusDto, LayoutDocument, LayoutRegistration, LayoutSummaryDto, LockMode, LogEntry,
@@ -77,12 +77,24 @@ pub enum HubEvent {
     },
     ConfigReloadRequested,
     CaptureSurfaceRequested {
+        capture_id: Option<u64>,
         surface: SurfaceKind,
         secondary: bool,
         card_style: bool,
         watermark: bool,
+        copy_to_clipboard: bool,
     },
     ShutdownRequested,
+}
+
+/// Completed GPU capture artifact returned synchronously to IPC callers.
+#[derive(Debug, Clone)]
+pub struct CaptureOutput {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub rendered_at: String,
+    pub copied_to_clipboard: bool,
 }
 
 #[derive(Debug)]
@@ -116,11 +128,18 @@ struct HubInner {
     revision: u64,
 }
 
+#[derive(Default)]
+struct CaptureWaiters {
+    next_id: u64,
+    pending: HashMap<u64, oneshot::Sender<Result<CaptureOutput, String>>>,
+}
+
 /// Shared, thread-safe telemetry, layout, plugin, and lock state hub.
 #[derive(Clone)]
 pub struct StateHub {
     inner: Arc<RwLock<HubInner>>,
     tx: broadcast::Sender<HubEvent>,
+    capture_waiters: Arc<Mutex<CaptureWaiters>>,
 }
 
 impl StateHub {
@@ -179,6 +198,7 @@ impl StateHub {
         Self {
             inner: Arc::new(RwLock::new(inner)),
             tx,
+            capture_waiters: Arc::new(Mutex::new(CaptureWaiters::default())),
         }
     }
 
@@ -341,6 +361,52 @@ impl StateHub {
             self.emit(HubEvent::SnapshotChanged { revision: rev });
         }
         removed
+    }
+
+    /// Remove all agent cards from `std/agents` (including active/waiting/pinned ones).
+    pub fn clear_all_agents(&self) -> usize {
+        let (removed, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let removed = g.agents.len();
+            if removed > 0 {
+                g.agents.clear();
+                g.revision += 1;
+            }
+            (removed, g.revision)
+        };
+        if removed > 0 {
+            self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+        removed
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.inner.read().expect("hub lock").revision
+    }
+
+    /// Register a one-shot waiter for a synchronous GPU screenshot capture request.
+    pub fn register_capture_waiter(
+        &self,
+    ) -> (u64, oneshot::Receiver<Result<CaptureOutput, String>>) {
+        let (tx, rx) = oneshot::channel();
+        let mut waiters = self.capture_waiters.lock().expect("capture waiters lock");
+        waiters.next_id = waiters.next_id.wrapping_add(1).max(1);
+        let id = waiters.next_id;
+        waiters.pending.insert(id, tx);
+        (id, rx)
+    }
+
+    /// Resolve a pending GPU screenshot capture waiter (safe to call even if timed out / UI-initiated).
+    pub fn complete_capture(&self, capture_id: u64, res: Result<CaptureOutput, String>) {
+        if let Some(tx) = self
+            .capture_waiters
+            .lock()
+            .expect("capture waiters lock")
+            .pending
+            .remove(&capture_id)
+        {
+            let _ = tx.send(res);
+        }
     }
 
     pub fn upsert_widget(&self, mut widget: WidgetItem) {

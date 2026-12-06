@@ -1,6 +1,6 @@
 //! Cross-platform local IPC server and client (Windows Named Pipe / Unix Domain Socket).
 
-use crate::dispatcher::dispatch_envelope;
+use crate::dispatcher::dispatch_envelope_async;
 use thiserror::Error;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 #[cfg(target_os = "windows")]
@@ -137,7 +137,8 @@ async fn serve_windows_named_pipe(
                 Ok(_) => {
                     let resp = match serde_json::from_str::<RequestEnvelope>(line.trim()) {
                         Ok(env) => {
-                            dispatch_envelope(env, &hub, default_lock_mode, token.as_deref())
+                            dispatch_envelope_async(env, &hub, default_lock_mode, token.as_deref())
+                                .await
                         }
                         Err(err) => IpcResponse::error("invalid_json", err.to_string()),
                     };
@@ -179,7 +180,8 @@ async fn serve_unix_socket(
                 if n > 0 {
                     let resp = match serde_json::from_str::<RequestEnvelope>(line.trim()) {
                         Ok(env) => {
-                            dispatch_envelope(env, &hub, default_lock_mode, token.as_deref())
+                            dispatch_envelope_async(env, &hub, default_lock_mode, token.as_deref())
+                                .await
                         }
                         Err(err) => IpcResponse::error("invalid_json", err.to_string()),
                     };

@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use veil_core::{
-    AuthGate, HubEvent, HudAnchor, MonitorLockConfig, ScreenCareMode, StateHub,
+    AuthGate, CaptureOutput, HubEvent, HudAnchor, MonitorLockConfig, ScreenCareMode, StateHub,
     SurfaceModuleConfig, UnlockIntent, UnlockVerdict, VeilConfig, VeilTheme,
     default_desktop_modules, default_hud_modules, default_lock_modules,
     default_lock_secondary_modules, hash_password,
@@ -89,10 +89,16 @@ enum Message {
     SetPreviewRole(window::Id, bool, String),
     OpenAllLockPreviews,
     RequestWindowCapture(window::Id, String),
-    RunWindowCapture(window::Id, String),
+    RunWindowCapture {
+        id: window::Id,
+        slug: String,
+        job_id: u64,
+        retried: bool,
+    },
     ScreenshotCaptured {
         id: window::Id,
         slug: String,
+        job_id: u64,
         shot: window::Screenshot,
     },
     ClosePreview,
@@ -102,6 +108,17 @@ enum Message {
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
     Noop,
+}
+
+#[derive(Debug, Clone)]
+struct PendingCapture {
+    ipc_capture_id: Option<u64>,
+    card_style: bool,
+    watermark: bool,
+    copy_to_clipboard: bool,
+    close_after: bool,
+    expected_revision: u64,
+    rendered_at: String,
 }
 
 struct VeilDaemon {
@@ -136,7 +153,9 @@ struct VeilDaemon {
     hud_editing: bool,
     desktop_editing: bool,
     capturing_window: Option<window::Id>,
-    pending_capture_opts: Option<(bool, bool, bool)>,
+    pending_captures: HashMap<u64, PendingCapture>,
+    next_capture_job_id: u64,
+    last_reload_at: Option<Instant>,
     preview_notice: Option<String>,
     windows: HashMap<window::Id, WindowRole>,
     auth_gate: AuthGate,
@@ -286,7 +305,9 @@ impl VeilDaemon {
             hud_editing: false,
             desktop_editing: false,
             capturing_window: None,
-            pending_capture_opts: None,
+            pending_captures: HashMap::new(),
+            next_capture_job_id: 1,
+            last_reload_at: None,
             preview_notice: None,
             windows: HashMap::new(),
             auth_gate,
@@ -481,33 +502,90 @@ impl VeilDaemon {
                 Task::none()
             }
             Message::OpenAllLockPreviews => self.open_all_lock_previews(),
-            Message::RequestWindowCapture(id, slug) => self.schedule_window_capture(id, slug, 80),
-            Message::RunWindowCapture(id, slug) => {
+            Message::RequestWindowCapture(id, slug) => {
+                self.now = Local::now();
+                self.hub.sweep_expired();
+                self.refresh_cached_state();
+                let job_id = self.allocate_capture_job(PendingCapture {
+                    ipc_capture_id: None,
+                    card_style: self.manager_form.share_card_style,
+                    watermark: self.manager_form.share_watermark,
+                    copy_to_clipboard: true,
+                    close_after: false,
+                    expected_revision: self.hub.revision(),
+                    rendered_at: self.now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+                });
+                self.schedule_window_capture(id, slug, job_id, 100, false)
+            }
+            Message::RunWindowCapture {
+                id,
+                slug,
+                job_id,
+                retried,
+            } => {
                 if !self.windows.contains_key(&id) {
                     if self.capturing_window == Some(id) {
                         self.capturing_window = None;
                     }
+                    if let Some(job) = self.pending_captures.remove(&job_id)
+                        && let Some(cid) = job.ipc_capture_id
+                    {
+                        self.hub.complete_capture(
+                            cid,
+                            Err("capture window closed before frame readback".into()),
+                        );
+                    }
                     return Task::none();
                 }
+                let live_rev = self.hub.revision();
+                if let Some(job) = self.pending_captures.get_mut(&job_id)
+                    && !retried
+                    && live_rev != job.expected_revision
+                {
+                    self.now = Local::now();
+                    self.hub.sweep_expired();
+                    job.expected_revision = self.hub.revision();
+                    job.rendered_at = self.now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+                    self.refresh_cached_state();
+                    // Wait one full present cycle so Iced/glyphon uploads any new text glyphs
+                    // before `window::screenshot` reads back the GPU framebuffer.
+                    return self.schedule_window_capture(id, slug, job_id, 180, true);
+                }
+                // Do NOT mutate `self.now` or `self.snapshot` in the same update cycle as
+                // `window::screenshot`, otherwise newly generated glyphs may not be in the atlas yet.
                 window::screenshot(id).map(move |shot| Message::ScreenshotCaptured {
                     id,
                     slug: slug.clone(),
+                    job_id,
                     shot,
                 })
             }
-            Message::ScreenshotCaptured { id, slug, shot } => {
+            Message::ScreenshotCaptured {
+                id,
+                slug,
+                job_id,
+                shot,
+            } => {
                 if self.capturing_window == Some(id) {
                     self.capturing_window = None;
                 }
-                let (card_style, watermark, close_after) =
-                    self.pending_capture_opts.take().unwrap_or((
-                        self.manager_form.share_card_style,
-                        self.manager_form.share_watermark,
-                        false,
-                    ));
+                let job = self
+                    .pending_captures
+                    .remove(&job_id)
+                    .unwrap_or(PendingCapture {
+                        ipc_capture_id: None,
+                        card_style: self.manager_form.share_card_style,
+                        watermark: self.manager_form.share_watermark,
+                        copy_to_clipboard: true,
+                        close_after: false,
+                        expected_revision: self.hub.revision(),
+                        rendered_at: Local::now()
+                            .to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
+                    });
                 let opts = ShareOptions {
-                    card_style,
-                    watermark,
+                    card_style: job.card_style,
+                    watermark: job.watermark,
+                    copy_to_clipboard: job.copy_to_clipboard,
                     surface_slug: slug.clone(),
                     theme: self.theme.clone(),
                 };
@@ -539,14 +617,29 @@ impl VeilDaemon {
                             level: LogLevel::Success,
                             message: format!("{msg} -> {}", saved.path.display()),
                         });
+                        if let Some(cid) = job.ipc_capture_id {
+                            self.hub.complete_capture(
+                                cid,
+                                Ok(CaptureOutput {
+                                    path: saved.path.display().to_string(),
+                                    width: saved.width,
+                                    height: saved.height,
+                                    rendered_at: job.rendered_at,
+                                    copied_to_clipboard: saved.copied_to_clipboard,
+                                }),
+                            );
+                        }
                     }
                     Err(err) => {
                         let msg = format!("Snapshot capture failed: {err}");
                         self.manager_form.notice = Some((msg.clone(), true));
-                        self.preview_notice = Some(msg);
+                        self.preview_notice = Some(msg.clone());
+                        if let Some(cid) = job.ipc_capture_id {
+                            self.hub.complete_capture(cid, Err(msg));
+                        }
                     }
                 }
-                if close_after
+                if job.close_after
                     && matches!(self.windows.get(&id), Some(WindowRole::LockPreview { .. }))
                 {
                     self.windows.remove(&id);
@@ -2203,18 +2296,32 @@ impl VeilDaemon {
         close_existing.chain(Task::batch(open_tasks))
     }
 
+    fn allocate_capture_job(&mut self, job: PendingCapture) -> u64 {
+        let id = self.next_capture_job_id;
+        self.next_capture_job_id = self.next_capture_job_id.wrapping_add(1).max(1);
+        self.pending_captures.insert(id, job);
+        id
+    }
+
     fn schedule_window_capture(
         &mut self,
         id: window::Id,
         slug: String,
+        job_id: u64,
         delay_ms: u64,
+        retried: bool,
     ) -> Task<Message> {
         self.capturing_window = Some(id);
         Task::perform(
             async move {
                 tokio::time::sleep(Duration::from_millis(delay_ms)).await;
             },
-            move |_| Message::RunWindowCapture(id, slug.clone()),
+            move |_| Message::RunWindowCapture {
+                id,
+                slug: slug.clone(),
+                job_id,
+                retried,
+            },
         )
     }
 
@@ -2230,10 +2337,12 @@ impl VeilDaemon {
                 secondary,
                 monitor_override,
                 None,
+                true,
                 false,
+                None,
             );
         }
-        self.capture_surface_ext(surface, false, None, false)
+        self.capture_surface_ext(surface, false, None, true, false, None)
     }
 
     fn capture_surface_ext(
@@ -2241,25 +2350,40 @@ impl VeilDaemon {
         surface: SurfaceKind,
         secondary: bool,
         override_style: Option<(bool, bool)>,
+        copy_to_clipboard: bool,
         close_temp_preview: bool,
+        ipc_capture_id: Option<u64>,
     ) -> Task<Message> {
         self.capture_surface_for_monitor(
             surface,
             secondary,
             None,
             override_style,
+            copy_to_clipboard,
             close_temp_preview,
+            ipc_capture_id,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn capture_surface_for_monitor(
         &mut self,
         surface: SurfaceKind,
         secondary: bool,
         monitor_override: Option<String>,
         override_style: Option<(bool, bool)>,
+        copy_to_clipboard: bool,
         close_temp_preview: bool,
+        ipc_capture_id: Option<u64>,
     ) -> Task<Message> {
+        // Force clock, TTL expiry, and Bus snapshot refresh BEFORE scheduling a frame redraw
+        // so captures never snapshot a stale timestamp or pre-cleanup Bus state.
+        self.now = Local::now();
+        self.hub.sweep_expired();
+        self.refresh_cached_state();
+        let expected_revision = self.hub.revision();
+        let rendered_at = self.now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+
         let (card_style, watermark) = override_style.unwrap_or((
             self.manager_form.share_card_style,
             self.manager_form.share_watermark,
@@ -2304,8 +2428,16 @@ impl VeilDaemon {
                         })
                         .map(|(&id, _)| id);
                     if let Some(id) = target {
-                        self.pending_capture_opts = Some((card_style, watermark, false));
-                        return self.schedule_window_capture(id, slug.into(), 90);
+                        let job_id = self.allocate_capture_job(PendingCapture {
+                            ipc_capture_id,
+                            card_style,
+                            watermark,
+                            copy_to_clipboard,
+                            close_after: false,
+                            expected_revision,
+                            rendered_at,
+                        });
+                        return self.schedule_window_capture(id, slug.into(), job_id, 140, false);
                     }
                 }
 
@@ -2337,11 +2469,25 @@ impl VeilDaemon {
                     } else {
                         "lock-secondary"
                     };
-                    self.pending_capture_opts = Some((card_style, watermark, false));
-                    return self.schedule_window_capture(id, actual_slug.into(), 110);
+                    let job_id = self.allocate_capture_job(PendingCapture {
+                        ipc_capture_id,
+                        card_style,
+                        watermark,
+                        copy_to_clipboard,
+                        close_after: false,
+                        expected_revision,
+                        rendered_at,
+                    });
+                    return self.schedule_window_capture(
+                        id,
+                        actual_slug.into(),
+                        job_id,
+                        160,
+                        false,
+                    );
                 }
 
-                // Open Safe Lock Preview first, then auto-capture cleanly after first GPU frame.
+                // Open Safe Lock Preview first, then auto-capture cleanly after fresh GPU frame.
                 let open_task = self.open_lock_preview_for_monitor(want_primary, monitor_override);
                 if let Some(&id) = self
                     .windows
@@ -2349,9 +2495,22 @@ impl VeilDaemon {
                     .find(|(_, r)| matches!(r, WindowRole::LockPreview { .. }))
                     .map(|(id, _)| id)
                 {
-                    self.pending_capture_opts = Some((card_style, watermark, close_temp_preview));
-                    let cap_task = self.schedule_window_capture(id, slug.into(), 280);
+                    let job_id = self.allocate_capture_job(PendingCapture {
+                        ipc_capture_id,
+                        card_style,
+                        watermark,
+                        copy_to_clipboard,
+                        close_after: close_temp_preview,
+                        expected_revision,
+                        rendered_at,
+                    });
+                    let cap_task =
+                        self.schedule_window_capture(id, slug.into(), job_id, 320, false);
                     return Task::batch([open_task, cap_task]);
+                }
+                if let Some(cid) = ipc_capture_id {
+                    self.hub
+                        .complete_capture(cid, Err("failed to open lock preview window".into()));
                 }
                 open_task
             }
@@ -2363,10 +2522,11 @@ impl VeilDaemon {
                     .map(|(&id, _)| id);
                 let Some(id) = target_id else {
                     let name = surface_display_name(surface);
-                    self.manager_form.notice = Some((
-                        format!("Turn on {name} first before capturing a snapshot."),
-                        true,
-                    ));
+                    let msg = format!("Turn on {name} first before capturing a snapshot.");
+                    self.manager_form.notice = Some((msg.clone(), true));
+                    if let Some(cid) = ipc_capture_id {
+                        self.hub.complete_capture(cid, Err(msg));
+                    }
                     return Task::none();
                 };
                 let slug = match surface {
@@ -2374,8 +2534,16 @@ impl VeilDaemon {
                     SurfaceKind::Desktop => "desktop",
                     SurfaceKind::Lock => "lock",
                 };
-                self.pending_capture_opts = Some((card_style, watermark, false));
-                self.schedule_window_capture(id, slug.into(), 90)
+                let job_id = self.allocate_capture_job(PendingCapture {
+                    ipc_capture_id,
+                    card_style,
+                    watermark,
+                    copy_to_clipboard,
+                    close_after: false,
+                    expected_revision,
+                    rendered_at,
+                });
+                self.schedule_window_capture(id, slug.into(), job_id, 140, false)
             }
         }
     }
@@ -2495,11 +2663,20 @@ impl VeilDaemon {
             }
             HubEvent::ConfigReloadRequested => self.reload_config(),
             HubEvent::CaptureSurfaceRequested {
+                capture_id,
                 surface,
                 secondary,
                 card_style,
                 watermark,
-            } => self.capture_surface_ext(surface, secondary, Some((card_style, watermark)), true),
+                copy_to_clipboard,
+            } => self.capture_surface_ext(
+                surface,
+                secondary,
+                Some((card_style, watermark)),
+                copy_to_clipboard,
+                true,
+                capture_id,
+            ),
             HubEvent::ShutdownRequested => self.perform_shutdown(),
         }
     }
@@ -2546,9 +2723,12 @@ impl VeilDaemon {
     }
 
     fn handle_tick(&mut self) -> Task<Message> {
-        self.now = Local::now();
-        self.hub.sweep_expired();
-        self.refresh_cached_state();
+        // Avoid invalidating prepared text glyphs mid-capture while a GPU screenshot is settling.
+        if self.capturing_window.is_none() {
+            self.now = Local::now();
+            self.hub.sweep_expired();
+            self.refresh_cached_state();
+        }
 
         // Auto-dismiss floating Toast notifications cleanly (4s info/success, 8s error).
         let now_toast = Instant::now();
@@ -3204,12 +3384,16 @@ impl VeilDaemon {
                 );
                 self.monitors = self.backend.list_monitors();
                 self.hub.set_monitors(self.monitors.len());
+                let keep_awake_changed =
+                    cfg.general.keep_awake_always != self.config.general.keep_awake_always;
                 if !self.locked {
                     let _ = self.backend.set_keep_awake(
                         cfg.general.keep_awake_always,
                         cfg.general.keep_awake_display,
                     );
-                    self.hub.set_keep_awake(cfg.general.keep_awake_always);
+                    if keep_awake_changed {
+                        self.hub.set_keep_awake(cfg.general.keep_awake_always);
+                    }
                 }
                 let hotkeys_changed = cfg.general.lock_hotkey != self.config.general.lock_hotkey
                     || cfg.general.hud_hotkey != self.config.general.hud_hotkey
@@ -3226,19 +3410,43 @@ impl VeilDaemon {
                     });
                 }
                 self.refresh_cached_state();
+                let unknown_mods = find_unknown_module_ids(&self.config, &self.modules_list);
+                if !unknown_mods.is_empty() {
+                    let warn_msg = format!(
+                        "Unknown module ID(s) in config.toml (ignored): {} — run `veil module list` to see available IDs",
+                        unknown_mods.join(", ")
+                    );
+                    warn!(%warn_msg);
+                    self.hub.push_log(LogEntry {
+                        timestamp: Utc::now(),
+                        source: "veil".into(),
+                        level: LogLevel::Warn,
+                        message: warn_msg.clone(),
+                    });
+                    if startup_err.is_none() {
+                        self.manager_form.notice = Some((warn_msg, true));
+                    }
+                }
                 let notice_msg = format!("Reloaded config.toml and theme `{}`", self.theme.name);
                 if let Some(err_msg) = startup_err {
                     self.manager_form.notice = Some((err_msg, true));
-                } else {
+                } else if unknown_mods.is_empty() {
                     self.manager_form.notice = Some((notice_msg.clone(), false));
                 }
-                self.hub.push_log(LogEntry {
-                    timestamp: Utc::now(),
-                    source: "veil".into(),
-                    level: LogLevel::Info,
-                    message: notice_msg,
-                });
-                info!(theme = %self.theme.name, "reloaded Veil config, surfaces, and theme");
+                let now_inst = Instant::now();
+                let duplicate_burst = self
+                    .last_reload_at
+                    .is_some_and(|prev| now_inst.duration_since(prev) < Duration::from_millis(600));
+                self.last_reload_at = Some(now_inst);
+                if !duplicate_burst {
+                    self.hub.push_log(LogEntry {
+                        timestamp: Utc::now(),
+                        source: "veil".into(),
+                        level: LogLevel::Info,
+                        message: notice_msg,
+                    });
+                    info!(theme = %self.theme.name, "reloaded Veil config, surfaces, and theme");
+                }
                 if !self.locked {
                     return self.sync_unlocked_surfaces();
                 }
@@ -3362,6 +3570,27 @@ impl VeilDaemon {
 }
 
 const DEMO_AGENT_IDS: &[&str] = &["claude-code-1", "cua-browser-1", "index-sync"];
+
+fn find_unknown_module_ids(cfg: &VeilConfig, registered: &[ModuleSummaryDto]) -> Vec<String> {
+    let known: std::collections::HashSet<&str> = registered.iter().map(|m| m.id.as_str()).collect();
+    let mut unknown = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut check = |list: &[SurfaceModuleConfig]| {
+        for m in list {
+            if !known.contains(m.id.as_str()) && seen.insert(m.id.clone()) {
+                unknown.push(m.id.clone());
+            }
+        }
+    };
+    check(&cfg.surfaces.lock_modules);
+    check(&cfg.surfaces.lock_secondary_modules);
+    for mon in cfg.surfaces.lock_monitors.values() {
+        check(&mon.modules);
+    }
+    check(&cfg.surfaces.hud_modules);
+    check(&cfg.surfaces.desktop_modules);
+    unknown
+}
 
 fn is_default_config_path(config_path: &Path) -> bool {
     let Ok(default_path) = VeilConfig::default_config_path() else {
@@ -3497,7 +3726,7 @@ fn seed_demo_data(hub: &StateHub) {
         progress: Some(72.0),
         step: Some("Running integration test suite (41/57 passed)...".into()),
         tags: vec!["rust".into(), "backend".into()],
-        ttl_secs: Some(600),
+        ttl_secs: Some(300),
         pinned: true,
         started_at: Utc::now(),
         updated_at: Utc::now(),
@@ -3510,7 +3739,7 @@ fn seed_demo_data(hub: &StateHub) {
         progress: Some(88.0),
         step: Some("Checkout modal ready — waiting for human confirmation".into()),
         tags: vec!["gui".into(), "qa".into()],
-        ttl_secs: None,
+        ttl_secs: Some(300),
         pinned: false,
         started_at: Utc::now(),
         updated_at: Utc::now(),
@@ -3523,7 +3752,7 @@ fn seed_demo_data(hub: &StateHub) {
         progress: Some(100.0),
         step: Some("Indexed 14,820 chunks in 38s".into()),
         tags: vec!["rag".into()],
-        ttl_secs: None,
+        ttl_secs: Some(300),
         pinned: false,
         started_at: Utc::now(),
         updated_at: Utc::now(),
@@ -3536,7 +3765,7 @@ fn seed_demo_data(hub: &StateHub) {
         progress: Some(59.2),
         tone: WidgetTone::Info,
         priority: 50,
-        ttl_secs: None,
+        ttl_secs: Some(300),
         updated_at: Utc::now(),
     });
     hub.upsert_widget(WidgetItem {
@@ -3547,7 +3776,7 @@ fn seed_demo_data(hub: &StateHub) {
         progress: None,
         tone: WidgetTone::Success,
         priority: 55,
-        ttl_secs: None,
+        ttl_secs: Some(300),
         updated_at: Utc::now(),
     });
     hub.publish_channel(ChannelEntry {
@@ -3920,5 +4149,36 @@ mod tests {
         let mut failing = MockAutostartBackend::new(None);
         failing.fail_writes = true;
         assert!(reconcile_launch_at_startup(&failing, true, None, true, exe).is_err());
+    }
+
+    #[test]
+    fn find_unknown_module_ids_flags_typos_across_all_surfaces() {
+        let mut cfg = VeilConfig::default();
+        cfg.surfaces.lock_modules.push(SurfaceModuleConfig {
+            id: "cyber-stage:typo".into(),
+            enabled: true,
+        });
+        cfg.surfaces.hud_modules.push(SurfaceModuleConfig {
+            id: "unknown:card".into(),
+            enabled: false,
+        });
+        // Duplicate typo should only be reported once.
+        cfg.surfaces.desktop_modules.push(SurfaceModuleConfig {
+            id: "cyber-stage:typo".into(),
+            enabled: true,
+        });
+
+        let registered: Vec<ModuleSummaryDto> = veil_core::builtin_modules()
+            .into_iter()
+            .map(|m| ModuleSummaryDto {
+                id: m.id,
+                name: m.name,
+                description: m.description,
+                provider: m.provider,
+            })
+            .collect();
+
+        let unknown = find_unknown_module_ids(&cfg, &registered);
+        assert_eq!(unknown, vec!["cyber-stage:typo", "unknown:card"]);
     }
 }

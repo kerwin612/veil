@@ -8,13 +8,17 @@ use chrono::Local;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use veil_core::VeilTheme;
 use veil_platform::PlatformBackend;
+
+static SHOT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
 pub struct ShareOptions {
     pub card_style: bool,
     pub watermark: bool,
+    pub copy_to_clipboard: bool,
     pub surface_slug: String,
     pub theme: VeilTheme,
 }
@@ -60,15 +64,28 @@ pub fn save_and_copy_shot(
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
 
-    let stamp = Local::now().format("%Y%m%d-%H%M%S");
-    let filename = format!("veil-{}-{stamp}.png", opts.surface_slug);
+    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f");
+    let seq = SHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let filename = format!("veil-{}-{stamp}-{seq}.png", opts.surface_slug);
     let out_path = dir.join(filename);
+    let tmp_path = dir.join(format!(".veil-tmp-{stamp}-{seq}.png"));
 
-    write_png(&out_path, &final_rgba, out_w, out_h)?;
+    if let Err(err) = write_png(&tmp_path, &final_rgba, out_w, out_h) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, &out_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("failed to finalize {}: {err}", out_path.display()));
+    }
 
-    let copied_to_clipboard = backend
-        .copy_image_to_clipboard(&final_rgba, out_w, out_h)
-        .is_ok();
+    let copied_to_clipboard = if opts.copy_to_clipboard {
+        backend
+            .copy_image_to_clipboard(&final_rgba, out_w, out_h)
+            .is_ok()
+    } else {
+        false
+    };
 
     Ok(SavedShot {
         path: out_path,
@@ -374,6 +391,7 @@ mod tests {
         let card_opts = ShareOptions {
             card_style: true,
             watermark: true,
+            copy_to_clipboard: false,
             surface_slug: "hud".into(),
             theme: VeilTheme::obsidian(),
         };

@@ -179,6 +179,7 @@ fn handle_connection(mut stream: TcpStream, client: &VeilPluginClient, auth_toke
         ("GET", "/api/v1/status") => forward_rpc(&mut stream, client, IpcRequest::GetStatus),
         ("GET", "/api/v1/snapshot") => forward_rpc(&mut stream, client, IpcRequest::GetSnapshot),
         ("GET", "/api/v1/layouts") => forward_rpc(&mut stream, client, IpcRequest::ListLayouts),
+        ("GET", "/api/v1/modules") => forward_rpc(&mut stream, client, IpcRequest::ListModules),
         ("GET", "/api/v1/plugins") => forward_rpc(&mut stream, client, IpcRequest::ListPlugins),
         ("POST", "/api/v1/agents") => match serde_json::from_slice::<AgentReport>(&body) {
             Ok(agent) => forward_rpc(&mut stream, client, IpcRequest::UpsertAgent { agent }),
@@ -307,10 +308,11 @@ fn build_agent_guide() -> serde_json::Value {
         "endpoints": {
             "GET /api/v1/health": "Liveness probe",
             "GET /api/v1/guide": "This self-describing AI Agent capability manifest",
-            "GET /api/v1/status": "Live daemon status, monitors, active layouts & capabilities",
-            "GET /api/v1/snapshot": "Full Bus snapshot (agents, widgets, logs, custom channels)",
-            "GET /api/v1/layouts": "Registered layouts and current surface bindings",
-            "GET /api/v1/plugins": "Discovered plugins, permissions, and declarative controls",
+            "GET /api/v1/status": "Live daemon status envelope: { type: 'status', status: { ... } }",
+            "GET /api/v1/snapshot": "Full Bus snapshot envelope: { type: 'snapshot', snapshot: { status, agents, widgets, logs, channels, layouts, plugins } }",
+            "GET /api/v1/layouts": "Registered layouts envelope: { type: 'layouts', layouts: [...], active: { ... } }",
+            "GET /api/v1/modules": "Registered composable surface modules envelope: { type: 'modules', modules: [{ id, name, description, provider }] }",
+            "GET /api/v1/plugins": "Discovered plugins envelope: { type: 'plugins', plugins: [...] } (includes declarative GUI controls)",
             "POST /api/v1/agents": "Upsert an AI agent card on std/agents (status: pending|running|waiting_attention|done|failed|stale)",
             "POST /api/v1/widgets": "Upsert a KPI/progress metric card on std/widgets",
             "POST /api/v1/logs": "Append a line to std/logs",
@@ -320,7 +322,7 @@ fn build_agent_guide() -> serde_json::Value {
         "standard_channels": {
             "stage": "Agent Live Stage (SlotStage): spotlight cards, sparkline arrays, terminal lines, or sandboxed declarative `node` (LayoutNode JSON). Multi-agent entries rotate automatically.",
             "terminal": "Live Agent Console (TerminalFeed): `{ prefix, text, tone }` lines streamed onto the dark monospace console.",
-            "notice": "Multi-Source Away Notice Board (SlotChannelFeed): `{ text, tag, meta, pinned, tone }`. Use your own key (e.g. `claude`, `codex`) — NEVER overwrite `owner`.",
+            "notice": "Multi-Source Away Notice Board (SlotChannelFeed): `{ text, tag, meta, pinned, tone }`. Use your own key (e.g. `claude`, `codex`) — NEVER overwrite `owner` (humans can post `notice/owner` directly in Control Center -> Plugins -> Away Notice Board -> Configure, or Surfaces -> Input).",
             "ticker": "Scrolling Cyberpunk Marquee (Ticker): plain strings or `{ text }` streamed horizontally with zero vertical overflow.",
             "system-metrics": "Host telemetry (`host_cpu`, `host_memory`, `disks_summary`, `cpu_history`, `mem_history`)."
         },
@@ -343,11 +345,23 @@ fn build_agent_guide() -> serde_json::Value {
             "zero_code_plugins": "Declarative plugins need only plugin.toml + layout/module TOML files (no binary required). Add [[controls]] for native Control Center GUI input forms.",
             "security_red_lines": "Plugins & HTTP clients can NEVER unlock, lock, shut down, modify passwords, capture raw keystrokes, or spoof SlotUnlockHud/ActionButton inside SlotStage."
         },
+        "layout_rules": {
+            "modular_vs_preset": "[[surfaces.lock_modules]] / hud_modules / desktop_modules apply ONLY when the surface uses a Modular built-in layout (builtin:lock-default, builtin:hud-default, builtin:desktop-default). Standalone plugin presets (e.g. busy-coder:lock, cyber-stage:lock) render their own full-canvas layout and ignore surface module lists.",
+            "bento_grid_packing": {
+                "portrait_or_1_col": "All modules stacked in 1 column: [0, 1, 2, ...]",
+                "2_modules": "2 columns (60/40): Col1=[0] | Col2=[1]",
+                "3_modules": "2 columns (58/42): Col1=[0] | Col2=[1, 2] (ultrawide: 3 cols [0]|[1]|[2])",
+                "4_modules": "2 columns (52/48, 2x2 row-major): Col1=[0, 2] | Col2=[1, 3] (ultrawide: 3 cols [0]|[1]|[2,3])",
+                "5_modules_wide": "3 columns (38/32/30): Col1=[0] | Col2=[1, 2] | Col3=[3, 4]",
+                "6_plus_modules_wide": "3 columns (34/33/33, column pairs): Col1=[0, 1] | Col2=[2, 3] | Col3=[4, 5..] (overflow 6+ folds into a Smart-Stack Carousel in Col3)"
+            }
+        },
         "cli_capabilities": {
             "stage": "veil stage push|card|clear",
             "channel": "veil channel publish <ns> <key> --file <json_path> --ttl <secs>",
-            "config": "veil config path|show|reload|export-theme",
-            "surfaces": "veil surface hud|desktop on|off · veil layout list|use · veil capture lock|hud|desktop",
+            "config": "veil config path|show|set <section.key> <val>|reload|export-theme",
+            "surfaces": "veil surface hud|desktop on|off · veil layout list|use · veil module list · veil capture lock|hud|desktop [--no-clipboard] [--raw] [--out <path>]",
+            "demo_and_agents": "veil demo [--clear] · veil agent clear [--all] · veil agent remove <id>",
             "plugins": "veil plugin list|enable|disable|restart|dir"
         },
         "examples": {

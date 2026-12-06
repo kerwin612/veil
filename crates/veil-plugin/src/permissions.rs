@@ -53,12 +53,14 @@ pub fn authorize_plugin_request(
         | IpcRequest::GetStatus
         | IpcRequest::GetSnapshot
         | IpcRequest::ListLayouts
+        | IpcRequest::ListModules
         | IpcRequest::ListPlugins => {}
 
         // ---- Bus publishing (`bus.publish`) ----
         IpcRequest::UpsertAgent { .. }
         | IpcRequest::RemoveAgent { .. }
         | IpcRequest::ClearCompletedAgents
+        | IpcRequest::ClearAllAgents
         | IpcRequest::UpsertWidget { .. }
         | IpcRequest::RemoveWidget { .. }
         | IpcRequest::PushLog { .. }

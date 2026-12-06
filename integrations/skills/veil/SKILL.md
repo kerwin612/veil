@@ -20,8 +20,24 @@ All surface rendering, live telemetry, plugin authoring, and configuration capab
 
 ### A. Self-Discovery & Status
 - `GET http://127.0.0.1:17420/api/v1/guide` — returns live capability manifest, primitives & examples.
-- `GET http://127.0.0.1:17420/api/v1/status` — daemon state, monitor count, active layouts, plugins.
-- `GET http://127.0.0.1:17420/api/v1/snapshot` — full Bus snapshot (`agents`, `widgets`, `logs`, `channels`).
+- `GET http://127.0.0.1:17420/api/v1/status` — daemon status envelope: `{"type":"status","status":{...}}`.
+- `GET http://127.0.0.1:17420/api/v1/snapshot` — full Bus snapshot envelope (note the nested `snapshot` object!):
+  ```json
+  {
+    "type": "snapshot",
+    "snapshot": {
+      "status": { "version": "0.2.5", "locked": false, "active_agents": 1, "...": "..." },
+      "agents": [ { "id": "claude-1", "status": "running", "...": "..." } ],
+      "widgets": [ { "id": "cpu", "label": "CPU", "value": "12%", "...": "..." } ],
+      "logs": [ { "source": "veil", "level": "info", "message": "..." } ],
+      "channels": [ { "namespace": "stage", "key": "claude", "value": { "...": "..." } } ],
+      "layouts": [ { "id": "builtin:lock-default", "surface": "lock", "...": "..." } ],
+      "plugins": [ { "id": "away-notice", "state": "running", "controls": [ "..." ] } ]
+    }
+  }
+  ```
+- `GET http://127.0.0.1:17420/api/v1/modules` (or `veil module list`) — all registered composable surface modules (`id`, `name`, `description`, `provider`).
+- `GET http://127.0.0.1:17420/api/v1/layouts` · `GET http://127.0.0.1:17420/api/v1/plugins` — wrapped in `{"type":"layouts","layouts":[...],"active":{...}}` and `{"type":"plugins","plugins":[...]}`.
 
 ### B. Agent Live Stage (`custom/stage/*`) — Spotlight, Waveforms, Terminal & Dynamic JSON Cards
 Use **`POST /api/v1/stage`** (or `veil stage push` / `veil stage card`) whenever you hit a milestone, finish a test suite, need human attention, or want to visualize real-time results on the lock screen / HUD / desktop. Multiple agents rotate automatically in a zero-scroll Smart Stack!
@@ -97,7 +113,7 @@ Clear when done: `veil stage clear benchmark`
 |---|---|---|
 | `stage` | Agent Live Stage (`SlotStage`) | Spotlight object or `{ title, node }` (see above) |
 | `terminal` | Live Agent Console (`TerminalFeed`) | `{ "prefix": "claude", "text": "Running tests...", "tone": "info" }` (tones: `accent`, `info`, `success`, `warn`, `danger`) |
-| `notice` | Multi-Source Away Notice Board (`SlotChannelFeed`) | `{ "text": "PR #42 ready for review", "tag": "CLAUDE", "tone": "info" }` (**NEVER overwrite `key: "owner"`!** Use your own agent key) |
+| `notice` | Multi-Source Away Notice Board (`SlotChannelFeed`) | `{ "text": "PR #42 ready for review", "tag": "CLAUDE", "tone": "info" }` (**NEVER overwrite `key: "owner"`!** Use your own agent key; humans can edit `notice/owner` via GUI in **Control Center → Plugins → Away Notice Board → Configure** or **Surfaces → Input**) |
 | `ticker` | Scrolling Cyberpunk Marquee (`Ticker`) | Plain string or `{ "text": "DEPLOY COMPLETE · ALL CHECKS GREEN" }` |
 | `system-metrics` | Host telemetry (read-only by convention) | `host_cpu`, `host_memory`, `disks_summary`, `cpu_history`, `mem_history` |
 
@@ -105,13 +121,16 @@ Clear when done: `veil stage clear benchmark`
 - **Agent task card**: `POST /api/v1/agents` (or `veil report --id <id> --title <title> --status running|waiting|done|failed --progress <0-100> --step <text> --pin --ttl 300`). `waiting_attention` / `pinned: true` cards stay permanently anchored on page 1 during zero-scroll auto-paging.
 - **Metric widget**: `POST /api/v1/widgets` (or `veil widget set --id <id> --label <label> --value <val> --progress <pct> --tone info|success|warn|danger --ttl 300`).
 - **Activity log**: `POST /api/v1/logs` (or `veil log --source <name> --level info|success|warn|error -- "<msg>"`).
+- **Cleanup & Demo**:
+  - `veil agent clear` removes **completed/failed/stale** agents only; pass `veil agent clear --all` to also remove running, waiting, or pinned agents (or `veil agent remove <id>` for a single card).
+  - `veil demo` pushes sample data with a 5-minute TTL; run `veil demo --clear` anytime to remove demo residue without touching live telemetry.
 
 ### E. Visual Self-Verification (GPU Screenshot Capture)
-Verify your layouts, plugins, or live stage broadcasts directly with native GPU framebuffer capture:
+Verify your layouts, plugins, or live stage broadcasts directly with synchronous native GPU framebuffer capture (waits for a fresh rendered frame, saves atomically, and prints the `rendered` timestamp). **Always pass `--no-clipboard` in automated Agent loops** so you don't overwrite the user's clipboard:
 ```bash
-veil capture lock [--secondary] [--raw] [--no-watermark] [--out /path/to/shot.png]
-veil capture hud [--raw] [--out /path/to/hud.png]
-veil capture desktop [--raw] [--out /path/to/desktop.png]
+veil capture lock --no-clipboard [--secondary] [--raw] [--no-watermark] [--out /path/to/shot.png]
+veil capture hud --no-clipboard [--raw] [--out /path/to/hud.png]
+veil capture desktop --no-clipboard [--raw] [--out /path/to/desktop.png]
 ```
 
 ---
@@ -129,7 +148,20 @@ All Lock, HUD, Desktop layouts, composable modules, and `SlotStage` cards use th
 1. **Containers**:
    - `column` / `row`: `spacing`, `padding: [v, h]`, `width`, `height`, `align`, `children: []`
    - `card`: `title?`, `padding`, `width`, `height`, `background?`, `border?`, `radius?`, `child`
-   - `bento_grid`: `spacing`, `max_columns?`, `children: []` — **viewport-aware zero-scroll grid** (auto-adapts across portrait, 16:9, ultrawide; folds overflow tail into a local `carousel`)
+   - `bento_grid`: `spacing`, `max_columns?`, `children: []` — **viewport-aware zero-scroll grid** (auto-adapts across portrait, 16:9, ultrawide; folds overflow tail into a local `carousel`).
+     Exact module placement by enabled module count (0-indexed order in `[[surfaces.lock_modules]]`):
+     - **Portrait / `max_columns = 1`**: single vertical stack `[0, 1, 2, ...]`.
+     - **2 modules**: `Col1=[0]` (60%) | `Col2=[1]` (40%).
+     - **3 modules**: `Col1=[0]` (58%) | `Col2=[1, 2]` (42%) *(ultrawide: 3 cols `[0] | [1] | [2]`)*.
+     - **4 modules**: 2×2 **row-major** — `Col1=[0, 2]` (52%) | `Col2=[1, 3]` (48%) *(ultrawide: `[0] | [1] | [2, 3]`)*.
+     - **5 modules (wide `≥ 1180px`)**: hero + 2×2 — `Col1=[0]` (38%) | `Col2=[1, 2]` (32%) | `Col3=[3, 4]` (30%).
+     - **6+ modules (wide `≥ 1180px`)**: **column pairs** — overflow items (`5..N`) auto-fold into a Smart-Stack `Carousel` in Col3:
+       ```text
+       +------------+------------+------------------+
+       |  [0] top   |  [2] top   |  [4] top         |
+       |  [1] bot   |  [3] bot   |  [5..N] carousel |
+       +------------+------------+------------------+
+       ```
    - `carousel`: `interval_secs` (default 8), `show_indicator` (default true), `width`, `height`, `children: []` — **card-level Smart Stack**
    - `scroll`: `width`, `height`, `child` (note: automatically rendered scrollbar-free on Lock Screen)
    - `spacer`: `width`, `height` · `divider`: `color?`, `thickness`
@@ -230,17 +262,18 @@ Add `entry` (a compiled `.exe`/binary, or script wrapper) and `permissions = ["b
 
 ## 4. Complete Configuration & Multi-Monitor Control
 
-- **Locate & inspect config**: `veil config path` · `veil config show` · `veil config reload` · `veil config export-theme obsidian|aurora|amber`
-- **Toggle surfaces & layouts**:
+- **Locate, inspect & mutate config**: `veil config path` · `veil config show` · `veil config set <section.key> <value>` (schema-validated scalar update + automatic live reload) · `veil config reload` · `veil config export-theme obsidian|aurora|amber`
+- **Toggle surfaces, layouts & modules**:
   - `veil surface hud on|off` · `veil surface desktop on|off`
   - `veil layout list` · `veil layout use lock|hud|desktop <layout_id> [--role primary|secondary|all]`
-  - `veil plugin list|enable|disable|restart|dir` · `veil awake on|off` · `veil doctor`
+  - `veil module list [--json]` — list every registered composable module ID (`builtin:*` & `<plugin>:<id>`). Unknown module IDs in `config.toml` emit a warning on reload instead of failing silently.
+  - `veil plugin list|enable|disable|restart|dir` (also shows each plugin's declarative GUI `controls`) · `veil awake on|off` · `veil doctor`
 - **Key `config.toml` sections**:
   - `[general]`: `headline`, `lock_hotkey`, `hud_hotkey`, `desktop_hotkey`, `idle_auto_lock_secs`, `keep_awake_always`, `keep_awake_display`, `open_manager_on_start`, `launch_at_startup`.
   - `[display]`: `theme` (`obsidian`|`aurora`|`amber`), `show_seconds`, `opacity` (`0.6..=1.0`), **OLED Screen Care**: `screen_care_mode` (`always_on`|`soft_blackout`), `blackout_after_mins`, `pulse_interval_mins`, `pulse_duration_secs`, `wake_on_agent_attention`, `oled_pixel_shift`.
   - `[surfaces]`:
     - `lock_primary_layout`, `lock_secondary_layout` (use `"builtin:lock-default"` for Modular Bento, or any plugin layout ID for Standalone Preset).
-    - `[[surfaces.lock_modules]]` & `[[surfaces.lock_secondary_modules]]`: ordered list of `{ id = "...", enabled = true|false }`.
+    - `[[surfaces.lock_modules]]` & `[[surfaces.lock_secondary_modules]]`: ordered list of `{ id = "...", enabled = true|false }`. **Note:** surface module lists apply **only** to Modular built-in layouts (`builtin:lock-default`, `builtin:hud-default`, `builtin:desktop-default`); Standalone Plugin Presets (e.g. `busy-coder:lock`, `cyber-stage:lock`) own the full canvas and ignore `*_modules`.
     - **Per-Monitor N-Screen Overrides (`1..N` monitors)**:
       ```toml
       [surfaces.lock_monitors.'\\.\DISPLAY2']
