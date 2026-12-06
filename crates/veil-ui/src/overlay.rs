@@ -614,7 +614,7 @@ pub fn resolve_actor_goal(
         .take(16)
         .filter(|r| rule_matches(r, snapshot, utc_now))
         .collect();
-    matching.sort_by(|a, b| b.priority.cmp(&a.priority));
+    matching.sort_by_key(|a| std::cmp::Reverse(a.priority));
 
     for rule in matching {
         let anchor = find_anchor_by_candidates(anchors, &rule.target_anchor).or_else(|| {
