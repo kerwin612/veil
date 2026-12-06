@@ -16,6 +16,7 @@ use crate::config::{
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Instant;
 use tokio::sync::{broadcast, oneshot};
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DaemonStatus, DashboardSnapshot,
@@ -33,6 +34,17 @@ pub enum UnlockIntent {
     OpenManager,
     Quit,
 }
+
+/// Origin of an active display-wake request (distinguishes trusted local CLI from rate-limited plugins).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WakeSource {
+    LocalCli,
+    Plugin(String),
+}
+
+/// Minimum cooldown enforced between plugin/HTTP `display.wake` requests so no buggy
+/// plugin or external script can keep a display permanently lit against Screen Care.
+pub const PLUGIN_WAKE_COOLDOWN_SECS: u64 = 60;
 
 /// Real-time events broadcast from `StateHub` to Surface Engine, IPC, and subscribed plugins.
 #[derive(Debug, Clone)]
@@ -84,6 +96,16 @@ pub enum HubEvent {
         watermark: bool,
         copy_to_clipboard: bool,
     },
+    DisplayWakeRequested {
+        source: WakeSource,
+        duration_secs: Option<u64>,
+        reset_blackout_timer: bool,
+        reason: Option<String>,
+    },
+    ChannelPublished {
+        namespace: String,
+        key: String,
+    },
     ShutdownRequested,
 }
 
@@ -126,6 +148,7 @@ struct HubInner {
     max_logs: usize,
     default_agent_ttl_secs: u64,
     revision: u64,
+    last_plugin_wake_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -194,6 +217,7 @@ impl StateHub {
             max_logs: max_logs.max(10),
             default_agent_ttl_secs,
             revision: 1,
+            last_plugin_wake_at: None,
         };
         Self {
             inner: Arc::new(RwLock::new(inner)),
@@ -465,16 +489,72 @@ impl StateHub {
 
     // ---- Generic custom Bus channels (`custom/<namespace>/<key>`) ----
 
+    /// Request an active display wake (software blackout veil + OS display sleep).
+    ///
+    /// - `WakeSource::LocalCli`: trusted local user invocation; resets the blackout timer when
+    ///   `duration_secs` is omitted, or wakes for `duration_secs.clamp(5, 3600)`.
+    /// - `WakeSource::Plugin(id)`: subject to a kernel-enforced 60s cooldown and bounded wake
+    ///   duration (`5..=300`s; never resets `blackout_after_mins`), returning `Err(retry_after_secs)`
+    ///   if called too frequently.
+    pub fn request_display_wake(
+        &self,
+        source: WakeSource,
+        duration_secs: Option<u64>,
+        reason: Option<String>,
+    ) -> Result<String, u64> {
+        let now = Instant::now();
+        let (effective_duration, reset_blackout_timer) = match &source {
+            WakeSource::LocalCli => match duration_secs {
+                Some(d) => (Some(d.clamp(5, 3600)), false),
+                None => (None, true),
+            },
+            WakeSource::Plugin(_) => {
+                let mut g = self.inner.write().expect("hub lock");
+                if let Some(last) = g.last_plugin_wake_at {
+                    let elapsed = now.saturating_duration_since(last);
+                    let cooldown = std::time::Duration::from_secs(PLUGIN_WAKE_COOLDOWN_SECS);
+                    if elapsed < cooldown {
+                        let remaining = cooldown.saturating_sub(elapsed).as_secs().max(1);
+                        return Err(remaining);
+                    }
+                }
+                g.last_plugin_wake_at = Some(now);
+                (duration_secs.map(|d| d.clamp(5, 300)), false)
+            }
+        };
+
+        self.emit(HubEvent::DisplayWakeRequested {
+            source,
+            duration_secs: effective_duration,
+            reset_blackout_timer,
+            reason,
+        });
+
+        let summary = match (reset_blackout_timer, effective_duration) {
+            (true, _) => "display wake requested (reset blackout timer)".into(),
+            (false, Some(secs)) => format!("display wake requested ({secs}s)"),
+            (false, None) => "display wake requested (bounded pulse window)".into(),
+        };
+        Ok(summary)
+    }
+
     pub fn publish_channel(&self, mut entry: ChannelEntry) {
-        let rev = {
+        let (ns_ev, key_ev, rev) = {
             let mut g = self.inner.write().expect("hub lock");
             entry.updated_at = Utc::now();
             let ns = entry.namespace.clone();
             let key = entry.key.clone();
-            g.channels.entry(ns).or_default().insert(key, entry);
+            g.channels
+                .entry(ns.clone())
+                .or_default()
+                .insert(key.clone(), entry);
             g.revision += 1;
-            g.revision
+            (ns, key, g.revision)
         };
+        self.emit(HubEvent::ChannelPublished {
+            namespace: ns_ev,
+            key: key_ev,
+        });
         self.emit(HubEvent::SnapshotChanged { revision: rev });
     }
 
@@ -1270,5 +1350,62 @@ mod tests {
         assert!(serialized.contains("PET_FRAGMENT"));
         assert!(serialized.contains("slot_widget_grid"));
         assert!(!serialized.contains("slot_agent_list"));
+    }
+
+    #[test]
+    fn display_wake_enforces_plugin_cooldown_and_bounds_while_local_cli_resets() {
+        let hub = StateHub::new(
+            "0.2.6",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        let mut rx = hub.subscribe();
+
+        // 1. First plugin wake succeeds and clamps excessive duration to 300s (never resets timer).
+        let msg = hub
+            .request_display_wake(
+                WakeSource::Plugin("http-gateway".into()),
+                Some(9999),
+                Some("urgent alert".into()),
+            )
+            .expect("first plugin wake allowed");
+        assert!(msg.contains("300s"));
+        match rx.try_recv().expect("wake event") {
+            HubEvent::DisplayWakeRequested {
+                duration_secs,
+                reset_blackout_timer,
+                ..
+            } => {
+                assert_eq!(duration_secs, Some(300));
+                assert!(!reset_blackout_timer);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // 2. Immediate second plugin wake is rate-limited with retry_after_secs > 0.
+        let retry = hub
+            .request_display_wake(WakeSource::Plugin("http-gateway".into()), Some(60), None)
+            .expect_err("second plugin wake should hit cooldown");
+        assert!(retry > 0 && retry <= PLUGIN_WAKE_COOLDOWN_SECS);
+
+        // 3. Trusted LocalCli is never blocked by plugin cooldown and resets blackout timer when duration is None.
+        let cli_msg = hub
+            .request_display_wake(WakeSource::LocalCli, None, None)
+            .expect("local cli wake allowed");
+        assert!(cli_msg.contains("reset blackout timer"));
+        match rx.try_recv().expect("cli wake event") {
+            HubEvent::DisplayWakeRequested {
+                duration_secs,
+                reset_blackout_timer,
+                ..
+            } => {
+                assert_eq!(duration_secs, None);
+                assert!(reset_blackout_timer);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
     }
 }

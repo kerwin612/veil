@@ -30,6 +30,9 @@ pub enum PluginPermission {
     /// Toggle OS keep-awake mode.
     #[serde(alias = "session.keep_awake")]
     KeepAwake,
+    /// Wake the lock/display surface on demand (rate-limited; never unlocks).
+    #[serde(alias = "display.wake")]
+    DisplayWake,
 }
 
 /// Runtime state of a managed or declarative plugin.

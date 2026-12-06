@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use veil_core::{
     AuthGate, CaptureOutput, HubEvent, HudAnchor, MonitorLockConfig, ScreenCareMode, StateHub,
-    SurfaceModuleConfig, UnlockIntent, UnlockVerdict, VeilConfig, VeilTheme,
+    SurfaceModuleConfig, UnlockIntent, UnlockVerdict, VeilConfig, VeilTheme, WakeSource,
     default_desktop_modules, default_hud_modules, default_lock_modules,
     default_lock_secondary_modules, hash_password,
 };
@@ -168,7 +168,8 @@ struct VeilDaemon {
     remote_unlock_intent: UnlockIntent,
     last_physical_activity: Instant,
     lock_blacked_out: bool,
-    attention_wake_until: Option<Instant>,
+    timed_wake_until: Option<Instant>,
+    last_owner_notice_wake_at: Option<Instant>,
     last_attention_count: usize,
     last_notice_seen: Option<String>,
     notice_expires_at: Option<Instant>,
@@ -320,7 +321,8 @@ impl VeilDaemon {
             remote_unlock_intent: UnlockIntent::UnlockOnly,
             last_physical_activity: Instant::now(),
             lock_blacked_out: false,
-            attention_wake_until: None,
+            timed_wake_until: None,
+            last_owner_notice_wake_at: None,
             last_attention_count: 0,
             last_notice_seen: None,
             notice_expires_at: None,
@@ -1435,6 +1437,11 @@ impl VeilDaemon {
             }
             ManagerAction::ToggleWakeOnAttention(enabled) => {
                 self.config.display.wake_on_agent_attention = enabled;
+                let _ = self.config.save(&self.config_path);
+                Task::none()
+            }
+            ManagerAction::ToggleWakeOnOwnerNotice(enabled) => {
+                self.config.display.wake_on_owner_notice = enabled;
                 let _ = self.config.save(&self.config_path);
                 Task::none()
             }
@@ -2677,6 +2684,41 @@ impl VeilDaemon {
                 true,
                 capture_id,
             ),
+            HubEvent::DisplayWakeRequested {
+                source,
+                duration_secs,
+                reset_blackout_timer,
+                reason,
+            } => {
+                let source_label = match source {
+                    WakeSource::LocalCli => "cli".to_string(),
+                    WakeSource::Plugin(id) => format!("plugin:{id}"),
+                };
+                let label = match reason {
+                    Some(r) if !r.is_empty() => format!("{source_label} ({r})"),
+                    _ => source_label,
+                };
+                self.apply_display_wake(reset_blackout_timer, duration_secs, &label);
+                Task::none()
+            }
+            HubEvent::ChannelPublished { namespace, key } => {
+                if namespace == "notice"
+                    && key == "owner"
+                    && self.config.display.wake_on_owner_notice
+                {
+                    let now_inst = Instant::now();
+                    let debounced = self.last_owner_notice_wake_at.is_some_and(|prev| {
+                        now_inst.duration_since(prev) < Duration::from_secs(15)
+                    });
+                    if !debounced {
+                        self.last_owner_notice_wake_at = Some(now_inst);
+                        self.apply_display_wake(true, None, "owner notice published");
+                    } else if self.locked && self.lock_blacked_out {
+                        self.apply_display_wake(true, None, "owner notice published");
+                    }
+                }
+                Task::none()
+            }
             HubEvent::ShutdownRequested => self.perform_shutdown(),
         }
     }
@@ -2757,18 +2799,21 @@ impl VeilDaemon {
                 && cur_attention > self.last_attention_count
             {
                 let wake_secs = (self.config.display.pulse_duration_secs as u64).max(60);
-                self.attention_wake_until = Some(now_inst + Duration::from_secs(wake_secs));
+                let target = now_inst + Duration::from_secs(wake_secs);
+                self.timed_wake_until = Some(
+                    self.timed_wake_until
+                        .map_or(target, |existing| existing.max(target)),
+                );
+                let _ = self.backend.wake_display();
             }
             self.last_attention_count = cur_attention;
 
             let idle_secs = now_inst
                 .saturating_duration_since(self.last_physical_activity)
                 .as_secs();
-            let attention_wake_active = self
-                .attention_wake_until
-                .is_some_and(|until| now_inst < until);
+            let timed_wake_active = self.timed_wake_until.is_some_and(|until| now_inst < until);
             self.lock_blacked_out =
-                should_lock_screen_blackout(&self.config.display, idle_secs, attention_wake_active);
+                should_lock_screen_blackout(&self.config.display, idle_secs, timed_wake_active);
 
             if self.config.security.fallback_lock_on_secure_desktop {
                 if self.backend.is_secure_desktop_active() {
@@ -3034,7 +3079,7 @@ impl VeilDaemon {
         self.lock_mode = mode;
         self.last_physical_activity = Instant::now();
         self.lock_blacked_out = false;
-        self.attention_wake_until = None;
+        self.timed_wake_until = None;
         self.last_attention_count = self.snapshot.status.attention_count;
         self.password_buf.clear();
         self.auth_gate.reset();
@@ -3152,7 +3197,7 @@ impl VeilDaemon {
     fn exit_lock_with_intent(&mut self, intent: Option<UnlockIntent>) -> Task<Message> {
         self.locked = false;
         self.lock_blacked_out = false;
-        self.attention_wake_until = None;
+        self.timed_wake_until = None;
         self.password_buf.clear();
         self.remote_unlock_input.clear();
         self.remote_unlock_feedback.clear();
@@ -3535,6 +3580,57 @@ impl VeilDaemon {
                 Some(msg)
             }
         }
+    }
+
+    /// Light the display surface on demand (clears Screen Care software blackout veil and
+    /// signals the OS to wake any hardware-sleeping monitor via `wake_display()`, never unlocking).
+    fn apply_display_wake(
+        &mut self,
+        reset_blackout_timer: bool,
+        duration_secs: Option<u64>,
+        source_label: &str,
+    ) {
+        let now_inst = Instant::now();
+        if self.locked {
+            if reset_blackout_timer {
+                self.last_physical_activity = now_inst;
+            } else {
+                let default_secs = (self.config.display.pulse_duration_secs as u64).max(60);
+                let wake_secs = duration_secs.unwrap_or(default_secs).max(5);
+                let target = now_inst + Duration::from_secs(wake_secs);
+                self.timed_wake_until = Some(
+                    self.timed_wake_until
+                        .map_or(target, |existing| existing.max(target)),
+                );
+            }
+            self.lock_blacked_out = false;
+        }
+        // Always signal OS display wake (harmless no-op if already lit; wakes DPMS-sleeping
+        // non-OLED monitors when `keep_awake_display = false`, without unlocking or fake input).
+        let _ = self.backend.wake_display();
+
+        let msg = if self.locked {
+            if reset_blackout_timer {
+                format!("Display woken by {source_label} (blackout timer reset)")
+            } else {
+                let secs = duration_secs
+                    .unwrap_or((self.config.display.pulse_duration_secs as u64).max(60));
+                format!("Display woken by {source_label} ({secs}s)")
+            }
+        } else {
+            format!("Display wake signaled by {source_label}")
+        };
+        info!(
+            source = source_label,
+            locked = self.locked,
+            "applied active display wake"
+        );
+        self.hub.push_log(LogEntry {
+            timestamp: Utc::now(),
+            source: "display".into(),
+            level: LogLevel::Info,
+            message: msg,
+        });
     }
 
     fn perform_shutdown(&mut self) -> Task<Message> {

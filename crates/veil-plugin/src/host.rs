@@ -12,7 +12,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
-use veil_core::{HubEvent, StateHub};
+use veil_core::{HubEvent, StateHub, WakeSource};
 use veil_protocol::{
     HostToPluginMessage, IpcRequest, IpcResponse, LockMode, PROTOCOL_VERSION, PluginActionKind,
     PluginPermission, PluginState, PluginStatusDto, PluginToHostMessage,
@@ -480,6 +480,25 @@ impl PluginHost {
             {
                 p.provided_layouts.push(layout.id.clone());
             }
+        }
+
+        // Enforce kernel cooldown & bounded duration for plugin/HTTP display wake requests.
+        if let IpcRequest::WakeDisplay {
+            duration_secs,
+            reason,
+        } = authorized
+        {
+            return match self.hub.request_display_wake(
+                WakeSource::Plugin(plugin_id.to_string()),
+                duration_secs,
+                reason,
+            ) {
+                Ok(msg) => IpcResponse::ok(msg),
+                Err(retry_after) => IpcResponse::error(
+                    "rate_limited",
+                    format!("display wake cooldown active (retry in {retry_after}s)"),
+                ),
+            };
         }
 
         apply_authorized_request(authorized, &self.hub, self.default_lock_mode)

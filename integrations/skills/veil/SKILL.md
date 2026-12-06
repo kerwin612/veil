@@ -113,7 +113,7 @@ Clear when done: `veil stage clear benchmark`
 |---|---|---|
 | `stage` | Agent Live Stage (`SlotStage`) | Spotlight object or `{ title, node }` (see above) |
 | `terminal` | Live Agent Console (`TerminalFeed`) | `{ "prefix": "claude", "text": "Running tests...", "tone": "info" }` (tones: `accent`, `info`, `success`, `warn`, `danger`) |
-| `notice` | Multi-Source Away Notice Board (`SlotChannelFeed`) | `{ "text": "PR #42 ready for review", "tag": "CLAUDE", "tone": "info" }` (**NEVER overwrite `key: "owner"`!** Use your own agent key; humans can edit `notice/owner` via GUI in **Control Center → Plugins → Away Notice Board → Configure** or **Surfaces → Input**) |
+| `notice` | Multi-Source Away Notice Board (`SlotChannelFeed`) | `{ "text": "PR #42 ready for review", "tag": "CLAUDE", "tone": "info" }` (**NEVER overwrite `key: "owner"`!** Use your own agent key; humans can edit `notice/owner` via GUI in **Control Center → Plugins → Away Notice Board → Configure** or **Surfaces → Input**, and publishing `notice/owner` automatically wakes the screen when `display.wake_on_owner_notice = true`) |
 | `ticker` | Scrolling Cyberpunk Marquee (`Ticker`) | Plain string or `{ "text": "DEPLOY COMPLETE · ALL CHECKS GREEN" }` |
 | `system-metrics` | Host telemetry (read-only by convention) | `host_cpu`, `host_memory`, `disks_summary`, `cpu_history`, `mem_history` |
 
@@ -268,9 +268,13 @@ Add `entry` (a compiled `.exe`/binary, or script wrapper) and `permissions = ["b
   - `veil layout list` · `veil layout use lock|hud|desktop <layout_id> [--role primary|secondary|all]`
   - `veil module list [--json]` — list every registered composable module ID (`builtin:*` & `<plugin>:<id>`). Unknown module IDs in `config.toml` emit a warning on reload instead of failing silently.
   - `veil plugin list|enable|disable|restart|dir` (also shows each plugin's declarative GUI `controls`) · `veil awake on|off` · `veil doctor`
+- **Screen Care & Active Display Wake (all displays — LCD/IPS/Mini-LED/OLED)**:
+  - **Auto-wake**: Publishing `custom/notice/owner` automatically lights the lock screen / display when `display.wake_on_owner_notice = true` (default). Agent `WaitingAttention`/`Failed` events auto-wake when `display.wake_on_agent_attention = true`.
+  - **Explicit wake (CLI)**: `veil display wake [--duration <secs>] [--reason "..."]` (alias: `veil screen wake`). Resets the Screen Care blackout timer (or wakes for `--duration` seconds) and signals OS display wake for hardware-sleeping monitors. Strictly display-only — never unlocks.
+  - **Explicit wake (HTTP / Plugins)**: `POST http://127.0.0.1:17420/api/v1/display/wake` (alias: `/api/v1/screen/wake`, body optional: `{"duration_secs": 120, "reason": "..."}`). Requires the dedicated `display.wake` plugin permission (not bundled in `bus.publish`), is bounded to `5..=300`s, and enforces a 60s kernel cooldown (returns `429 Too Many Requests` / `rate_limited` if called too frequently — do not retry in a loop).
 - **Key `config.toml` sections**:
   - `[general]`: `headline`, `lock_hotkey`, `hud_hotkey`, `desktop_hotkey`, `idle_auto_lock_secs`, `keep_awake_always`, `keep_awake_display`, `open_manager_on_start`, `launch_at_startup`.
-  - `[display]`: `theme` (`obsidian`|`aurora`|`amber`), `show_seconds`, `opacity` (`0.6..=1.0`), **OLED Screen Care**: `screen_care_mode` (`always_on`|`soft_blackout`), `blackout_after_mins`, `pulse_interval_mins`, `pulse_duration_secs`, `wake_on_agent_attention`, `oled_pixel_shift`.
+  - `[display]`: `theme` (`obsidian`|`aurora`|`amber`), `show_seconds`, `opacity` (`0.6..=1.0`), **Screen Care**: `screen_care_mode` (`always_on`|`soft_blackout`), `blackout_after_mins`, `pulse_interval_mins`, `pulse_duration_secs`, `wake_on_agent_attention`, `wake_on_owner_notice`, `oled_pixel_shift`.
   - `[surfaces]`:
     - `lock_primary_layout`, `lock_secondary_layout` (use `"builtin:lock-default"` for Modular Bento, or any plugin layout ID for Standalone Preset).
     - `[[surfaces.lock_modules]]` & `[[surfaces.lock_secondary_modules]]`: ordered list of `{ id = "...", enabled = true|false }`. **Note:** surface module lists apply **only** to Modular built-in layouts (`builtin:lock-default`, `builtin:hud-default`, `builtin:desktop-default`); Standalone Plugin Presets (e.g. `busy-coder:lock`, `cyber-stage:lock`) own the full canvas and ignore `*_modules`.

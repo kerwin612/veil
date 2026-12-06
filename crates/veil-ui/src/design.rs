@@ -381,6 +381,7 @@ pub fn human_permission_label(perm: PluginPermission) -> (&'static str, &'static
         PluginPermission::ThemeProvide => ("Theme Provider", "accent"),
         PluginPermission::SessionLock => ("Can Lock", "warn"),
         PluginPermission::KeepAwake => ("Keep Awake", "warn"),
+        PluginPermission::DisplayWake => ("Display Wake", "info"),
     }
 }
 

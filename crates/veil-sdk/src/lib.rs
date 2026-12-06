@@ -292,6 +292,23 @@ impl VeilPluginClient {
         self.notify(IpcRequest::RemoveAgent { id: id.into() })
     }
 
+    /// Actively wake the Screen Care blackout veil and/or OS display sleep (requires `display.wake`;
+    /// rate-limited by Veil's kernel cooldown and never unlocks the session).
+    pub fn wake_display(
+        &self,
+        duration_secs: Option<u64>,
+        reason: Option<String>,
+        timeout: Duration,
+    ) -> Result<IpcResponse, String> {
+        self.call(
+            IpcRequest::WakeDisplay {
+                duration_secs,
+                reason,
+            },
+            timeout,
+        )
+    }
+
     /// Upsert a metric widget into `std/widgets` (requires `bus.publish`).
     pub fn upsert_widget(&self, widget: WidgetItem) -> io::Result<()> {
         self.notify(IpcRequest::UpsertWidget { widget })

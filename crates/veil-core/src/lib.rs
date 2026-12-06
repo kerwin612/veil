@@ -19,5 +19,5 @@ pub use config::{
     SurfacesConfig, VeilConfig, default_desktop_modules, default_hud_modules, default_lock_modules,
     default_lock_secondary_modules,
 };
-pub use hub::{CaptureOutput, HubEvent, StateHub, UnlockIntent};
+pub use hub::{CaptureOutput, HubEvent, StateHub, UnlockIntent, WakeSource};
 pub use theme::{Rgba, VeilTheme};

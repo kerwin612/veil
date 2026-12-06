@@ -1,7 +1,7 @@
 //! Request dispatcher shared by both Named Pipe/Unix Socket IPC and loopback HTTP API.
 
 use std::time::Duration;
-use veil_core::{HubEvent, StateHub};
+use veil_core::{HubEvent, StateHub, WakeSource};
 use veil_protocol::{IpcRequest, IpcResponse, LockMode, PROTOCOL_VERSION, RequestEnvelope};
 
 /// Validate version + optional auth token, apply the request to `StateHub`, and await
@@ -133,6 +133,16 @@ pub fn dispatch_request(
                 "keep-awake disabled"
             })
         }
+        IpcRequest::WakeDisplay {
+            duration_secs,
+            reason,
+        } => match hub.request_display_wake(WakeSource::LocalCli, duration_secs, reason) {
+            Ok(msg) => IpcResponse::ok(msg),
+            Err(retry_after) => IpcResponse::error(
+                "rate_limited",
+                format!("display wake cooldown active (retry in {retry_after}s)"),
+            ),
+        },
         IpcRequest::SetSurfaceEnabled { surface, enabled } => {
             hub.set_surface_enabled(surface, enabled);
             IpcResponse::ok(format!(

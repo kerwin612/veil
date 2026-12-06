@@ -299,6 +299,13 @@ pub enum IpcRequest {
     SetKeepAwake {
         enabled: bool,
     },
+    /// Actively wake the Screen Care blackout veil and/or OS display sleep (never unlocks).
+    WakeDisplay {
+        #[serde(default)]
+        duration_secs: Option<u64>,
+        #[serde(default)]
+        reason: Option<String>,
+    },
     /// Enable or disable an unlocked surface (`hud` or `desktop`).
     SetSurfaceEnabled {
         surface: SurfaceKind,

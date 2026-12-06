@@ -75,6 +75,7 @@ pub enum ManagerAction {
     PulseDurationSecsChanged(String),
     SaveScreenCare,
     ToggleWakeOnAttention(bool),
+    ToggleWakeOnOwnerNotice(bool),
     ToggleOledPixelShift(bool),
     ToggleAllowOsDisplaySleep(bool),
     SetTheme(String),
@@ -1142,7 +1143,7 @@ fn render_screen_care_card<'a>(
         .spacing(12)
         .push(
             row![
-                text("SCREEN CARE & OLED PROTECTION")
+                text("SCREEN CARE & DISPLAY WAKE")
                     .size(11)
                     .font(FONT_SEMIBOLD)
                     .color(pal.text_muted),
@@ -1162,7 +1163,7 @@ fn render_screen_care_card<'a>(
         )
         .push(
             text(if is_blackout {
-                "Switches the lock surface to pure #000000 after physical inactivity (OLED pixels turn off) while keeping Windows display & DWM 100% awake so CLI, Computer-Use agents, and Remote Desktop never pause. Any physical mouse move or keypress wakes the lock screen instantly."
+                "Switches the lock surface to pure #000000 after physical inactivity (quiet dark veil for all monitors, zero pixel emission on OLED) while keeping Windows display & DWM 100% awake so CLI, Computer-Use agents, and Remote Desktop never pause. Any physical mouse move, keypress, or active wake lights the lock screen instantly."
             } else {
                 "Keeps your Lock Screen dashboard, clock, or away notice illuminated continuously while locked."
             })
@@ -1253,6 +1254,16 @@ fn render_screen_care_card<'a>(
                     data.config.display.wake_on_agent_attention,
                     pal,
                     ManagerAction::ToggleWakeOnAttention,
+                ),
+                pal,
+            ))
+            .push(setting_row(
+                "Auto-Wake on Owner Notice",
+                "Immediately lights the lock screen / display when a new owner notice (`custom/notice/owner`) is posted.",
+                styled_toggler(
+                    data.config.display.wake_on_owner_notice,
+                    pal,
+                    ManagerAction::ToggleWakeOnOwnerNotice,
                 ),
                 pal,
             ));

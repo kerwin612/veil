@@ -171,6 +171,8 @@ pub struct DisplayConfig {
     pub pulse_duration_secs: u32,
     /// Automatically wake the blacked-out lock screen for 60s when an AI Agent needs attention.
     pub wake_on_agent_attention: bool,
+    /// Automatically wake the lock screen / display when an owner notice (`custom/notice/owner`) is published.
+    pub wake_on_owner_notice: bool,
     /// Gently shift lock-screen content by ±12px every minute to prevent OLED burn-in.
     pub oled_pixel_shift: bool,
 }
@@ -188,6 +190,7 @@ impl Default for DisplayConfig {
             pulse_interval_mins: 0,
             pulse_duration_secs: 20,
             wake_on_agent_attention: true,
+            wake_on_owner_notice: true,
             oled_pixel_shift: false,
         }
     }

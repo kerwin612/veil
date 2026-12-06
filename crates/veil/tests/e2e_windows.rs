@@ -188,6 +188,20 @@ VEIL_HTTP_TOKEN = "secret-tok"
         "expected 403 on shutdown RPC via http-gateway, got: {forbidden_shutdown}"
     );
 
+    // `bus.publish` alone MUST NOT grant `display.wake`!
+    let forbidden_wake = http_request(
+        &addr,
+        "POST",
+        "/api/v1/display/wake",
+        Some("secret-tok"),
+        Some(r#"{"duration_secs":60}"#),
+    )
+    .await;
+    assert!(
+        forbidden_wake.starts_with("HTTP/1.1 403"),
+        "expected 403 on /api/v1/display/wake without display.wake permission, got: {forbidden_wake}"
+    );
+
     let forbidden_lock = http_request(
         &addr,
         "POST",
@@ -231,6 +245,24 @@ auto_restart = false
 
     host.stop_all().await;
 
+    // Re-stage http-gateway with `display.wake` granted (matching the official manifest) to verify
+    // active wake succeeds once and then enforces the 60s kernel cooldown (429 Too Many Requests).
+    let manifest_with_wake = format!(
+        r#"id = "http-gateway"
+name = "Test HTTP Gateway"
+version = "0.1.0"
+permissions = ["bus.publish", "display.wake"]
+entry = "veil-plugin-http-gateway"
+auto_restart = false
+
+[env]
+VEIL_HTTP_BIND = "{addr}"
+VEIL_HTTP_TOKEN = "secret-tok"
+"#
+    );
+    std::fs::write(gw_dir.join("plugin.toml"), manifest_with_wake)
+        .expect("write manifest with display.wake");
+
     let host2 = PluginHost::new(hub.clone(), LockMode::Ghost, vec![tmp_root.clone()], &[]);
     host2.start_all().await;
 
@@ -247,6 +279,32 @@ auto_restart = false
         }
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
+
+    // Verify `/api/v1/display/wake` (and `/api/v1/screen/wake` alias) + 60s cooldown rate-limit!
+    let wake_ok = http_request(
+        &addr,
+        "POST",
+        "/api/v1/display/wake",
+        Some("secret-tok"),
+        Some(r#"{"duration_secs":90,"reason":"e2e wake"}"#),
+    )
+    .await;
+    assert!(
+        wake_ok.starts_with("HTTP/1.1 200"),
+        "expected 200 on first /api/v1/display/wake, got: {wake_ok}"
+    );
+    let wake_limited = http_request(
+        &addr,
+        "POST",
+        "/api/v1/screen/wake",
+        Some("secret-tok"),
+        Some("{}"),
+    )
+    .await;
+    assert!(
+        wake_limited.starts_with("HTTP/1.1 429") && wake_limited.contains("rate_limited"),
+        "expected 429 rate_limited on immediate second wake, got: {wake_limited}"
+    );
 
     // Verify `/api/v1/guide` self-discovery & `/api/v1/stage` Agent Live Stage shortcut!
     let guide_resp = http_request(&addr, "GET", "/api/v1/guide", Some("secret-tok"), None).await;

@@ -234,6 +234,16 @@ impl PlatformBackend for WindowsBackend {
         Ok(())
     }
 
+    fn wake_display(&self) -> Result<(), PlatformError> {
+        // Non-continuous ES_DISPLAY_REQUIRED wakes a DPMS-sleeping monitor and resets the
+        // Windows display idle timer without pinning display awake, injecting input, or unlocking.
+        unsafe {
+            SetThreadExecutionState(ES_DISPLAY_REQUIRED);
+        }
+        debug!("signaled Windows OS display wake (ES_DISPLAY_REQUIRED)");
+        Ok(())
+    }
+
     fn configure_surface_window(
         &self,
         handle: RawWindowHandle,

@@ -258,6 +258,37 @@ fn handle_connection(mut stream: TcpStream, client: &VeilPluginClient, auth_toke
                 &serde_json::json!({ "error": format!("invalid json: {err}") }),
             ),
         },
+        ("POST", "/api/v1/display/wake") | ("POST", "/api/v1/screen/wake") => {
+            let parsed: Result<serde_json::Value, _> = if body.is_empty() {
+                Ok(serde_json::json!({}))
+            } else {
+                serde_json::from_slice(&body)
+            };
+            match parsed {
+                Ok(val) => {
+                    let duration_secs = val.get("duration_secs").and_then(|v| v.as_u64());
+                    let reason = val
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                    forward_rpc(
+                        &mut stream,
+                        client,
+                        IpcRequest::WakeDisplay {
+                            duration_secs,
+                            reason,
+                        },
+                    );
+                }
+                Err(err) => write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &serde_json::json!({ "error": format!("invalid wake payload: {err}") }),
+                ),
+            }
+        }
         ("POST", "/api/v1/rpc") => match serde_json::from_slice::<IpcRequest>(&body) {
             Ok(req) => forward_rpc(&mut stream, client, req),
             Err(err) => write_json(
@@ -284,6 +315,9 @@ fn forward_rpc(stream: &mut TcpStream, client: &VeilPluginClient, req: IpcReques
                     if code == "forbidden" || code == "permission_denied" =>
                 {
                     (403, "Forbidden")
+                }
+                IpcResponse::Error { code, .. } if code == "rate_limited" => {
+                    (429, "Too Many Requests")
                 }
                 IpcResponse::Error { .. } => (400, "Bad Request"),
                 _ => (200, "OK"),
@@ -317,7 +351,8 @@ fn build_agent_guide() -> serde_json::Value {
             "POST /api/v1/widgets": "Upsert a KPI/progress metric card on std/widgets",
             "POST /api/v1/logs": "Append a line to std/logs",
             "POST /api/v1/channels": "Publish onto custom/<namespace>/<key> (stage, terminal, notice, ticker, or any plugin namespace)",
-            "POST /api/v1/stage": "Ergonomic shortcut to broadcast a spotlight, waveform, terminal snippet, or sandboxed LayoutNode JSON card onto custom/stage/<key>"
+            "POST /api/v1/stage": "Ergonomic shortcut to broadcast a spotlight, waveform, terminal snippet, or sandboxed LayoutNode JSON card onto custom/stage/<key>",
+            "POST /api/v1/display/wake": "Actively wake Screen Care soft_blackout and/or OS display sleep (alias: /api/v1/screen/wake; optional { duration_secs, reason }; bounded to 5..=300s with 60s cooldown -> 429 rate_limited; never unlocks)"
         },
         "standard_channels": {
             "stage": "Agent Live Stage (SlotStage): spotlight cards, sparkline arrays, terminal lines, or sandboxed declarative `node` (LayoutNode JSON). Multi-agent entries rotate automatically.",
@@ -341,7 +376,7 @@ fn build_agent_guide() -> serde_json::Value {
         ],
         "plugin_authoring": {
             "discover_dir_cli": "veil plugin dir",
-            "manifest": "plugins/<id>/plugin.toml with id, name, version, permissions (bus.publish|bus.subscribe|layout.provide), [[layouts]], [[modules]], [[controls]], optional executable `entry`",
+            "manifest": "plugins/<id>/plugin.toml with id, name, version, permissions (bus.publish|bus.subscribe|layout.provide|display.wake), [[layouts]], [[modules]], [[controls]], optional executable `entry`",
             "zero_code_plugins": "Declarative plugins need only plugin.toml + layout/module TOML files (no binary required). Add [[controls]] for native Control Center GUI input forms.",
             "security_red_lines": "Plugins & HTTP clients can NEVER unlock, lock, shut down, modify passwords, capture raw keystrokes, or spoof SlotUnlockHud/ActionButton inside SlotStage."
         },
@@ -360,7 +395,7 @@ fn build_agent_guide() -> serde_json::Value {
             "stage": "veil stage push|card|clear",
             "channel": "veil channel publish <ns> <key> --file <json_path> --ttl <secs>",
             "config": "veil config path|show|set <section.key> <val>|reload|export-theme",
-            "surfaces": "veil surface hud|desktop on|off · veil layout list|use · veil module list · veil capture lock|hud|desktop [--no-clipboard] [--raw] [--out <path>]",
+            "surfaces": "veil surface hud|desktop on|off · veil layout list|use · veil module list · veil display wake [--duration <secs>] · veil capture lock|hud|desktop [--no-clipboard] [--raw] [--out <path>]",
             "demo_and_agents": "veil demo [--clear] · veil agent clear [--all] · veil agent remove <id>",
             "plugins": "veil plugin list|enable|disable|restart|dir"
         },

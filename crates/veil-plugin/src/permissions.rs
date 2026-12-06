@@ -127,6 +127,14 @@ pub fn authorize_plugin_request(
                 );
             }
         }
+        IpcRequest::WakeDisplay { .. } => {
+            if !has(PluginPermission::DisplayWake) {
+                return deny(
+                    "permission_denied",
+                    format!("plugin `{plugin_id}` lacks `display.wake` permission"),
+                );
+            }
+        }
     }
 
     Ok(req)
@@ -199,5 +207,18 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn display_wake_requires_explicit_permission_not_bus_publish() {
+        let bus_only = vec![PluginPermission::BusPublish];
+        let req = IpcRequest::WakeDisplay {
+            duration_secs: Some(60),
+            reason: Some("test".into()),
+        };
+        assert!(authorize_plugin_request("telemetry-only", &bus_only, req.clone()).is_err());
+
+        let with_wake = vec![PluginPermission::BusPublish, PluginPermission::DisplayWake];
+        assert!(authorize_plugin_request("wake-enabled", &with_wake, req).is_ok());
     }
 }

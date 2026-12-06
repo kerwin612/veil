@@ -154,6 +154,12 @@ pub trait PlatformBackend: Send + Sync {
     /// Enable or disable OS keep-awake (preventing sleep and idle screen lock).
     fn set_keep_awake(&self, enabled: bool, keep_display_on: bool) -> Result<(), PlatformError>;
 
+    /// One-shot OS display wake signal (wakes hardware-sleeping monitors and resets OS display idle timer
+    /// without injecting fake input or unlocking the session).
+    fn wake_display(&self) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
     /// Configure an overlay window for `Lock`, `Hud`, or `Desktop` surface policy.
     fn configure_surface_window(
         &self,

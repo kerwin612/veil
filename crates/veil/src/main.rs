@@ -80,6 +80,12 @@ enum Commands {
         #[arg(value_enum)]
         state: OnOff,
     },
+    /// Display & Screen Care controls (`wake` lights soft blackout and/or OS display sleep without unlocking).
+    #[command(alias = "screen")]
+    Display {
+        #[command(subcommand)]
+        action: DisplayAction,
+    },
     /// Enable or disable unlocked desktop surfaces (`hud` floating ghost overlay, `desktop` bottom-most board).
     Surface {
         #[arg(value_enum)]
@@ -207,6 +213,19 @@ struct ReportArgs {
     ttl: Option<u64>,
     #[arg(long)]
     pin: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum DisplayAction {
+    /// Actively wake Screen Care `soft_blackout` and/or OS hardware display sleep (never unlocks).
+    Wake {
+        /// Optional wake window in seconds (`5..=3600`). Omit to reset the Screen Care blackout timer.
+        #[arg(long)]
+        duration: Option<u64>,
+        /// Optional reason recorded in the Activity Log.
+        #[arg(long)]
+        reason: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -782,6 +801,20 @@ async fn run_cli_command(
             let resp = send_request(&pipe, IpcRequest::SetKeepAwake { enabled }, token).await?;
             print_response(resp)?;
         }
+        Commands::Display { action } => match action {
+            DisplayAction::Wake { duration, reason } => {
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::WakeDisplay {
+                        duration_secs: duration,
+                        reason,
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+        },
         Commands::Surface { surface, state } => {
             let surface: SurfaceKind = surface.into();
             let enabled = matches!(state, OnOff::On);

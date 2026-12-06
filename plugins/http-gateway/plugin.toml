@@ -1,9 +1,9 @@
 id = "http-gateway"
 name = "HTTP Telemetry Gateway"
 version = "0.1.0"
-description = "Loopback HTTP/1.1 bridge (127.0.0.1:17420) forwarding external Agent hooks (Claude Code, Gemini CLI, Cursor, OpenCode, Codex) into Veil's Bus with strict bus.publish least-privilege isolation."
+description = "Loopback HTTP/1.1 bridge (127.0.0.1:17420) forwarding external Agent hooks (Claude Code, Gemini CLI, Cursor, OpenCode, Codex) into Veil's Bus with strict bus.publish + rate-limited display.wake least-privilege isolation."
 author = "Veil Official"
-permissions = ["bus.publish"]
+permissions = ["bus.publish", "display.wake"]
 entry = "veil-plugin-http-gateway"
 auto_restart = true
 
