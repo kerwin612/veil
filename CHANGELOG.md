@@ -4,6 +4,19 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-06
+
+### Added
+- **Platform-Level Active Display Wake Primitive (fixes #4)**:
+  - Works across **all display types** (LCD / IPS / Mini-LED / OLED): clears Veil's `#000000` Screen Care software blackout veil AND signals Windows (`SetThreadExecutionState(ES_DISPLAY_REQUIRED)`) to wake hardware-sleeping monitors when `keep_awake_display = false` — strictly display-only (never unlocks or injects fake input).
+  - **CLI**: `veil display wake [--duration <secs>] [--reason "..."]` (with `veil screen wake` alias). Resets the Screen Care blackout timer by default, or lights the screen for a specific `--duration` (`5..=3600`s).
+  - **Dedicated `display.wake` Plugin Permission & Kernel Rate-Limiting**: Added `PluginPermission::DisplayWake` (`display.wake`, never bundled into `bus.publish`). Plugin & HTTP wake calls are capped to `5..=300`s (default `pulse_duration_secs.max(60)`, never resetting `blackout_after_mins`) and enforce a 60-second kernel cooldown (`429 Too Many Requests` / `rate_limited`).
+  - **HTTP Gateway**: Added `POST /api/v1/display/wake` (and `/api/v1/screen/wake` alias) to `http-gateway` (with `permissions = ["bus.publish", "display.wake"]`), returning `200 OK`, `403 Forbidden`, or `429 Too Many Requests`.
+  - **SDK**: Added `VeilPluginClient::wake_display(duration_secs, reason, timeout)` in `veil-sdk`.
+- **Auto-Wake on Owner Notice (`display.wake_on_owner_notice = true`)**:
+  - Publishing to `custom/notice/owner` (via Control Center GUI, CLI, or HTTP) now wakes the lock screen & OS display automatically by default (with a 15s light debounce) so passing colleagues immediately see away notices.
+  - Added the **`Auto-Wake on Owner Notice`** toggle to Control Center → Screen Care and generalized Screen Care wording for all monitors (keeping `OLED Pixel Shift` specifically labeled for OLED).
+
 ## [0.2.5] - 2026-12-06
 
 ### Fixed
