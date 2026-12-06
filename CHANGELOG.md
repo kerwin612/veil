@@ -4,6 +4,21 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-06
+
+### Fixed
+- **Synchronous Fresh GPU Captures & Zero Off-by-One Shift (fixes #3)**:
+  - `IpcRequest::CaptureSurface` now awaits exact GPU capture completion synchronously (via `StateHub` capture waiters) and returns `IpcResponse::CaptureResult { path, width, height, rendered_at, copied_to_clipboard }`, eliminating `Pictures/Veil` directory-polling guesses and consecutive-capture off-by-one shifts.
+  - Forces fresh clock, TTL expiry, and Bus snapshot refresh before rendering the capture frame, avoids mutating text glyphs in the same update turn as `window::screenshot`, writes PNGs atomically (`.tmp` → rename) with millisecond + monotonic sequence filenames, and immediately reports errors (e.g. disabled HUD/Desktop) instead of timing out.
+- **Debounced Config Reloads & Clean Activity Log**: Added a 250ms trailing debounce in `watcher.rs` to coalesce Windows `ReadDirectoryChangesW` multi-event bursts, coalesced duplicate reload log entries within 600ms, and stopped logging redundant `Keep-Awake` entries when `keep_awake_always` did not change.
+- **Finite TTLs for Demo Data**: `veil demo` and GUI `Load Demo Data` now assign a uniform 5-minute (`300s`) TTL to all demo agents and widgets so demo residue never persists indefinitely.
+
+### Added
+- **Module Discoverability & Non-Silent Config Validation**: Added `veil module list [--json]`, `GET /api/v1/modules`, and non-fatal `config.toml` validation warnings when unknown module IDs appear in `lock_modules`, `lock_secondary_modules`, `lock_monitors`, `hud_modules`, or `desktop_modules`.
+- **Schema-Validated `veil config set <section.key> <value>`**: Validates section, key name, value type, and enum variants against `VeilConfig` before saving and triggers live daemon hot-reload.
+- **Agent & Demo Cleanup Ergonomics**: Added `veil demo --clear`, `veil agent clear --all` (keeping completed-only as the safe default with explicit `--help` docs), `--no-clipboard` for `veil capture`, and GUI `controls` summaries in `veil plugin list`.
+- **Expanded Agent Playbook, `/api/v1/guide`, and Offline Install Docs**: Documented exact `bento_grid` module packing rules (2/3/4/5/6+ modules + ASCII diagram), exact `/api/v1/snapshot` & `/api/v1/status` JSON response envelopes, standalone preset vs modular `*_modules` rules, the existing `away-notice` Control Center GUI form for `custom/notice/owner`, and `install.ps1 -ZipPath` offline installs in `README.md`.
+
 ## [0.2.4] - 2026-12-06
 
 ### Fixed
