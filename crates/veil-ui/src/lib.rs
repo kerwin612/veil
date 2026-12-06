@@ -4,6 +4,7 @@
 pub mod daemon;
 pub mod design;
 pub mod manager;
+pub mod overlay;
 pub mod share;
 pub mod tray;
 pub mod view;

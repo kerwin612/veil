@@ -103,6 +103,16 @@ enum Commands {
         #[command(subcommand)]
         action: ModuleAction,
     },
+    /// Manage full-screen spatial Lock Screen overlays (`list`, `enable`, `disable`).
+    Overlay {
+        #[command(subcommand)]
+        action: OverlayAction,
+    },
+    /// Inspect live rendered card & module anchor bounding boxes (`x, y, width, height`).
+    Geometry {
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage microkernel plugins (`list`, `enable`, `disable`, `restart`, `dir`).
     Plugin {
         #[command(subcommand)]
@@ -247,6 +257,19 @@ enum ModuleAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum OverlayAction {
+    /// List registered full-screen spatial overlays (`[[overlays]]`) and active Lock overlays.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable a spatial overlay on the Lock Screen (e.g. `cat-paw:cursor`).
+    Enable { id: String },
+    /// Disable a spatial overlay on the Lock Screen.
+    Disable { id: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -676,6 +699,7 @@ fn start_daemon(
         capabilities,
     );
     hub.set_monitors(monitors.len());
+    hub.set_lock_overlays(cfg.surfaces.lock_overlays.clone());
     hub.push_log(LogEntry {
         timestamp: Utc::now(),
         source: "veil".into(),
@@ -925,6 +949,90 @@ async fn run_cli_command(
                 }
             }
         },
+        Commands::Overlay { action } => match action {
+            OverlayAction::List { json } => {
+                let resp = send_request(&pipe, IpcRequest::ListOverlays, token).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                } else if let IpcResponse::Overlays {
+                    overlays,
+                    active_lock,
+                } = resp
+                {
+                    if overlays.is_empty() {
+                        println!("No spatial overlays registered.");
+                    } else {
+                        println!("Registered Spatial Overlays ({}):", overlays.len());
+                        for ov in overlays {
+                            let active = active_lock.iter().any(|id| id == &ov.id);
+                            println!(
+                                "  {:<24} [{:<6}] [{}]  {} (by {})",
+                                ov.id,
+                                ov.surface.as_str(),
+                                if active { "ACTIVE" } else { "OFF" },
+                                ov.name,
+                                ov.provider
+                            );
+                        }
+                    }
+                } else {
+                    print_response(resp)?;
+                }
+            }
+            OverlayAction::Enable { id } => {
+                if !cfg.surfaces.lock_overlays.iter().any(|x| x == &id) {
+                    cfg.surfaces.lock_overlays.push(id.clone());
+                    cfg.save(config_path)?;
+                }
+                if let Ok(resp) = send_request(&pipe, IpcRequest::ReloadConfig, token).await {
+                    print_response(resp)?;
+                } else {
+                    println!(
+                        "Enabled Lock Screen overlay `{id}` in {}",
+                        config_path.display()
+                    );
+                }
+            }
+            OverlayAction::Disable { id } => {
+                cfg.surfaces.lock_overlays.retain(|x| x != &id);
+                cfg.save(config_path)?;
+                if let Ok(resp) = send_request(&pipe, IpcRequest::ReloadConfig, token).await {
+                    print_response(resp)?;
+                } else {
+                    println!(
+                        "Disabled Lock Screen overlay `{id}` in {}",
+                        config_path.display()
+                    );
+                }
+            }
+        },
+        Commands::Geometry { json } => {
+            let resp = send_request(&pipe, IpcRequest::GetGeometry, token).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else if let IpcResponse::Geometry { surfaces } = resp {
+                if surfaces.is_empty() {
+                    println!(
+                        "No live surface geometry reported yet (open Lock/Preview, HUD, or Desktop first)."
+                    );
+                } else {
+                    for s in surfaces {
+                        println!(
+                            "Surface: {} @ {} ({:.0}x{:.0})",
+                            s.surface, s.monitor, s.viewport_width, s.viewport_height
+                        );
+                        for a in s.anchors {
+                            println!(
+                                "  {:<28} [{:<8}]  x={:<5.0} y={:<5.0} w={:<5.0} h={:<5.0}",
+                                a.id, a.kind, a.x, a.y, a.width, a.height
+                            );
+                        }
+                    }
+                }
+            } else {
+                print_response(resp)?;
+            }
+        }
         Commands::Plugin { action } => match action {
             PluginAction::Dir => {
                 let dir = config_path

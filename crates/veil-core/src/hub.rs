@@ -21,8 +21,9 @@ use tokio::sync::{broadcast, oneshot};
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DaemonStatus, DashboardSnapshot,
     HotkeyStatusDto, LayoutDocument, LayoutRegistration, LayoutSummaryDto, LockMode, LogEntry,
-    ModuleRegistration, ModuleSummaryDto, MonitorRole, PROTOCOL_VERSION, PlatformCapabilitiesDto,
-    PluginActionKind, PluginState, PluginStatusDto, SurfaceKind, WidgetItem,
+    ModuleRegistration, ModuleSummaryDto, MonitorRole, OverlayRegistration, OverlaySummaryDto,
+    PROTOCOL_VERSION, PlatformCapabilitiesDto, PluginActionKind, PluginState, PluginStatusDto,
+    SurfaceGeometryDto, SurfaceKind, WidgetItem,
 };
 
 /// Post-unlock action requested when prompting for a password while the workspace is locked
@@ -137,6 +138,9 @@ struct HubInner {
     channels: BTreeMap<String, BTreeMap<String, ChannelEntry>>,
     layouts: HashMap<String, LayoutRegistration>,
     modules: HashMap<String, ModuleRegistration>,
+    overlays: HashMap<String, OverlayRegistration>,
+    active_lock_overlays: Vec<String>,
+    geometries: BTreeMap<String, SurfaceGeometryDto>,
     lock_modules: Vec<SurfaceModuleConfig>,
     lock_secondary_modules: Vec<SurfaceModuleConfig>,
     lock_monitors: BTreeMap<String, MonitorLockConfig>,
@@ -201,6 +205,9 @@ impl StateHub {
             channels: BTreeMap::new(),
             layouts,
             modules,
+            overlays: HashMap::new(),
+            active_lock_overlays: Vec::new(),
+            geometries: BTreeMap::new(),
             lock_modules: default_lock_modules(),
             lock_secondary_modules: default_lock_secondary_modules(),
             lock_monitors: BTreeMap::new(),
@@ -865,6 +872,167 @@ impl StateHub {
         list
     }
 
+    // ---- Full-screen transparent Surface Overlays (`[[overlays]]`) ----
+
+    pub fn register_overlay(&self, reg: OverlayRegistration) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.overlays.insert(reg.id.clone(), reg);
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn unregister_overlays_by_provider(&self, provider: &str) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            let before = g.overlays.len();
+            g.overlays.retain(|_, o| o.provider != provider);
+            if g.overlays.len() == before {
+                return;
+            }
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn list_overlays(&self) -> (Vec<OverlaySummaryDto>, Vec<String>) {
+        let g = self.inner.read().expect("hub lock");
+        let mut list: Vec<OverlaySummaryDto> = g
+            .overlays
+            .values()
+            .map(|o| OverlaySummaryDto {
+                id: o.id.clone(),
+                name: o.name.clone(),
+                description: o.description.clone(),
+                provider: o.provider.clone(),
+                surface: o.surface,
+            })
+            .collect();
+        list.sort_by(|a, b| a.id.cmp(&b.id));
+        (list, g.active_lock_overlays.clone())
+    }
+
+    pub fn set_lock_overlays(&self, active: Vec<String>) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            if g.active_lock_overlays == active {
+                return;
+            }
+            g.active_lock_overlays = active;
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn active_lock_overlay_registrations(&self) -> Vec<OverlayRegistration> {
+        let g = self.inner.read().expect("hub lock");
+        g.active_lock_overlays
+            .iter()
+            .filter_map(|id| g.overlays.get(id).cloned())
+            .collect()
+    }
+
+    // ---- Live rendered card/module spatial geometry (`custom/veil/geometry` & `GetGeometry`) ----
+
+    /// Update the live rendered anchor bounding boxes for a surface window and publish
+    /// a delta snapshot onto `custom/veil/geometry/<surface>:<monitor>`.
+    pub fn update_surface_geometry(&self, dto: SurfaceGeometryDto) {
+        let key = format!("{}:{}", dto.surface, dto.monitor);
+        let value = serde_json::to_value(&dto).unwrap_or(serde_json::Value::Null);
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            if g.geometries.get(&key) == Some(&dto) {
+                return;
+            }
+            g.geometries.insert(key.clone(), dto);
+            g.channels.entry("veil".into()).or_default().insert(
+                format!("geometry:{key}"),
+                ChannelEntry {
+                    namespace: "veil".into(),
+                    key: format!("geometry:{key}"),
+                    value,
+                    ttl_secs: None,
+                    updated_at: Utc::now(),
+                },
+            );
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    /// Publish a privacy-preserving, delta-only semantic hover event (`anchor_id`, `anchor_kind`,
+    /// `pressed` — NEVER raw cursor coordinates) onto kernel-owned `custom/veil/hover:<surface>:<monitor>`.
+    pub fn update_surface_hover(
+        &self,
+        surface: &str,
+        monitor: &str,
+        anchor_id: Option<&str>,
+        anchor_kind: Option<&str>,
+        pressed: bool,
+    ) {
+        let key = format!("hover:{surface}:{monitor}");
+        let value = serde_json::json!({
+            "surface": surface,
+            "monitor": monitor,
+            "anchor_id": anchor_id,
+            "anchor_kind": anchor_kind,
+            "pressed": pressed,
+        });
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            if let Some(existing) = g.channels.get("veil").and_then(|m| m.get(&key))
+                && existing.value == value
+            {
+                return;
+            }
+            g.channels.entry("veil".into()).or_default().insert(
+                key.clone(),
+                ChannelEntry {
+                    namespace: "veil".into(),
+                    key,
+                    value,
+                    ttl_secs: None,
+                    updated_at: Utc::now(),
+                },
+            );
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn remove_surface_geometry(&self, surface: &str, monitor: &str) {
+        let key = format!("{surface}:{monitor}");
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            let removed_geo = g.geometries.remove(&key).is_some();
+            let mut removed_chan = false;
+            if let Some(map) = g.channels.get_mut("veil") {
+                removed_chan |= map.remove(&format!("geometry:{key}")).is_some();
+                removed_chan |= map.remove(&format!("hover:{key}")).is_some();
+                if map.is_empty() {
+                    g.channels.remove("veil");
+                }
+            }
+            if !removed_geo && !removed_chan {
+                return;
+            }
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn list_geometries(&self) -> Vec<SurfaceGeometryDto> {
+        let g = self.inner.read().expect("hub lock");
+        g.geometries.values().cloned().collect()
+    }
+
     /// Update the ordered module list for a surface and trigger instant live layout re-composition.
     pub fn set_surface_modules(&self, surface: SurfaceKind, modules: Vec<SurfaceModuleConfig>) {
         let rev = {
@@ -1407,5 +1575,55 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[test]
+    fn surface_hover_channel_is_delta_only_and_cleans_up_with_geometry() {
+        let hub = StateHub::new(
+            "0.2.7",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        let rev0 = hub.revision();
+        hub.update_surface_hover(
+            "lock",
+            "DISPLAY1",
+            Some("builtin:agents"),
+            Some("module"),
+            false,
+        );
+        let rev1 = hub.revision();
+        assert_eq!(rev1, rev0 + 1);
+
+        // Identical hover state does NOT bump revision or spam Bus subscribers.
+        hub.update_surface_hover(
+            "lock",
+            "DISPLAY1",
+            Some("builtin:agents"),
+            Some("module"),
+            false,
+        );
+        assert_eq!(hub.revision(), rev1);
+
+        // Changing pressed state updates cleanly.
+        hub.update_surface_hover(
+            "lock",
+            "DISPLAY1",
+            Some("builtin:agents"),
+            Some("module"),
+            true,
+        );
+        let snap = hub.snapshot();
+        let entry = &snap.channels["veil"]["hover:lock:DISPLAY1"];
+        assert_eq!(entry.value["anchor_id"], "builtin:agents");
+        assert_eq!(entry.value["pressed"], true);
+        assert!(entry.value.get("x").is_none() && entry.value.get("y").is_none());
+
+        // Closing the window removes both geometry:* and hover:*.
+        hub.remove_surface_geometry("lock", "DISPLAY1");
+        assert!(!hub.snapshot().channels.contains_key("veil"));
     }
 }

@@ -226,6 +226,16 @@ pub fn dispatch_request(
         IpcRequest::ListModules => IpcResponse::Modules {
             modules: hub.list_modules(),
         },
+        IpcRequest::ListOverlays => {
+            let (overlays, active_lock) = hub.list_overlays();
+            IpcResponse::Overlays {
+                overlays,
+                active_lock,
+            }
+        }
+        IpcRequest::GetGeometry => IpcResponse::Geometry {
+            surfaces: hub.list_geometries(),
+        },
         IpcRequest::SetActiveLayout {
             surface,
             monitor_role,

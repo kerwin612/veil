@@ -211,6 +211,27 @@ impl PluginHost {
             }
         }
 
+        // 1c. Register any full-screen transparent overlays declared in `plugin.toml`.
+        if !discovered.manifest.overlays.is_empty() {
+            if discovered.has_permission(PluginPermission::LayoutProvide) {
+                match discovered.load_static_overlays() {
+                    Ok(overlays) => {
+                        for ov in overlays {
+                            self.hub.register_overlay(ov);
+                        }
+                    }
+                    Err(err) => {
+                        warn!(plugin = id, %err, "failed to load static overlays");
+                    }
+                }
+            } else {
+                warn!(
+                    plugin = id,
+                    "plugin declared static overlays without `layout.provide` permission"
+                );
+            }
+        }
+
         {
             let mut guard = self.plugins.lock().await;
             if let Some(entry) = guard.get_mut(id) {
@@ -242,6 +263,7 @@ impl PluginHost {
     pub async fn stop_plugin(&self, id: &str, mark_disabled: bool) {
         self.hub.unregister_layouts_by_provider(id);
         self.hub.unregister_modules_by_provider(id);
+        self.hub.unregister_overlays_by_provider(id);
         {
             let mut guard = self.plugins.lock().await;
             if let Some(entry) = guard.get_mut(id) {
@@ -574,6 +596,10 @@ fn apply_authorized_request(
             let n = hub.clear_completed_agents();
             IpcResponse::ok(format!("cleared {n}"))
         }
+        IpcRequest::ClearAllAgents => {
+            let n = hub.clear_all_agents();
+            IpcResponse::ok(format!("cleared {n}"))
+        }
         IpcRequest::UpsertWidget { widget } => {
             hub.upsert_widget(widget);
             IpcResponse::ok("widget updated")
@@ -620,6 +646,19 @@ fn apply_authorized_request(
             let (layouts, active) = hub.list_layouts();
             IpcResponse::Layouts { layouts, active }
         }
+        IpcRequest::ListModules => IpcResponse::Modules {
+            modules: hub.list_modules(),
+        },
+        IpcRequest::ListOverlays => {
+            let (overlays, active_lock) = hub.list_overlays();
+            IpcResponse::Overlays {
+                overlays,
+                active_lock,
+            }
+        }
+        IpcRequest::GetGeometry => IpcResponse::Geometry {
+            surfaces: hub.list_geometries(),
+        },
         IpcRequest::ListPlugins => IpcResponse::Plugins {
             plugins: hub.list_plugins(),
         },

@@ -21,8 +21,8 @@ use veil_core::{
 use veil_platform::MonitorRect;
 use veil_protocol::{
     ActiveLayoutsDto, AgentStatus, DashboardSnapshot, HotkeyStatusDto, LayoutSummaryDto, LockMode,
-    LogLevel, ModuleSummaryDto, MonitorRole, PluginActionKind, PluginControlDecl, PluginFieldKind,
-    PluginState, PluginStatusDto, SurfaceKind,
+    LogLevel, ModuleSummaryDto, MonitorRole, OverlaySummaryDto, PluginActionKind,
+    PluginControlDecl, PluginFieldKind, PluginState, PluginStatusDto, SurfaceKind,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -76,6 +76,7 @@ pub enum ManagerAction {
     SaveScreenCare,
     ToggleWakeOnAttention(bool),
     ToggleWakeOnOwnerNotice(bool),
+    ToggleLockOverlay(String),
     ToggleOledPixelShift(bool),
     ToggleAllowOsDisplaySleep(bool),
     SetTheme(String),
@@ -236,6 +237,7 @@ pub struct ManagerViewData<'a> {
     pub layouts: &'a [LayoutSummaryDto],
     pub active_layouts: &'a ActiveLayoutsDto,
     pub modules: &'a [ModuleSummaryDto],
+    pub overlays: &'a [OverlaySummaryDto],
     pub selected_lock_layout: &'a str,
     pub selected_lock_modules: &'a [SurfaceModuleConfig],
     pub selected_lock_has_override: bool,
@@ -1100,12 +1102,89 @@ fn render_surface_lock_tab<'a>(
         18.0,
     );
 
+    let overlays_card = render_lock_overlays_card(data, pal);
     let screen_care = render_screen_care_card(data, pal);
 
-    column![action_strip, display_content, behavior_card, screen_care]
-        .spacing(16)
-        .width(Length::Fill)
-        .into()
+    column![
+        action_strip,
+        display_content,
+        overlays_card,
+        behavior_card,
+        screen_care
+    ]
+    .spacing(16)
+    .width(Length::Fill)
+    .into()
+}
+
+fn render_lock_overlays_card<'a>(
+    data: &ManagerViewData<'a>,
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let lock_overlays: Vec<&OverlaySummaryDto> = data
+        .overlays
+        .iter()
+        .filter(|o| o.surface == SurfaceKind::Lock)
+        .collect();
+    let active_count = lock_overlays
+        .iter()
+        .filter(|o| data.config.surfaces.lock_overlays.contains(&o.id))
+        .count();
+
+    let mut body = Column::new()
+        .spacing(10)
+        .push(
+            row![
+                text("SPATIAL LOCK OVERLAYS")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                chip(
+                    if active_count > 0 {
+                        format!("{active_count} active · Remote-Invisible")
+                    } else {
+                        "Optional · WDA Ghost Layer".into()
+                    },
+                    pal,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .push(
+            text("Full-screen transparent plugin effects (pointer companions, card-reactive halos, trails) rendered above any Lock layout on the physical monitor — 100% invisible to Remote Desktop & Computer-Use agents.")
+                .size(12)
+                .color(pal.text_muted),
+        );
+
+    if lock_overlays.is_empty() {
+        body = body.push(
+            text("No overlay plugins discovered yet. Install an overlay plugin (e.g. `cat-paw`) into `plugins/`.")
+                .size(12)
+                .color(pal.text_muted),
+        );
+    } else {
+        body = body.push(hairline(pal));
+        for ov in lock_overlays {
+            let enabled = data.config.surfaces.lock_overlays.contains(&ov.id);
+            let oid = ov.id.clone();
+            let desc = if ov.description.is_empty() {
+                format!("{} · provided by `{}`", ov.id, ov.provider)
+            } else {
+                format!("{} (`{}`)", ov.description, ov.id)
+            };
+            body = body.push(setting_row(
+                &ov.name,
+                &desc,
+                styled_toggler(enabled, pal, move |_| {
+                    ManagerAction::ToggleLockOverlay(oid.clone())
+                }),
+                pal,
+            ));
+        }
+    }
+
+    card(body.into(), pal, 18.0)
 }
 
 fn render_screen_care_card<'a>(

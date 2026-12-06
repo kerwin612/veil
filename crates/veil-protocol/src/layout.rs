@@ -154,6 +154,14 @@ pub enum LayoutNode {
         height: LayoutLength,
         child: Box<LayoutNode>,
     },
+    /// Transparent spatial anchor wrapper: records the child's exact rendered `(x, y, width, height)`
+    /// bounding box into `SurfaceGeometryDto` so overlays, plugins, and AI agents can interact with it.
+    Anchor {
+        id: String,
+        #[serde(default = "default_anchor_kind")]
+        kind: String,
+        child: Box<LayoutNode>,
+    },
     Spacer {
         #[serde(default)]
         width: LayoutLength,
@@ -486,6 +494,138 @@ pub struct ModuleSummaryDto {
     pub provider: String,
 }
 
+/// Rendered logical bounding box of a card, composable module, or reserved slot on a surface.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnchorRect {
+    /// Stable identifier (e.g. `builtin:agents`, `away-notice:banner`, `builtin:clock`, `builtin:unlock_hud`).
+    pub id: String,
+    /// Semantic kind: `"module"`, `"card"`, `"slot"`, or `"reserved"`.
+    pub kind: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// Complete live layout geometry snapshot for a rendered surface window.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SurfaceGeometryDto {
+    pub surface: String,
+    pub monitor: String,
+    pub viewport_width: f32,
+    pub viewport_height: f32,
+    pub anchors: Vec<AnchorRect>,
+}
+
+/// Declarative full-screen transparent overlay specification orthogonal to `[[layouts]]` and `[[modules]]`.
+/// Rendered above surface cards and strictly respecting the `builtin:unlock_hud` reserved safe zone.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OverlaySpec {
+    /// Zero-latency 60fps GPU pointer companion sprite with click-press animation, fading trail stamps,
+    /// and spatial card-hover / card-click interaction driven by live `AnchorRect` geometry.
+    PointerSprite {
+        /// Default resting sprite (`PixelFrame`).
+        idle_frame: PixelFrame,
+        /// Optional sprite shown while primary mouse button is pressed (falls back to `idle_frame`).
+        #[serde(default)]
+        pressed_frame: Option<PixelFrame>,
+        /// Optional sprite stamped along cursor motion & clicks, fading out smoothly.
+        #[serde(default)]
+        trail_frame: Option<PixelFrame>,
+        /// Optional Bus channel `namespace` + `key` that can dynamically override `idle_frame` at runtime.
+        #[serde(default)]
+        dynamic_namespace: Option<String>,
+        #[serde(default)]
+        dynamic_key: Option<String>,
+        /// Pixel scale multiplier (default `3.0`).
+        #[serde(default = "default_overlay_scale")]
+        scale: f32,
+        /// Sprite hotspot offset in sprite pixels `[x, y]` anchored to the pointer tip.
+        #[serde(default)]
+        hotspot: [f32; 2],
+        /// Trail fade lifetime in ms (`0` disables trail; default `950`).
+        #[serde(default = "default_trail_ttl_ms")]
+        trail_ttl_ms: u64,
+        /// Minimum travel distance in px before dropping a new trail stamp (default `54.0`).
+        #[serde(default = "default_trail_spacing_px")]
+        trail_spacing_px: f32,
+        /// Highlight the exact hovered card/module's `AnchorRect` border with a soft reactive glow.
+        #[serde(default = "default_true_overlay")]
+        hover_card_glow: bool,
+        /// Accent color for card-hover glow & click ripples.
+        #[serde(default)]
+        glow_color: Option<ColorSpec>,
+        /// Emit an expanding ring ripple on mouse click.
+        #[serde(default = "default_true_overlay")]
+        click_ripple: bool,
+    },
+    /// Spatial halo / border highlight targeting specific anchor IDs (or whichever card is hovered).
+    AnchorHalo {
+        #[serde(default)]
+        anchor_ids: Vec<String>,
+        #[serde(default)]
+        color: Option<ColorSpec>,
+        #[serde(default = "default_halo_thickness")]
+        thickness: f32,
+        #[serde(default = "default_true_overlay")]
+        pulse: bool,
+    },
+}
+
+/// Full-screen overlay registered by a `layout.provide` plugin via `[[overlays]]` in `plugin.toml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverlayRegistration {
+    /// Unique identifier, e.g. `cat-paw:cursor`.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub provider: String,
+    #[serde(default = "default_lock_surface")]
+    pub surface: SurfaceKind,
+    pub spec: OverlaySpec,
+}
+
+/// Lightweight metadata summary of a registered overlay for Control Center, CLI & HTTP API.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverlaySummaryDto {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub provider: String,
+    pub surface: SurfaceKind,
+}
+
+fn default_anchor_kind() -> String {
+    "card".into()
+}
+
+fn default_overlay_scale() -> f32 {
+    3.0
+}
+
+fn default_trail_ttl_ms() -> u64 {
+    950
+}
+
+fn default_trail_spacing_px() -> f32 {
+    54.0
+}
+
+fn default_halo_thickness() -> f32 {
+    2.0
+}
+
+fn default_true_overlay() -> bool {
+    true
+}
+
+fn default_lock_surface() -> SurfaceKind {
+    SurfaceKind::Lock
+}
+
 impl LayoutDocument {
     /// Returns true if any node in the tree includes `LayoutNode::SlotUnlockHud`.
     pub fn contains_unlock_hud(&self) -> bool {
@@ -500,9 +640,9 @@ fn node_contains_unlock_hud(node: &LayoutNode) -> bool {
         | LayoutNode::Row { children, .. }
         | LayoutNode::BentoGrid { children, .. }
         | LayoutNode::Carousel { children, .. } => children.iter().any(node_contains_unlock_hud),
-        LayoutNode::Card { child, .. } | LayoutNode::Scroll { child, .. } => {
-            node_contains_unlock_hud(child)
-        }
+        LayoutNode::Card { child, .. }
+        | LayoutNode::Scroll { child, .. }
+        | LayoutNode::Anchor { child, .. } => node_contains_unlock_hud(child),
         _ => false,
     }
 }

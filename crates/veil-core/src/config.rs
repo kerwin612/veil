@@ -344,6 +344,9 @@ pub struct SurfacesConfig {
     pub hud_modules: Vec<SurfaceModuleConfig>,
     #[serde(default = "default_desktop_modules")]
     pub desktop_modules: Vec<SurfaceModuleConfig>,
+    /// Active full-screen transparent Lock Screen overlay IDs (e.g. `cat-paw:cursor`).
+    #[serde(default)]
+    pub lock_overlays: Vec<String>,
 }
 
 impl SurfacesConfig {
@@ -394,6 +397,7 @@ impl Default for SurfacesConfig {
             lock_monitors: BTreeMap::new(),
             hud_modules: default_hud_modules(),
             desktop_modules: default_desktop_modules(),
+            lock_overlays: Vec::new(),
         }
     }
 }

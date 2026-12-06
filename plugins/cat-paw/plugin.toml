@@ -1,0 +1,14 @@
+id = "cat-paw"
+name = "Cat Paw Overlay"
+version = "0.1.0"
+description = "Zero-code playful pixel-art cat paw companion cursor, fading paw-print trails, and interactive card-hover glow for the physical Lock Screen — 100% invisible to Remote Desktop and Computer-Use Agents."
+author = "Veil Team"
+kind = "declarative"
+permissions = ["layout.provide"]
+
+[[overlays]]
+id = "cursor"
+name = "Cat Paw Cursor"
+description = "Fluffy 60fps cat paw that follows the mouse on the Lock Screen, squishes on click, leaves fading pink paw prints, and lights up hovered cards."
+surface = "lock"
+file = "cursor-overlay.toml"

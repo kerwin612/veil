@@ -11,13 +11,16 @@ use crate::design::{
 use crate::manager::{
     LockMonitorTarget, ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, render_manager,
 };
+use crate::overlay::{
+    GeometryCollector, OverlayCanvasProgram, OverlayRuntimeState, hit_test_anchor,
+};
 use crate::share::{ShareOptions, save_and_copy_shot, screenshots_dir};
 use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
 use crate::view::{SurfaceUiEvent, ViewContext, render_surface};
 use crate::watcher::spawn_config_watcher;
 use chrono::{Local, Utc};
 use iced::futures::SinkExt;
-use iced::widget::{button, column, container, mouse_area, operation, row, space, text};
+use iced::widget::{button, column, container, mouse_area, operation, row, space, stack, text};
 use iced::{
     Alignment, Border, Color, Element, Length, Padding, Point, Size, Subscription, Task, Theme,
     mouse, window,
@@ -42,7 +45,8 @@ use veil_platform::{
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, HotkeyStatusDto,
     LayoutDocument, LayoutSummaryDto, LockMode, LogEntry, LogLevel, ModuleSummaryDto, MonitorRole,
-    PluginActionKind, PluginFieldKind, PluginStatusDto, SurfaceKind, WidgetItem, WidgetTone,
+    OverlayRegistration, OverlaySpec, OverlaySummaryDto, PluginActionKind, PluginFieldKind,
+    PluginStatusDto, SurfaceKind, WidgetItem, WidgetTone,
 };
 use veil_watchdog::ArmedWatchdog;
 
@@ -103,6 +107,7 @@ enum Message {
     },
     ClosePreview,
     Tick,
+    OverlayFrame,
     WindowOpened(window::Id),
     WindowConfigured(window::Id),
     WindowCloseRequested(window::Id),
@@ -133,6 +138,12 @@ struct VeilDaemon {
     layouts_list: Vec<LayoutSummaryDto>,
     active_layouts: ActiveLayoutsDto,
     modules_list: Vec<ModuleSummaryDto>,
+    overlays_list: Vec<OverlaySummaryDto>,
+    active_lock_overlays: Vec<OverlayRegistration>,
+    window_geometries: HashMap<window::Id, GeometryCollector>,
+    overlay_runtimes: HashMap<window::Id, OverlayRuntimeState>,
+    last_hover_publish: HashMap<window::Id, (Option<String>, bool, Instant)>,
+    overlay_now: Instant,
     lock_modules: Vec<SurfaceModuleConfig>,
     hud_modules: Vec<SurfaceModuleConfig>,
     desktop_modules: Vec<SurfaceModuleConfig>,
@@ -257,8 +268,12 @@ impl VeilDaemon {
         rt.hub.set_monitors(monitors.len());
 
         let snapshot = rt.hub.snapshot();
+        rt.hub
+            .set_lock_overlays(rt.config.surfaces.lock_overlays.clone());
         let (layouts_list, active_layouts) = rt.hub.list_layouts();
         let modules_list = rt.hub.list_modules();
+        let (overlays_list, _) = rt.hub.list_overlays();
+        let active_lock_overlays = rt.hub.active_lock_overlay_registrations();
         let lock_modules = rt.hub.surface_modules(SurfaceKind::Lock);
         let hud_modules = rt.hub.surface_modules(SurfaceKind::Hud);
         let desktop_modules = rt.hub.surface_modules(SurfaceKind::Desktop);
@@ -287,6 +302,12 @@ impl VeilDaemon {
             layouts_list,
             active_layouts,
             modules_list,
+            overlays_list,
+            active_lock_overlays,
+            window_geometries: HashMap::new(),
+            overlay_runtimes: HashMap::new(),
+            last_hover_publish: HashMap::new(),
+            overlay_now: Instant::now(),
             lock_modules,
             hud_modules,
             desktop_modules,
@@ -358,6 +379,9 @@ impl VeilDaemon {
         self.layouts_list = layouts;
         self.active_layouts = active;
         self.modules_list = self.hub.list_modules();
+        let (overlays, _) = self.hub.list_overlays();
+        self.overlays_list = overlays;
+        self.active_lock_overlays = self.hub.active_lock_overlay_registrations();
         self.lock_modules = self.hub.surface_modules(SurfaceKind::Lock);
         self.hud_modules = self.hub.surface_modules(SurfaceKind::Hud);
         self.desktop_modules = self.hub.surface_modules(SurfaceKind::Desktop);
@@ -433,6 +457,22 @@ impl VeilDaemon {
         }
     }
 
+    fn has_active_overlay_window(&self) -> bool {
+        if self.active_lock_overlays.is_empty() {
+            return false;
+        }
+        self.windows.values().any(|r| {
+            matches!(
+                r,
+                WindowRole::LockPreview { .. }
+                    | WindowRole::Surface {
+                        surface: SurfaceKind::Lock,
+                        ..
+                    }
+            )
+        })
+    }
+
     fn subscription(&self) -> Subscription<Message> {
         let tick = iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick);
         let hub_sub = Subscription::run_with(HubSubData(self.hub.clone()), build_hub_stream);
@@ -441,7 +481,11 @@ impl VeilDaemon {
         let close_req = window::close_requests().map(Message::WindowCloseRequested);
         let close_sub = window::close_events().map(Message::WindowClosed);
 
-        Subscription::batch([tick, hub_sub, key_sub, close_req, close_sub])
+        let mut subs = vec![tick, hub_sub, key_sub, close_req, close_sub];
+        if self.has_active_overlay_window() {
+            subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::OverlayFrame));
+        }
+        Subscription::batch(subs)
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -644,13 +688,18 @@ impl VeilDaemon {
                 if job.close_after
                     && matches!(self.windows.get(&id), Some(WindowRole::LockPreview { .. }))
                 {
-                    self.windows.remove(&id);
+                    let removed = self.windows.remove(&id);
+                    self.cleanup_window_geometry(id, removed.as_ref());
                     return window::close(id);
                 }
                 Task::none()
             }
             Message::ClosePreview => self.close_preview_windows(),
             Message::Tick => self.handle_tick(),
+            Message::OverlayFrame => {
+                self.handle_overlay_frame();
+                Task::none()
+            }
             Message::WindowOpened(id) => {
                 let backend = Arc::clone(&self.backend);
                 match self.windows.get(&id).cloned() {
@@ -702,6 +751,7 @@ impl VeilDaemon {
             },
             Message::WindowClosed(id) => {
                 let removed = self.windows.remove(&id);
+                self.cleanup_window_geometry(id, removed.as_ref());
                 if self.locked
                     && matches!(
                         removed,
@@ -738,6 +788,7 @@ impl VeilDaemon {
                     layouts: &self.layouts_list,
                     active_layouts: &self.active_layouts,
                     modules: &self.modules_list,
+                    overlays: &self.overlays_list,
                     selected_lock_layout: &self.selected_lock_layout,
                     selected_lock_modules: &self.selected_lock_modules,
                     selected_lock_has_override,
@@ -809,20 +860,32 @@ impl VeilDaemon {
                     monitor_name: monitor_name.as_str(),
                     viewport_width: preview_w,
                     viewport_height: preview_h,
+                    geometry: self.window_geometries.get(&window_id).cloned(),
                 };
-                let surface_view = container(render_surface(&ctx, doc).map(Message::SurfaceUi))
-                    .width(Length::Fill)
-                    .height(Length::Fill)
-                    .style(|_| container::Style {
-                        // Subtle bright-slate preview desktop tone so Shield Opacity changes are
-                        // visibly reflected live while dragging the opacity slider.
-                        background: Some(Color::from_rgb(0.22, 0.30, 0.42).into()),
-                        ..Default::default()
-                    });
+                let base_preview: Element<'_, Message> =
+                    container(render_surface(&ctx, doc).map(Message::SurfaceUi))
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(|_| container::Style {
+                            // Subtle bright-slate preview desktop tone so Shield Opacity changes are
+                            // visibly reflected live while dragging the opacity slider.
+                            background: Some(Color::from_rgb(0.22, 0.30, 0.42).into()),
+                            ..Default::default()
+                        })
+                        .into();
+                let surface_view: Element<'_, Message> = if !self.active_lock_overlays.is_empty() {
+                    let ov_canvas = self.build_lock_overlay_canvas(window_id);
+                    stack![base_preview, ov_canvas]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                } else {
+                    base_preview
+                };
 
                 // Hide the preview toolbar for 1 frame while capturing a clean screenshot.
                 if self.capturing_window == Some(window_id) {
-                    return surface_view.into();
+                    return surface_view;
                 }
 
                 let pal = Palette::from_theme(&self.theme);
@@ -1058,25 +1121,36 @@ impl VeilDaemon {
                     monitor_name: monitor.name.as_str(),
                     viewport_width: vp_w,
                     viewport_height: vp_h,
+                    geometry: self.window_geometries.get(&window_id).cloned(),
                 };
                 let rendered = render_surface(&ctx, doc).map(Message::SurfaceUi);
-                let body = if *surface == SurfaceKind::Lock && self.config.display.oled_pixel_shift
-                {
-                    let minute_step = (self.now.timestamp().max(0) / 60) as u64;
-                    let pad = oled_pixel_shift_padding(minute_step);
-                    let bg = to_color(self.theme.bg_primary_rgba());
-                    container(rendered)
-                        .padding(pad)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .style(move |_| container::Style {
-                            background: Some(bg.into()),
-                            ..Default::default()
-                        })
-                        .into()
-                } else {
-                    rendered
-                };
+                let base_body: Element<'_, Message> =
+                    if *surface == SurfaceKind::Lock && self.config.display.oled_pixel_shift {
+                        let minute_step = (self.now.timestamp().max(0) / 60) as u64;
+                        let pad = oled_pixel_shift_padding(minute_step);
+                        let bg = to_color(self.theme.bg_primary_rgba());
+                        container(rendered)
+                            .padding(pad)
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .style(move |_| container::Style {
+                                background: Some(bg.into()),
+                                ..Default::default()
+                            })
+                            .into()
+                    } else {
+                        rendered
+                    };
+                let body: Element<'_, Message> =
+                    if *surface == SurfaceKind::Lock && !self.active_lock_overlays.is_empty() {
+                        let ov_canvas = self.build_lock_overlay_canvas(window_id);
+                        stack![base_body, ov_canvas]
+                            .width(Length::Fill)
+                            .height(Length::Fill)
+                            .into()
+                    } else {
+                        base_body
+                    };
 
                 let is_editing = self.capturing_window != Some(window_id)
                     && match surface {
@@ -1443,6 +1517,32 @@ impl VeilDaemon {
             ManagerAction::ToggleWakeOnOwnerNotice(enabled) => {
                 self.config.display.wake_on_owner_notice = enabled;
                 let _ = self.config.save(&self.config_path);
+                Task::none()
+            }
+            ManagerAction::ToggleLockOverlay(overlay_id) => {
+                if let Some(pos) = self
+                    .config
+                    .surfaces
+                    .lock_overlays
+                    .iter()
+                    .position(|id| id == &overlay_id)
+                {
+                    self.config.surfaces.lock_overlays.remove(pos);
+                    self.manager_form.notice =
+                        Some((format!("Disabled Lock Overlay `{overlay_id}`"), false));
+                } else {
+                    self.config.surfaces.lock_overlays.push(overlay_id.clone());
+                    self.manager_form.notice = Some((
+                        format!(
+                            "Enabled Lock Overlay `{overlay_id}` (100% invisible to Remote Desktop)"
+                        ),
+                        false,
+                    ));
+                }
+                let _ = self.config.save(&self.config_path);
+                self.hub
+                    .set_lock_overlays(self.config.surfaces.lock_overlays.clone());
+                self.refresh_cached_state();
                 Task::none()
             }
             ManagerAction::ToggleOledPixelShift(enabled) => {
@@ -2253,6 +2353,7 @@ impl VeilDaemon {
             ..Default::default()
         };
         let (id, task) = window::open(settings);
+        self.window_geometries.insert(id, GeometryCollector::new());
         self.windows.insert(
             id,
             WindowRole::LockPreview {
@@ -2290,6 +2391,7 @@ impl VeilDaemon {
                 ..Default::default()
             };
             let (id, task) = window::open(settings);
+            self.window_geometries.insert(id, GeometryCollector::new());
             self.windows.insert(
                 id,
                 WindowRole::LockPreview {
@@ -2563,7 +2665,8 @@ impl VeilDaemon {
             .map(|(id, _)| *id)
             .collect();
         for id in &ids {
-            self.windows.remove(id);
+            let removed = self.windows.remove(id);
+            self.cleanup_window_geometry(*id, removed.as_ref());
             if self.capturing_window == Some(*id) {
                 self.capturing_window = None;
             }
@@ -2580,7 +2683,8 @@ impl VeilDaemon {
             .map(|(id, _)| *id)
             .collect();
         for id in &ids {
-            self.windows.remove(id);
+            let removed = self.windows.remove(id);
+            self.cleanup_window_geometry(*id, removed.as_ref());
         }
         Task::batch(ids.into_iter().map(window::close))
     }
@@ -2769,6 +2873,7 @@ impl VeilDaemon {
         if self.capturing_window.is_none() {
             self.now = Local::now();
             self.hub.sweep_expired();
+            self.sync_surface_geometries();
             self.refresh_cached_state();
         }
 
@@ -2934,6 +3039,7 @@ impl VeilDaemon {
                 ..Default::default()
             };
             let (id, task) = window::open(settings);
+            self.window_geometries.insert(id, GeometryCollector::new());
             self.windows.insert(
                 id,
                 WindowRole::Surface {
@@ -2984,6 +3090,7 @@ impl VeilDaemon {
                 ..Default::default()
             };
             let (id, task) = window::open(settings);
+            self.window_geometries.insert(id, GeometryCollector::new());
             self.windows.insert(
                 id,
                 WindowRole::Surface {
@@ -3066,11 +3173,12 @@ impl VeilDaemon {
             }
         }
 
-        let mut tasks: Vec<Task<Message>> = self
-            .windows
-            .drain()
-            .map(|(id, _)| window::close(id))
-            .collect();
+        let drained: Vec<(window::Id, WindowRole)> = self.windows.drain().collect();
+        let mut tasks = Vec::with_capacity(drained.len());
+        for (id, role) in drained {
+            self.cleanup_window_geometry(id, Some(&role));
+            tasks.push(window::close(id));
+        }
 
         let monitors = self.backend.list_monitors();
         self.monitors = monitors.clone();
@@ -3120,6 +3228,7 @@ impl VeilDaemon {
             };
 
             let (id, task) = window::open(settings);
+            self.window_geometries.insert(id, GeometryCollector::new());
             self.windows.insert(
                 id,
                 WindowRole::Surface {
@@ -3224,11 +3333,12 @@ impl VeilDaemon {
         });
         self.refresh_cached_state();
 
-        let close_tasks: Vec<Task<Message>> = self
-            .windows
-            .drain()
-            .map(|(id, _)| window::close(id))
-            .collect();
+        let drained: Vec<(window::Id, WindowRole)> = self.windows.drain().collect();
+        let mut close_tasks = Vec::with_capacity(drained.len());
+        for (id, role) in drained {
+            self.cleanup_window_geometry(id, Some(&role));
+            close_tasks.push(window::close(id));
+        }
 
         if intent == Some(UnlockIntent::Quit) {
             self.hub.emit(HubEvent::ShutdownRequested);
@@ -3445,6 +3555,8 @@ impl VeilDaemon {
                     || cfg.general.desktop_hotkey != self.config.general.desktop_hotkey;
                 let prev_launch_at_startup = self.config.general.launch_at_startup;
                 self.config = cfg;
+                self.hub
+                    .set_lock_overlays(self.config.surfaces.lock_overlays.clone());
                 self.manager_form.sync_from_config(&self.config);
                 let startup_err = self.sync_launch_at_startup(Some(prev_launch_at_startup));
                 if hotkeys_changed {
@@ -3512,6 +3624,198 @@ impl VeilDaemon {
             }
         }
         Task::none()
+    }
+
+    fn build_lock_overlay_canvas(&self, window_id: window::Id) -> Element<'_, Message> {
+        let collector = self
+            .window_geometries
+            .get(&window_id)
+            .cloned()
+            .unwrap_or_default();
+        let runtime = self
+            .overlay_runtimes
+            .get(&window_id)
+            .cloned()
+            .unwrap_or_default();
+        let channels = OverlayCanvasProgram::extract_channel_frames(
+            &self.active_lock_overlays,
+            &self.snapshot.channels,
+        );
+        iced::widget::canvas(OverlayCanvasProgram {
+            overlays: self.active_lock_overlays.clone(),
+            collector,
+            runtime,
+            theme: self.theme.clone(),
+            channels,
+            now: self.overlay_now,
+        })
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
+    fn handle_overlay_frame(&mut self) {
+        let now = Instant::now();
+        self.overlay_now = now;
+        let cursor_state = self.backend.get_cursor_state();
+
+        let (trail_spacing, trail_ttl) = self
+            .active_lock_overlays
+            .iter()
+            .find_map(|ov| match &ov.spec {
+                OverlaySpec::PointerSprite {
+                    trail_spacing_px,
+                    trail_ttl_ms,
+                    ..
+                } => Some((
+                    trail_spacing_px.clamp(16.0, 240.0),
+                    (*trail_ttl_ms).min(5000),
+                )),
+                _ => None,
+            })
+            .unwrap_or((52.0, 900));
+
+        let targets: Vec<(window::Id, MonitorRect)> = self
+            .windows
+            .iter()
+            .filter_map(|(&id, role)| match role {
+                WindowRole::Surface {
+                    surface: SurfaceKind::Lock,
+                    monitor,
+                    ..
+                } => Some((id, monitor.clone())),
+                _ => None,
+            })
+            .collect();
+
+        for (id, monitor) in targets {
+            let local_pointer = cursor_state.and_then(|(cx, cy, _)| {
+                let in_x = cx >= monitor.x && cx < monitor.x + monitor.width as i32;
+                let in_y = cy >= monitor.y && cy < monitor.y + monitor.height as i32;
+                if in_x && in_y {
+                    let scale = if monitor.scale_factor > 0.0 {
+                        monitor.scale_factor
+                    } else {
+                        1.0
+                    };
+                    Some((
+                        (cx - monitor.x) as f32 / scale,
+                        (cy - monitor.y) as f32 / scale,
+                    ))
+                } else {
+                    None
+                }
+            });
+            let pressed = cursor_state.is_some_and(|(_, _, p)| p && local_pointer.is_some());
+            self.overlay_runtimes.entry(id).or_default().step(
+                local_pointer,
+                pressed,
+                now,
+                trail_spacing,
+                trail_ttl,
+            );
+
+            // Emit privacy-preserving, debounced (>= 80ms) semantic hover change events
+            // (`custom/veil/hover:lock:<monitor>`) so external plugins can react to which card
+            // the cursor is hovering without ever exposing raw mouse coordinates.
+            let (hovered_id, hovered_kind) = match (local_pointer, self.window_geometries.get(&id))
+            {
+                (Some((px, py)), Some(col)) => {
+                    let anchors = col.anchors();
+                    match hit_test_anchor(&anchors, px, py) {
+                        Some(a) => (Some(a.id.clone()), Some(a.kind.clone())),
+                        None => (None, None),
+                    }
+                }
+                _ => (None, None),
+            };
+            let should_publish = match self.last_hover_publish.get(&id) {
+                Some((prev_id, prev_pressed, prev_at)) => {
+                    (*prev_id != hovered_id || *prev_pressed != pressed)
+                        && now.saturating_duration_since(*prev_at) >= Duration::from_millis(80)
+                }
+                None => hovered_id.is_some() || pressed,
+            };
+            if should_publish {
+                self.last_hover_publish
+                    .insert(id, (hovered_id.clone(), pressed, now));
+                self.hub.update_surface_hover(
+                    "lock",
+                    &monitor.name,
+                    hovered_id.as_deref(),
+                    hovered_kind.as_deref(),
+                    pressed,
+                );
+            }
+        }
+    }
+
+    fn sync_surface_geometries(&mut self) {
+        for (&id, role) in &self.windows {
+            let Some(collector) = self.window_geometries.get(&id) else {
+                continue;
+            };
+            if collector.anchors().is_empty() {
+                continue;
+            }
+            let (surface_slug, monitor_name, viewport_width, viewport_height) = match role {
+                WindowRole::Surface {
+                    surface, monitor, ..
+                } => {
+                    let (slug, vw, vh) = match surface {
+                        SurfaceKind::Lock => {
+                            let logical = logical_monitor_rect(monitor);
+                            ("lock", logical.width as f32, logical.height as f32)
+                        }
+                        SurfaceKind::Hud => (
+                            "hud",
+                            self.config.surfaces.hud_width.max(220) as f32,
+                            self.config.surfaces.hud_height.max(140) as f32,
+                        ),
+                        SurfaceKind::Desktop => (
+                            "desktop",
+                            self.config.surfaces.desktop_width.max(240) as f32,
+                            self.config.surfaces.desktop_height.max(180) as f32,
+                        ),
+                    };
+                    (slug, monitor.name.clone(), vw, vh)
+                }
+                WindowRole::LockPreview { monitor_name, .. } => {
+                    ("lock", format!("preview:{monitor_name}"), 1240.0, 760.0)
+                }
+                _ => continue,
+            };
+            let dto = collector.snapshot_dto(
+                surface_slug,
+                &monitor_name,
+                viewport_width,
+                viewport_height,
+            );
+            self.hub.update_surface_geometry(dto);
+        }
+    }
+
+    fn cleanup_window_geometry(&mut self, id: window::Id, role: Option<&WindowRole>) {
+        self.window_geometries.remove(&id);
+        self.overlay_runtimes.remove(&id);
+        self.last_hover_publish.remove(&id);
+        match role {
+            Some(WindowRole::Surface {
+                surface, monitor, ..
+            }) => {
+                let slug = match surface {
+                    SurfaceKind::Lock => "lock",
+                    SurfaceKind::Hud => "hud",
+                    SurfaceKind::Desktop => "desktop",
+                };
+                self.hub.remove_surface_geometry(slug, &monitor.name);
+            }
+            Some(WindowRole::LockPreview { monitor_name, .. }) => {
+                self.hub
+                    .remove_surface_geometry("lock", &format!("preview:{monitor_name}"));
+            }
+            _ => {}
+        }
     }
 
     fn sync_launch_at_startup(&mut self, previously_enabled: Option<bool>) -> Option<String> {
@@ -3656,11 +3960,12 @@ impl VeilDaemon {
             std::process::exit(0);
         });
 
-        let close_tasks: Vec<Task<Message>> = self
-            .windows
-            .drain()
-            .map(|(id, _)| window::close(id))
-            .collect();
+        let drained: Vec<(window::Id, WindowRole)> = self.windows.drain().collect();
+        let mut close_tasks = Vec::with_capacity(drained.len());
+        for (id, role) in drained {
+            self.cleanup_window_geometry(id, Some(&role));
+            close_tasks.push(window::close(id));
+        }
         Task::batch(close_tasks).chain(iced::exit())
     }
 }

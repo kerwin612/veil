@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use layout::{
-    ColorSpec, LayoutAlign, LayoutDocument, LayoutLength, LayoutNode, LayoutRegistration,
-    ModuleRegistration, ModuleSummaryDto, MonitorRole, PixelFrame, SurfaceKind,
+    AnchorRect, ColorSpec, LayoutAlign, LayoutDocument, LayoutLength, LayoutNode,
+    LayoutRegistration, ModuleRegistration, ModuleSummaryDto, MonitorRole, OverlayRegistration,
+    OverlaySpec, OverlaySummaryDto, PixelFrame, SurfaceGeometryDto, SurfaceKind,
 };
 pub use plugin::{
     HostToPluginMessage, PluginActionKind, PluginControlDecl, PluginFieldDecl, PluginFieldKind,
@@ -346,6 +347,8 @@ pub enum IpcRequest {
     },
     ListLayouts,
     ListModules,
+    ListOverlays,
+    GetGeometry,
     /// Explicit user arbitration: bind a surface slot to a registered layout ID.
     SetActiveLayout {
         surface: SurfaceKind,
@@ -411,6 +414,13 @@ pub enum IpcResponse {
     },
     Modules {
         modules: Vec<ModuleSummaryDto>,
+    },
+    Overlays {
+        overlays: Vec<OverlaySummaryDto>,
+        active_lock: Vec<String>,
+    },
+    Geometry {
+        surfaces: Vec<SurfaceGeometryDto>,
     },
     Plugins {
         plugins: Vec<PluginStatusDto>,

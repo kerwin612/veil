@@ -276,7 +276,7 @@ fn build_lock_tile(
         }
     };
 
-    LayoutNode::Column {
+    let tile = LayoutNode::Column {
         spacing: if total_modules >= 5 { 6.0 } else { 8.0 },
         padding: [0.0, 0.0],
         width: LayoutLength::Fill,
@@ -291,6 +291,11 @@ fn build_lock_tile(
             },
             body,
         ],
+    };
+    LayoutNode::Anchor {
+        id: id.to_string(),
+        kind: "module".into(),
+        child: Box::new(tile),
     }
 }
 
@@ -453,28 +458,31 @@ fn build_compact_module_stack(
         if !entry.enabled {
             continue;
         }
-        match entry.id.as_str() {
-            BUILTIN_MOD_AGENTS => children.push(LayoutNode::SlotAgentList {
+        let node = match entry.id.as_str() {
+            BUILTIN_MOD_AGENTS => Some(LayoutNode::SlotAgentList {
                 compact: true,
                 max_items: Some(max_items),
                 filter_source: None,
                 only_active: false,
                 show_empty_hint: false,
             }),
-            BUILTIN_MOD_WIDGETS => children.push(LayoutNode::SlotWidgetGrid {
+            BUILTIN_MOD_WIDGETS => Some(LayoutNode::SlotWidgetGrid {
                 max_items: Some(max_items),
                 compact: true,
             }),
-            BUILTIN_MOD_LOGS => children.push(LayoutNode::SlotLogStream {
+            BUILTIN_MOD_LOGS => Some(LayoutNode::SlotLogStream {
                 limit: 14,
                 filter_source: None,
                 height: LayoutLength::Fixed(log_height),
             }),
-            other => {
-                if let Some(reg) = registry.get(other) {
-                    children.push(reg.node.clone());
-                }
-            }
+            other => registry.get(other).map(|reg| reg.node.clone()),
+        };
+        if let Some(child) = node {
+            children.push(LayoutNode::Anchor {
+                id: entry.id.clone(),
+                kind: "module".into(),
+                child: Box::new(child),
+            });
         }
     }
     if children.is_empty() {

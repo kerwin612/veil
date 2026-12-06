@@ -147,7 +147,8 @@ All Lock, HUD, Desktop layouts, composable modules, and `SlotStage` cards use th
 ### All `LayoutNode` Primitives (`type` tag)
 1. **Containers**:
    - `column` / `row`: `spacing`, `padding: [v, h]`, `width`, `height`, `align`, `children: []`
-   - `card`: `title?`, `padding`, `width`, `height`, `background?`, `border?`, `radius?`, `child`
+   - `card`: `title?`, `padding`, `width`, `height`, `background?`, `border?`, `radius?`, `child` (titled cards auto-register live spatial anchor `card:<slug>`)
+   - `anchor`: `id`, `kind` (default `"custom"`; `"reserved"` is kernel-only for `builtin:unlock_hud`), `child` — explicitly exposes a node's rendered `(x, y, width, height)` bounding box to spatial overlays, `GET /api/v1/geometry`, and delta-only `custom/veil/hover:<surface>:<monitor>` semantic hover events (never raw mouse coordinates; `custom/veil/*` and `custom/notice/owner` are read-only for plugins)
    - `bento_grid`: `spacing`, `max_columns?`, `children: []` — **viewport-aware zero-scroll grid** (auto-adapts across portrait, 16:9, ultrawide; folds overflow tail into a local `carousel`).
      Exact module placement by enabled module count (0-indexed order in `[[surfaces.lock_modules]]`):
      - **Portrait / `max_columns = 1`**: single vertical stack `[0, 1, 2, ...]`.
@@ -195,13 +196,13 @@ Whenever a user asks for a custom dashboard widget, stock/crypto ticker, Pomodor
 ### Step 1: Locate the Plugins Folder
 Run `veil plugin dir` (typically `%APPDATA%\veil-rs\veil\config\plugins` on Windows, or `<veil-portable-dir>\plugins`). Create `<plugins-dir>/<your-plugin-id>/`.
 
-### Step 2: Zero-Code Declarative Plugin (Layouts + Modules + Native GUI Input Forms!)
-No compilation needed! Create `<plugins-dir>/<id>/plugin.toml` + layout/module `.toml` files:
+### Step 2: Zero-Code Declarative Plugin (Layouts + Modules + Spatial Overlays + Native GUI Input Forms!)
+No compilation needed! Create `<plugins-dir>/<id>/plugin.toml` + layout/module/overlay `.toml` files:
 ```toml
 id = "my-custom-board"
 name = "My Custom Board"
 version = "0.1.0"
-description = "Custom live board with waveforms and GUI controls."
+description = "Custom live board with waveforms, spatial overlays, and GUI controls."
 author = "AI Agent"
 permissions = ["layout.provide"]
 
@@ -217,6 +218,15 @@ name = "My Custom Full-Screen Lock"
 surface = "lock"                  # lock | hud | desktop
 monitor_role = "primary"          # primary | secondary | all
 file = "lock.toml"
+
+# Optional: Full-screen transparent Lock Screen spatial overlay (100% invisible to Remote Desktop/CUA)!
+# Supports `kind = "pointer_sprite"` (60fps companion cursor + click ripples + fading trails + hovered-card glow)
+# and `kind = "anchor_halo"` (pulsing highlight border on live AnchorBox card coordinates).
+[[overlays]]
+id = "cursor"                     # Registered globally as `my-custom-board:cursor`
+name = "Custom Companion Cursor"
+surface = "lock"
+file = "cursor-overlay.toml"
 
 # Optional: Declarative Control Center GUI Form (`Surfaces -> Input` & `Plugins -> Controls`)!
 [[controls]]
@@ -256,7 +266,7 @@ Add `entry` (a compiled `.exe`/binary, or script wrapper) and `permissions = ["b
 - Or write a native Rust plugin with `veil-sdk` (`VeilPluginClient`, `PixelGrid`).
 
 ### Step 4: Activate & Verify
-- Run `veil config reload` (or restart Veil) → `veil plugin list` → `veil layout use lock <id>:lock` (or enable module in `config.toml`) → `veil capture lock --out preview.png` to visually inspect your creation!
+- Run `veil config reload` (or restart Veil) → `veil plugin list` → `veil layout use lock <id>:lock` (or `veil overlay enable <id>:cursor`) → `veil geometry` to inspect live rendered card coordinates → `veil capture lock --no-clipboard --out preview.png` to visually inspect your creation!
 
 ---
 

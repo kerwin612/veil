@@ -5,6 +5,7 @@ use crate::design::{
     ButtonTone, FONT_BOLD, FONT_LIGHT, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette,
     badge, chip, status_dot, styled_button, styled_scrollable, to_color, veil_logo, with_alpha,
 };
+use crate::overlay::{AnchorBox, GeometryCollector};
 use chrono::{DateTime, Local, Utc};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
 use iced::widget::{Column, Row, column, container, mouse_area, progress_bar, row, space, text};
@@ -39,6 +40,35 @@ pub struct ViewContext<'a> {
     pub monitor_name: &'a str,
     pub viewport_width: f32,
     pub viewport_height: f32,
+    pub geometry: Option<GeometryCollector>,
+}
+
+fn wrap_anchor<'a>(
+    ctx: &ViewContext<'a>,
+    id: impl Into<String>,
+    kind: impl Into<String>,
+    elem: Element<'a, SurfaceUiEvent>,
+) -> Element<'a, SurfaceUiEvent> {
+    if let Some(collector) = &ctx.geometry {
+        AnchorBox::new(id, kind, collector.clone(), elem).into()
+    } else {
+        elem
+    }
+}
+
+fn anchor_slug(raw: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    slug.trim_end_matches('-').to_string()
 }
 
 fn resolve_color(spec: &ColorSpec, theme: &VeilTheme) -> Color {
@@ -209,7 +239,7 @@ fn render_node<'a>(
                 render_node(ctx, pal, child)
             };
 
-            container(inner)
+            let card_elem: Element<'a, SurfaceUiEvent> = container(inner)
                 .padding(*padding)
                 .width(resolve_length(*width))
                 .height(resolve_length(*height))
@@ -227,7 +257,30 @@ fn render_node<'a>(
                     },
                     ..Default::default()
                 })
-                .into()
+                .into();
+            if let Some(t) = title {
+                let slug = anchor_slug(&interpolate_template(t, ctx));
+                if !slug.is_empty() {
+                    return wrap_anchor(ctx, format!("card:{slug}"), "card", card_elem);
+                }
+            }
+            card_elem
+        }
+        LayoutNode::Anchor { id, kind, child } => {
+            let rendered = render_node(ctx, pal, child);
+            // Only the kernel-rendered `SlotUnlockHud` may declare `kind = "reserved"` or
+            // `id = "builtin:unlock_hud"`; plugin-authored Anchor nodes are downgraded safely.
+            let safe_kind = if kind.eq_ignore_ascii_case("reserved") {
+                "custom".to_string()
+            } else {
+                kind.clone()
+            };
+            let safe_id = if id.eq_ignore_ascii_case("builtin:unlock_hud") {
+                "custom:unlock_hud".to_string()
+            } else {
+                id.clone()
+            };
+            wrap_anchor(ctx, safe_id, safe_kind, rendered)
         }
         LayoutNode::Scroll {
             width,
@@ -361,7 +414,7 @@ fn render_node<'a>(
                 let date_str = ctx.now.format("%A, %B %d, %Y").to_string();
                 col = col.push(text(date_str).size(14).color(pal.text_secondary));
             }
-            col.into()
+            wrap_anchor(ctx, "builtin:clock", "slot", col.into())
         }
         LayoutNode::SlotAgentList {
             compact,
@@ -392,7 +445,12 @@ fn render_node<'a>(
             filter_source.as_deref(),
             resolve_length(*height),
         ),
-        LayoutNode::SlotUnlockHud => render_unlock_hud(ctx, pal),
+        LayoutNode::SlotUnlockHud => wrap_anchor(
+            ctx,
+            "builtin:unlock_hud",
+            "reserved",
+            render_unlock_hud(ctx, pal),
+        ),
         LayoutNode::SlotChannelView {
             namespace,
             title,
@@ -2645,6 +2703,11 @@ fn sanitize_stage_node(node: LayoutNode, depth: usize) -> LayoutNode {
                 .map(|c| sanitize_stage_node(c, depth + 1))
                 .collect(),
         },
+        LayoutNode::Anchor { id, kind, child } => LayoutNode::Anchor {
+            id,
+            kind,
+            child: Box::new(sanitize_stage_node(*child, depth + 1)),
+        },
         LayoutNode::SlotStage { .. } => LayoutNode::Spacer {
             width: LayoutLength::Shrink,
             height: LayoutLength::Shrink,
@@ -3082,6 +3145,7 @@ mod tests {
             monitor_name: "DISPLAY1",
             viewport_width: 1920.0,
             viewport_height: 1080.0,
+            geometry: None,
         };
 
         assert_eq!(
@@ -3120,6 +3184,7 @@ mod tests {
             monitor_name: "DISPLAY1",
             viewport_width: 1920.0,
             viewport_height: 1080.0,
+            geometry: None,
         };
         assert_eq!(
             interpolate_template("{{channel.notice.message|Back in 10 mins}}", &ctx_live),

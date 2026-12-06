@@ -82,6 +82,7 @@ All three surfaces share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`)
 - **[`plugins/busy-coder/`](plugins/busy-coder/README.md)** — 8 FPS GPU pixel-art programmer/hacker pet built on `veil-sdk` (`PixelCanvas` + `ActionButton` + `[[modules]]`), reacting live to real AI Agent states and user clicks.
 - **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — Zero-code declarative TOML layout plugin (`layout.provide`).
 - **[`plugins/away-notice/`](plugins/away-notice/README.md)** — Zero-code declarative large-print Away Notice Board (`away-notice:banner` module + `away-notice:lock` layout) with a built-in Control Center GUI form (`Plugins → Away Notice Board → Configure` or `Surfaces → Input`) for human `custom/notice/owner` posts plus non-clobbering AI Agent notes on `custom/notice/<agent>`.
+- **[`plugins/cat-paw/`](plugins/cat-paw/README.md)** — Zero-code Spatial Lock Screen Overlay (`[[overlays]]` `cat-paw:cursor`): 60fps pixel-art cat paw companion cursor, click-press squish & ripples, fading pink paw-print trails, and live hovered-card glowing borders driven by Veil's open `AnchorBox` spatial geometry — 100% invisible to Remote Desktop & Computer-Use Agents.
 
 ---
 
@@ -124,8 +125,8 @@ veil channel publish trading pnl '"+$420.50"'
 ```
 
 Loopback HTTP API (`127.0.0.1:17420`, served by the isolated `plugins/http-gateway/` plugin with `bus.publish` least-privilege):
-- `GET /api/v1/health` · `GET /api/v1/guide` · `GET /api/v1/status` · `GET /api/v1/snapshot` · `GET /api/v1/layouts` · `GET /api/v1/modules` · `GET /api/v1/plugins`
-- `POST /api/v1/agents` · `POST /api/v1/widgets` · `POST /api/v1/logs` · `POST /api/v1/channels` · `POST /api/v1/stage` · `POST /api/v1/rpc` (privileged kernel RPCs like `unlock`/`shutdown`/`lock` are rejected with `403 Forbidden`)
+- `GET /api/v1/health` · `GET /api/v1/guide` · `GET /api/v1/status` · `GET /api/v1/snapshot` · `GET /api/v1/layouts` · `GET /api/v1/modules` · `GET /api/v1/overlays` · `GET /api/v1/geometry` · `GET /api/v1/plugins`
+- `POST /api/v1/agents` · `POST /api/v1/widgets` · `POST /api/v1/logs` · `POST /api/v1/channels` · `POST /api/v1/stage` · `POST /api/v1/display/wake` · `POST /api/v1/rpc` (privileged kernel RPCs like `unlock`/`shutdown`/`lock` are rejected with `403 Forbidden`)
 
 ---
 

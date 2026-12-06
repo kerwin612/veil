@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 use veil_protocol::{
     LayoutDocument, LayoutNode, LayoutRegistration, ModuleRegistration, MonitorRole,
-    PluginControlDecl, PluginPermission, SurfaceKind,
+    OverlayRegistration, OverlaySpec, PluginControlDecl, PluginPermission, SurfaceKind,
 };
 
 #[derive(Debug, Error)]
@@ -53,6 +53,24 @@ pub struct StaticModuleDecl {
     pub file: String,
 }
 
+/// Optional declarative full-screen transparent overlay shipped inside a plugin directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StaticOverlayDecl {
+    /// Short overlay ID (automatically prefixed as `<plugin_id>:<id>` if unqualified).
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_overlay_surface")]
+    pub surface: SurfaceKind,
+    /// Relative path to a `.toml` or `.json` file containing an `OverlaySpec`.
+    pub file: String,
+}
+
+fn default_overlay_surface() -> SurfaceKind {
+    SurfaceKind::Lock
+}
+
 /// Standard `plugin.toml` manifest — uniform for all plugins regardless of purpose.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginManifest {
@@ -82,6 +100,9 @@ pub struct PluginManifest {
     /// Optional composable surface modules registered automatically when `layout.provide` is granted.
     #[serde(default)]
     pub modules: Vec<StaticModuleDecl>,
+    /// Optional full-screen transparent surface overlays registered automatically when `layout.provide` is granted.
+    #[serde(default)]
+    pub overlays: Vec<StaticOverlayDecl>,
     /// Optional declarative Control Center input forms bound to `custom/<namespace>/<entry_key>`.
     #[serde(default)]
     pub controls: Vec<PluginControlDecl>,
@@ -115,9 +136,16 @@ impl DiscoveredPlugin {
                 source: Box::new(source),
             })?;
 
-        if manifest.id.trim().is_empty() || manifest.id.eq_ignore_ascii_case("builtin") {
+        let trimmed_id = manifest.id.trim();
+        if trimmed_id.is_empty()
+            || trimmed_id.eq_ignore_ascii_case("builtin")
+            || trimmed_id.eq_ignore_ascii_case("veil")
+            || trimmed_id.contains(':')
+            || trimmed_id.contains('/')
+            || trimmed_id.contains('\\')
+        {
             return Err(ManifestError::Invalid(format!(
-                "plugin id `{}` is reserved or empty",
+                "plugin id `{}` is reserved or contains illegal characters",
                 manifest.id
             )));
         }
@@ -194,11 +222,7 @@ impl DiscoveredPlugin {
                 })?
             };
 
-            let qualified_id = if decl.id.contains(':') {
-                decl.id.clone()
-            } else {
-                format!("{}:{}", self.manifest.id, decl.id)
-            };
+            let qualified_id = qualify_plugin_asset_id(&self.manifest.id, &decl.id)?;
 
             regs.push(LayoutRegistration {
                 id: qualified_id,
@@ -238,11 +262,7 @@ impl DiscoveredPlugin {
                 })?
             };
 
-            let qualified_id = if decl.id.starts_with(&format!("{}:", self.manifest.id)) {
-                decl.id.clone()
-            } else {
-                format!("{}:{}", self.manifest.id, decl.id.trim_start_matches(':'))
-            };
+            let qualified_id = qualify_plugin_asset_id(&self.manifest.id, &decl.id)?;
 
             regs.push(ModuleRegistration {
                 id: qualified_id,
@@ -254,6 +274,116 @@ impl DiscoveredPlugin {
         }
         Ok(regs)
     }
+
+    /// Load all static declarative full-screen `OverlaySpec` definitions declared in `plugin.toml`.
+    pub fn load_static_overlays(&self) -> Result<Vec<OverlayRegistration>, ManifestError> {
+        let mut regs = Vec::new();
+        for decl in &self.manifest.overlays {
+            let path = self.dir.join(&decl.file);
+            let raw = fs::read_to_string(&path).map_err(|source| ManifestError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let spec: OverlaySpec = if ext == "json" {
+                serde_json::from_str(&raw).map_err(|e| ManifestError::ParseLayout {
+                    path: path.clone(),
+                    message: e.to_string(),
+                })?
+            } else {
+                toml::from_str(&raw).map_err(|e| ManifestError::ParseLayout {
+                    path: path.clone(),
+                    message: e.to_string(),
+                })?
+            };
+
+            let qualified_id = qualify_plugin_asset_id(&self.manifest.id, &decl.id)?;
+            validate_overlay_spec(&spec, &path)?;
+
+            regs.push(OverlayRegistration {
+                id: qualified_id,
+                name: decl.name.clone(),
+                description: decl.description.clone(),
+                provider: self.manifest.id.clone(),
+                surface: decl.surface,
+                spec,
+            });
+        }
+        Ok(regs)
+    }
+}
+
+/// Enforce strict namespace ownership on static `[[layouts]]`, `[[modules]]`, and `[[overlays]]` IDs:
+/// plugins may use bare local names (auto-prefixed `<plugin_id>:<name>`) or their own `<plugin_id>:*`
+/// namespace, and can NEVER spoof `builtin:*`, `veil:*`, or another plugin's namespace.
+pub fn qualify_plugin_asset_id(plugin_id: &str, raw_id: &str) -> Result<String, ManifestError> {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return Err(ManifestError::Invalid(format!(
+            "plugin `{plugin_id}` declared an empty layout/module/overlay id"
+        )));
+    }
+    if let Some((prefix, rest)) = trimmed.split_once(':') {
+        if prefix.eq_ignore_ascii_case("builtin") || prefix.eq_ignore_ascii_case("veil") {
+            return Err(ManifestError::Invalid(format!(
+                "plugin `{plugin_id}` cannot claim reserved namespace `{trimmed}`"
+            )));
+        }
+        if prefix != plugin_id {
+            return Err(ManifestError::Invalid(format!(
+                "plugin `{plugin_id}` cannot spoof foreign namespace `{trimmed}` (must omit prefix or start with `{plugin_id}:`)"
+            )));
+        }
+        if rest.trim().is_empty() {
+            return Err(ManifestError::Invalid(format!(
+                "plugin `{plugin_id}` asset id `{trimmed}` has an empty local name"
+            )));
+        }
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("{plugin_id}:{trimmed}"))
+    }
+}
+
+pub const MAX_OVERLAY_SPRITE_DIM: u16 = 64;
+
+fn validate_overlay_spec(spec: &OverlaySpec, path: &Path) -> Result<(), ManifestError> {
+    if let OverlaySpec::PointerSprite {
+        idle_frame,
+        pressed_frame,
+        trail_frame,
+        ..
+    } = spec
+    {
+        for (label, frame) in [
+            ("idle_frame", Some(idle_frame)),
+            ("pressed_frame", pressed_frame.as_ref()),
+            ("trail_frame", trail_frame.as_ref()),
+        ] {
+            if let Some(f) = frame
+                && (f.width == 0
+                    || f.height == 0
+                    || f.width > MAX_OVERLAY_SPRITE_DIM
+                    || f.height > MAX_OVERLAY_SPRITE_DIM
+                    || f.rows.len() > MAX_OVERLAY_SPRITE_DIM as usize)
+            {
+                return Err(ManifestError::ParseLayout {
+                    path: path.to_path_buf(),
+                    message: format!(
+                        "{label} dimensions ({}x{}, {} rows) must be within 1..={MAX_OVERLAY_SPRITE_DIM}",
+                        f.width,
+                        f.height,
+                        f.rows.len()
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Scan one or more search directories for immediate child folders containing `plugin.toml`.
@@ -284,4 +414,51 @@ pub fn discover_plugins(dirs: &[PathBuf]) -> Vec<DiscoveredPlugin> {
 
     found.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_asset_ids_enforce_strict_namespace_ownership() {
+        assert_eq!(
+            qualify_plugin_asset_id("my-plugin", "cursor").unwrap(),
+            "my-plugin:cursor"
+        );
+        assert_eq!(
+            qualify_plugin_asset_id("my-plugin", "my-plugin:cursor").unwrap(),
+            "my-plugin:cursor"
+        );
+        assert!(qualify_plugin_asset_id("my-plugin", "builtin:agents").is_err());
+        assert!(qualify_plugin_asset_id("my-plugin", "veil:geometry").is_err());
+        assert!(qualify_plugin_asset_id("evil-plugin", "cat-paw:cursor").is_err());
+        assert!(qualify_plugin_asset_id("my-plugin", "").is_err());
+        assert!(qualify_plugin_asset_id("my-plugin", "my-plugin:").is_err());
+    }
+
+    #[test]
+    fn overlay_spec_rejects_oversized_sprite_frames() {
+        let oversized = OverlaySpec::PointerSprite {
+            idle_frame: veil_protocol::PixelFrame {
+                width: 128,
+                height: 128,
+                bg: None,
+                palette: Default::default(),
+                rows: vec![],
+            },
+            pressed_frame: None,
+            trail_frame: None,
+            dynamic_namespace: None,
+            dynamic_key: None,
+            scale: 2.0,
+            hotspot: [0.0, 0.0],
+            trail_ttl_ms: 900,
+            trail_spacing_px: 50.0,
+            hover_card_glow: true,
+            glow_color: None,
+            click_ripple: true,
+        };
+        assert!(validate_overlay_spec(&oversized, Path::new("bad.toml")).is_err());
+    }
 }

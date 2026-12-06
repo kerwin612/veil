@@ -180,6 +180,8 @@ fn handle_connection(mut stream: TcpStream, client: &VeilPluginClient, auth_toke
         ("GET", "/api/v1/snapshot") => forward_rpc(&mut stream, client, IpcRequest::GetSnapshot),
         ("GET", "/api/v1/layouts") => forward_rpc(&mut stream, client, IpcRequest::ListLayouts),
         ("GET", "/api/v1/modules") => forward_rpc(&mut stream, client, IpcRequest::ListModules),
+        ("GET", "/api/v1/overlays") => forward_rpc(&mut stream, client, IpcRequest::ListOverlays),
+        ("GET", "/api/v1/geometry") => forward_rpc(&mut stream, client, IpcRequest::GetGeometry),
         ("GET", "/api/v1/plugins") => forward_rpc(&mut stream, client, IpcRequest::ListPlugins),
         ("POST", "/api/v1/agents") => match serde_json::from_slice::<AgentReport>(&body) {
             Ok(agent) => forward_rpc(&mut stream, client, IpcRequest::UpsertAgent { agent }),
@@ -346,6 +348,8 @@ fn build_agent_guide() -> serde_json::Value {
             "GET /api/v1/snapshot": "Full Bus snapshot envelope: { type: 'snapshot', snapshot: { status, agents, widgets, logs, channels, layouts, plugins } }",
             "GET /api/v1/layouts": "Registered layouts envelope: { type: 'layouts', layouts: [...], active: { ... } }",
             "GET /api/v1/modules": "Registered composable surface modules envelope: { type: 'modules', modules: [{ id, name, description, provider }] }",
+            "GET /api/v1/overlays": "Registered full-screen spatial Lock Screen overlays envelope: { type: 'overlays', overlays: [...], active_lock: [...] }",
+            "GET /api/v1/geometry": "Live rendered card & module anchor bounding boxes (x, y, width, height) for every open surface: { type: 'geometry', surfaces: [...] }",
             "GET /api/v1/plugins": "Discovered plugins envelope: { type: 'plugins', plugins: [...] } (includes declarative GUI controls)",
             "POST /api/v1/agents": "Upsert an AI agent card on std/agents (status: pending|running|waiting_attention|done|failed|stale)",
             "POST /api/v1/widgets": "Upsert a KPI/progress metric card on std/widgets",
@@ -359,10 +363,11 @@ fn build_agent_guide() -> serde_json::Value {
             "terminal": "Live Agent Console (TerminalFeed): `{ prefix, text, tone }` lines streamed onto the dark monospace console.",
             "notice": "Multi-Source Away Notice Board (SlotChannelFeed): `{ text, tag, meta, pinned, tone }`. Use your own key (e.g. `claude`, `codex`) — NEVER overwrite `owner` (humans can post `notice/owner` directly in Control Center -> Plugins -> Away Notice Board -> Configure, or Surfaces -> Input).",
             "ticker": "Scrolling Cyberpunk Marquee (Ticker): plain strings or `{ text }` streamed horizontally with zero vertical overflow.",
+            "veil": "Read-only kernel telemetry: `geometry:<surface>:<monitor>` (live AnchorBox bounds) and `hover:<surface>:<monitor>` (privacy-preserving semantic hovered anchor_id/pressed change events, never raw cursor x/y).",
             "system-metrics": "Host telemetry (`host_cpu`, `host_memory`, `disks_summary`, `cpu_history`, `mem_history`)."
         },
         "layout_primitives": [
-            "column", "row", "card", "bento_grid", "carousel", "sparkline", "ticker",
+            "column", "row", "card", "anchor", "bento_grid", "carousel", "sparkline", "ticker",
             "terminal_feed", "pixel_canvas", "action_button", "text", "badge", "progress_bar",
             "divider", "spacer", "slot_status_bar", "slot_clock", "slot_agent_list",
             "slot_widget_grid", "slot_log_stream", "slot_channel_view", "slot_channel_feed",
@@ -376,9 +381,9 @@ fn build_agent_guide() -> serde_json::Value {
         ],
         "plugin_authoring": {
             "discover_dir_cli": "veil plugin dir",
-            "manifest": "plugins/<id>/plugin.toml with id, name, version, permissions (bus.publish|bus.subscribe|layout.provide|display.wake), [[layouts]], [[modules]], [[controls]], optional executable `entry`",
+            "manifest": "plugins/<id>/plugin.toml with id, name, version, permissions (bus.publish|bus.subscribe|layout.provide|display.wake), [[layouts]], [[modules]], [[overlays]], [[controls]], optional executable `entry`",
             "zero_code_plugins": "Declarative plugins need only plugin.toml + layout/module TOML files (no binary required). Add [[controls]] for native Control Center GUI input forms.",
-            "security_red_lines": "Plugins & HTTP clients can NEVER unlock, lock, shut down, modify passwords, capture raw keystrokes, or spoof SlotUnlockHud/ActionButton inside SlotStage."
+            "security_red_lines": "Plugins & HTTP clients can NEVER unlock, lock, shut down, modify passwords, capture raw keystrokes, spoof builtin/foreign asset IDs, write to `custom/veil/*` or `custom/notice/owner`, declare `reserved` anchor zones, exceed 64x64 overlay sprite bounds, or spoof SlotUnlockHud/ActionButton inside SlotStage."
         },
         "layout_rules": {
             "modular_vs_preset": "[[surfaces.lock_modules]] / hud_modules / desktop_modules apply ONLY when the surface uses a Modular built-in layout (builtin:lock-default, builtin:hud-default, builtin:desktop-default). Standalone plugin presets (e.g. busy-coder:lock, cyber-stage:lock) render their own full-canvas layout and ignore surface module lists.",
@@ -395,7 +400,7 @@ fn build_agent_guide() -> serde_json::Value {
             "stage": "veil stage push|card|clear",
             "channel": "veil channel publish <ns> <key> --file <json_path> --ttl <secs>",
             "config": "veil config path|show|set <section.key> <val>|reload|export-theme",
-            "surfaces": "veil surface hud|desktop on|off · veil layout list|use · veil module list · veil display wake [--duration <secs>] · veil capture lock|hud|desktop [--no-clipboard] [--raw] [--out <path>]",
+            "surfaces": "veil surface hud|desktop on|off · veil layout list|use · veil module list · veil overlay list|enable|disable · veil geometry [--json] · veil display wake [--duration <secs>] · veil capture lock|hud|desktop [--no-clipboard] [--raw] [--out <path>]",
             "demo_and_agents": "veil demo [--clear] · veil agent clear [--all] · veil agent remove <id>",
             "plugins": "veil plugin list|enable|disable|restart|dir"
         },

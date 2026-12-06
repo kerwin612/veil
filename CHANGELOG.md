@@ -4,6 +4,25 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-06
+
+### Added
+- **Spatial Lock Screen Overlay Ecosystem (`[[overlays]]`)**:
+  - Plugins with `layout.provide` permission can now declare full-screen transparent Lock Screen overlays orthogonal to `[[layouts]]` and `[[modules]]`, rendered on the GPU inside Veil's `WDA_EXCLUDEFROMCAPTURE` Lock surface — **100% invisible to Remote Desktop (RDP/Parsec/RustDesk/ToDesk) and Computer-Use Agents**, without hiding or modifying the OS hardware cursor.
+  - Supports `OverlaySpec::PointerSprite` (60fps pointer companion sprite, click-press animation, click ripples, fading trail stamps, hovered-card reactive border glow, and live dynamic sprite override via Bus channel) and `OverlaySpec::AnchorHalo` (pulsing border highlights on specific or hovered anchors).
+  - Strictly user-arbitrated (`surfaces.lock_overlays`, Control Center → Surfaces → Lock → **SPATIAL LOCK OVERLAYS**, and `veil overlay list|enable|disable`) and strictly excluded from the reserved `builtin:unlock_hud` safe zone.
+- **Open Live Card & Module Spatial Geometry (`AnchorBox` & `geometry`)**:
+  - Transparent Iced `AnchorBox` wrapper captures exact rendered `(x, y, width, height)` bounding boxes across Lock, HUD, and Desktop surfaces (`builtin:agents`, `builtin:widgets`, `builtin:logs`, `builtin:stage`, `builtin:clock`, `builtin:unlock_hud`, plugin modules, titled cards `card:<slug>`, and explicit `LayoutNode::Anchor`).
+  - Exposed via zero-lag in-memory feed to `OverlayCanvasProgram`, plus delta-only Bus channel `custom/veil/geometry:<surface>:<monitor>`, `veil geometry [--json]`, and `GET /api/v1/geometry` (alongside `GET /api/v1/overlays`).
+  - Emits privacy-preserving, debounced (`>= 80ms`) semantic hover change events onto `custom/veil/hover:lock:<monitor>` (`anchor_id`, `anchor_kind`, `pressed` — never raw mouse coordinates) so external process plugins can react to hovered cards.
+- **Official Zero-Code `plugins/cat-paw/` Plugin**:
+  - Pure TOML plugin (`cat-paw:cursor`) featuring a 16×16 cream & sakura-pink pixel-art cat paw (idle + pressed squish frames), 9×9 fading pink paw-print trails, click ripples, interactive hovered-card `#FF8FAB` border glow, and live sprite override via `custom/cat-paw/sprite`.
+
+### Security & Guardrails
+- **Strict Static Asset Namespace Ownership**: Static `[[layouts]]`, `[[modules]]`, and `[[overlays]]` declarations in `plugin.toml` now enforce ownership (`<plugin_id>:*` or bare local ID only) and reject `builtin:*`, `veil:*`, or foreign plugin namespaces.
+- **Kernel-Only Protected Channels & Safe Zones**: Plugins and HTTP clients are blocked (`403 Forbidden`) from writing/removing `custom/veil/*` and `custom/notice/owner`, and plugin-authored `LayoutNode::Anchor` nodes cannot claim `kind = "reserved"` or `id = "builtin:unlock_hud"`.
+- **Overlay Resource Bounds**: Enforced `1..=64 × 1..=64` sprite dimensions, `0.5..=8.0` scale clamping (max `256px` drawn extent), `1.0..=8.0` halo thickness, `<= 5000ms` trail TTL, and at most 4 simultaneous active overlays per surface.
+
 ## [0.2.6] - 2026-12-06
 
 ### Added

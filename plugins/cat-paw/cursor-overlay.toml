@@ -1,0 +1,86 @@
+kind = "pointer_sprite"
+scale = 2.8
+hotspot = [8.0, 4.0]
+trail_ttl_ms = 950
+trail_spacing_px = 54.0
+hover_card_glow = true
+glow_color = { hex = "#FF8FAB" }
+click_ripple = true
+dynamic_namespace = "cat-paw"
+dynamic_key = "sprite"
+
+[idle_frame]
+width = 16
+height = 16
+rows = [
+  "....OO....OO....",
+  "...OWWO..OWWO...",
+  ".OO.OLPOOPLO.OO.",
+  "OWWOOPPWWPPOOWWO",
+  "OLPOOWWWWWWOOPWO",
+  "OPPOWWWWWWWWOPPO",
+  ".OOWWWPWWPWWWOO.",
+  ".OWWWLPPPPPWWWO.",
+  ".OWWWPPPPPPWWWO.",
+  "..OWWPPPPPPWWO..",
+  "..OWWWPPPPWWWO..",
+  "..OSWWWWWWWWSO..",
+  "...OSWWWWWWSO...",
+  "...OSSWWWWSSO...",
+  "....OSSSSSSO....",
+  ".....OOOOOO.....",
+]
+
+[idle_frame.palette]
+O = "#5C4742"
+W = "#FFF7EE"
+S = "#F2E2D2"
+P = "#FF8FAB"
+L = "#FFD6E0"
+
+[pressed_frame]
+width = 16
+height = 16
+rows = [
+  "................",
+  "....OO....OO....",
+  ".OOOWWO..OWWOOO.",
+  "OWWOOLPOOPLOOWWO",
+  "OLPOOPPWWPPOOPWO",
+  "OPPPWWPWWPWWPPPO",
+  ".OOWWLPPPPPPWOO.",
+  ".OWWLLPPPPPPWWO.",
+  ".OWWPPPPPPPPWWO.",
+  ".OWWWPPPPPPWWWO.",
+  "..OWWWPPPPWWWO..",
+  "..OSWWWWWWWWSO..",
+  "..OSSWWWWWWSSO..",
+  "...OSSSSSSSSO...",
+  "....OOOOOOOO....",
+  "................",
+]
+
+[pressed_frame.palette]
+O = "#5C4742"
+W = "#FFF7EE"
+S = "#EED5BE"
+P = "#FF7096"
+L = "#FFE0E9"
+
+[trail_frame]
+width = 9
+height = 9
+rows = [
+  "..PP.PP..",
+  "..PP.PP..",
+  "PP.....PP",
+  "PP.PPP.PP",
+  "..PPPPP..",
+  ".PPPPPPP.",
+  ".PPPPPPP.",
+  "..PPPPP..",
+  "...PPP...",
+]
+
+[trail_frame.palette]
+P = "#FF8FAB"

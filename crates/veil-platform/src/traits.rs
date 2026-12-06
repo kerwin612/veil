@@ -177,6 +177,12 @@ pub trait PlatformBackend: Send + Sync {
         None
     }
 
+    /// Sample live physical screen cursor coordinates `(x, y)` and primary mouse button pressed state.
+    /// Never reads keyboard state; used exclusively by GPU pointer overlays on Lock Screen.
+    fn get_cursor_state(&self) -> Option<(i32, i32, bool)> {
+        None
+    }
+
     /// Enable or disable OS auto-start on user login (e.g., HKCU Run registry key on Windows).
     fn set_launch_at_startup(&self, _enabled: bool, _exe_path: &Path) -> Result<(), PlatformError> {
         Err(PlatformError::Unsupported("set_launch_at_startup"))

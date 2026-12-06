@@ -306,13 +306,41 @@ VEIL_HTTP_TOKEN = "secret-tok"
         "expected 429 rate_limited on immediate second wake, got: {wake_limited}"
     );
 
-    // Verify `/api/v1/guide` self-discovery & `/api/v1/stage` Agent Live Stage shortcut!
+    // Verify `/api/v1/guide` self-discovery, `/api/v1/overlays`, `/api/v1/geometry`, & `/api/v1/stage`!
     let guide_resp = http_request(&addr, "GET", "/api/v1/guide", Some("secret-tok"), None).await;
     assert!(
         guide_resp.starts_with("HTTP/1.1 200")
             && guide_resp.contains("bento_grid")
+            && guide_resp.contains("/api/v1/geometry")
+            && guide_resp.contains("/api/v1/overlays")
             && guide_resp.contains("plugin_authoring"),
         "expected /api/v1/guide capability manifest, got: {guide_resp}"
+    );
+
+    let ov_resp = http_request(&addr, "GET", "/api/v1/overlays", Some("secret-tok"), None).await;
+    assert!(
+        ov_resp.starts_with("HTTP/1.1 200") && ov_resp.contains("\"overlays\""),
+        "expected 200 /api/v1/overlays, got: {ov_resp}"
+    );
+
+    hub.update_surface_geometry(veil_protocol::SurfaceGeometryDto {
+        surface: "lock".into(),
+        monitor: "DISPLAY1".into(),
+        viewport_width: 1920.0,
+        viewport_height: 1080.0,
+        anchors: vec![veil_protocol::AnchorRect {
+            id: "builtin:agents".into(),
+            kind: "module".into(),
+            x: 40.0,
+            y: 120.0,
+            width: 800.0,
+            height: 600.0,
+        }],
+    });
+    let geo_resp = http_request(&addr, "GET", "/api/v1/geometry", Some("secret-tok"), None).await;
+    assert!(
+        geo_resp.starts_with("HTTP/1.1 200") && geo_resp.contains("builtin:agents"),
+        "expected 200 /api/v1/geometry with builtin:agents anchor, got: {geo_resp}"
     );
 
     let stage_body = r#"{"key":"claude","title":"BUILD GREEN","text":"All checks passed","badge":"SPOTLIGHT","tone":"success","sparkline":[10,50,100],"ttl_secs":120}"#;
@@ -474,6 +502,69 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
             .any(|m| m.id == "away-notice:banner"),
         "away-notice should register composable module `away-notice:banner`"
     );
+
+    // Zero-code `cat-paw` spatial overlay plugin must register `cat-paw:cursor` cleanly
+    // without auto-activating until user explicitly opts in via `set_lock_overlays`.
+    let cat_paw = plugins
+        .iter()
+        .find(|p| p.id == "cat-paw")
+        .expect("cat-paw declarative overlay plugin discovered");
+    assert_eq!(cat_paw.state, PluginState::StaticLoaded);
+    let (overlays, active_ov_before) = hub.list_overlays();
+    assert!(
+        overlays.iter().any(|o| o.id == "cat-paw:cursor"),
+        "cat-paw should register overlay `cat-paw:cursor`"
+    );
+    assert!(active_ov_before.is_empty());
+    hub.set_lock_overlays(vec!["cat-paw:cursor".into()]);
+    let active_regs = hub.active_lock_overlay_registrations();
+    assert_eq!(active_regs.len(), 1);
+    match &active_regs[0].spec {
+        veil_protocol::OverlaySpec::PointerSprite {
+            idle_frame,
+            pressed_frame,
+            trail_frame,
+            hover_card_glow,
+            ..
+        } => {
+            assert_eq!((idle_frame.width, idle_frame.height), (16, 16));
+            assert_eq!(idle_frame.rows.len(), 16);
+            assert!(idle_frame.rows.iter().all(|r| r.chars().count() == 16));
+            let pf = pressed_frame.as_ref().expect("cat-paw pressed_frame");
+            assert_eq!((pf.width, pf.height), (16, 16));
+            assert!(pf.rows.iter().all(|r| r.chars().count() == 16));
+            let tf = trail_frame.as_ref().expect("cat-paw trail_frame");
+            assert_eq!((tf.width, tf.height), (9, 9));
+            assert!(tf.rows.iter().all(|r| r.chars().count() == 9));
+            assert!(*hover_card_glow);
+        }
+        other => panic!("expected PointerSprite for cat-paw:cursor, got {other:?}"),
+    }
+
+    // Verify live surface geometry Bus publishing & cleanup.
+    hub.update_surface_geometry(veil_protocol::SurfaceGeometryDto {
+        surface: "lock".into(),
+        monitor: "DISPLAY1".into(),
+        viewport_width: 1920.0,
+        viewport_height: 1080.0,
+        anchors: vec![veil_protocol::AnchorRect {
+            id: "builtin:clock".into(),
+            kind: "slot".into(),
+            x: 760.0,
+            y: 40.0,
+            width: 400.0,
+            height: 90.0,
+        }],
+    });
+    assert_eq!(hub.list_geometries().len(), 1);
+    assert!(
+        hub.snapshot()
+            .channels
+            .get("veil")
+            .is_some_and(|m| m.contains_key("geometry:lock:DISPLAY1"))
+    );
+    hub.remove_surface_geometry("lock", "DISPLAY1");
+    assert!(hub.list_geometries().is_empty());
 
     // Before user arbitration, Lock still uses builtin:lock-default.
     let (layouts, active_before) = hub.list_layouts();
