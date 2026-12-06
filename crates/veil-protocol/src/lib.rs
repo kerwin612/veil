@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use layout::{
-    AnchorRect, ColorSpec, LayoutAlign, LayoutDocument, LayoutLength, LayoutNode,
-    LayoutRegistration, ModuleRegistration, ModuleSummaryDto, MonitorRole, OverlayRegistration,
-    OverlaySpec, OverlaySummaryDto, PixelFrame, SurfaceGeometryDto, SurfaceKind,
+    ActorEventRule, AnchorAlign, AnchorRect, ColorSpec, LayoutAlign, LayoutDocument, LayoutLength,
+    LayoutNode, LayoutRegistration, ModuleRegistration, ModuleSummaryDto, MonitorRole,
+    OverlayRegistration, OverlaySpec, OverlaySummaryDto, PixelFrame, SpatialActorCommand,
+    SurfaceGeometryDto, SurfaceKind,
 };
 pub use plugin::{
     HostToPluginMessage, PluginActionKind, PluginControlDecl, PluginFieldDecl, PluginFieldKind,

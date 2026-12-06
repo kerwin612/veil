@@ -1,28 +1,35 @@
 # Cat Paw Overlay (`cat-paw`)
 
-A **zero-code declarative Veil plugin** demonstrating Veil's **Spatial Lock Screen Overlay (`[[overlays]]`)** and **Live Anchor Geometry (`AnchorBox`)** ecosystem.
+A **zero-code declarative Veil plugin** serving as the official reference template for Veil's **Spatial Lock Screen Overlay (`[[overlays]]`)** and **Live Anchor Geometry (`AnchorBox`)** ecosystem.
 
-## What It Does
+> **Authoring your own mascot (puppy, bird, ant, drone, ghost)?**
+> `cat-paw` has zero special privileges in Veil Core. Copy this folder into `veil plugin dir` as `plugins/my-mascot/`, change `id`, draw your own `16×16`..`64×64` pixel frames, and pick `kind = "pointer_sprite"` and/or `kind = "spatial_actor"`!
 
-When enabled on the Lock Screen (`cat-paw:cursor`), Veil renders a 60fps GPU-accelerated pixel-art cat paw above your Lock Screen cards:
+## Included Overlays
 
-- **Live Pointer Companion**: Tracks cursor movement smoothly across monitors and DPI scales while remaining **100% invisible to Remote Desktop (RDP/Parsec/RustDesk/ToDesk) and Computer-Use Agents** (`WDA_EXCLUDEFROMCAPTURE`), without hiding or modifying your OS cursor.
-- **Squish & Click Ripples**: Squishes into a playful "pat!" pose on left-click with a sakura-pink ripple.
-- **Fading Paw-Print Trails**: Drops tiny pink paw prints along your cursor path that gently fade away.
-- **Spatial Card-Hover Glow**: Reads Veil's live `AnchorBox` geometry (`builtin:agents`, `builtin:widgets`, `builtin:logs`, `builtin:clock`, `away-notice:banner`, etc.) so hovering over any card lights up its exact border in real time.
-- **Safety First**: Automatically yields to the reserved `builtin:unlock_hud` safe zone so the unlock bar is never obscured.
-- **Dynamic Sprite Override**: Any script or agent can even swap the live sprite frame on the fly by publishing a `PixelFrame` JSON payload to Bus channel `cat-paw/sprite`!
+### 1. `cat-paw:cursor` (`kind = "pointer_sprite"`)
+Mouse / Remote Desktop / CUA companion cursor rendered at 60fps inside Veil's `WDA_EXCLUDEFROMCAPTURE` Lock Screen:
+- Follows cursor smoothly across monitors & DPI scales while remaining **100% invisible to Remote Desktop and Computer-Use Agents** (never hides the OS cursor).
+- Squishes on click with expanding sakura-pink ripples, leaves fading pink paw prints, and highlights the exact hovered card's `AnchorBox` border.
+
+### 2. `cat-paw:roamer` (`kind = "spatial_actor"`)
+**Zero-mouse, event-driven full-screen spatial companion** (works live on Lock Screen, Safe Preview, and zero-input `veil capture lock` demos!):
+- **Declarative Event Rules (`[[rules]]`)**:
+  - `agent_failed` / `agent_attention` / `agent_done` → darts to `builtin:agents` and taps it with a glowing border & micro-bubble (`FAILED!`, `NEEDS YOU!`, `TASK DONE!`).
+  - `channel:notice/owner` / `channel:notice` → runs over to `away-notice:banner` (falling back to `builtin:stage` / `builtin:clock`) and taps it with `NEW NOTICE`.
+- **Autonomous Idle Patrol (`idle_wander = true`)**: gently strolls between live anchored cards every 7s, leaving fading pink paw prints along its path.
+- **Live Bus Director Control (`custom/cat-paw/actor`)**: any script, process plugin, or AI Agent can steer the companion directly to ANY card or `(x, y)` coordinate with a single Bus message:
+  ```bash
+  veil channel publish cat-paw actor '{"target_anchor":"builtin:widgets","align":"top_right","pose":"tap","bubble":"GPU HOT!"}' --ttl 20
+  ```
+- **Safety First**: strictly yields to the reserved `builtin:unlock_hud` zone so the unlock bar is never obscured.
 
 ## Enable
 
-- **Control Center**: Open **Surfaces → Lock** and toggle **Cat Paw Cursor** under **SPATIAL LOCK OVERLAYS**.
+- **Control Center**: Open **Surfaces → Lock → SPATIAL LOCK OVERLAYS** and toggle **Cat Paw Cursor** and/or **Cat Paw Roamer**.
 - **CLI**:
   ```bash
+  veil overlay enable cat-paw:roamer
   veil overlay enable cat-paw:cursor
   veil overlay list
-  ```
-- **`config.toml`**:
-  ```toml
-  [surfaces]
-  lock_overlays = ["cat-paw:cursor"]
   ```

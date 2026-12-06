@@ -12,7 +12,8 @@ use crate::manager::{
     LockMonitorTarget, ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, render_manager,
 };
 use crate::overlay::{
-    GeometryCollector, OverlayCanvasProgram, OverlayRuntimeState, hit_test_anchor,
+    ActorRuntimeState, GeometryCollector, OverlayCanvasProgram, OverlayRuntimeState,
+    hit_test_anchor,
 };
 use crate::share::{ShareOptions, save_and_copy_shot, screenshots_dir};
 use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
@@ -142,6 +143,7 @@ struct VeilDaemon {
     active_lock_overlays: Vec<OverlayRegistration>,
     window_geometries: HashMap<window::Id, GeometryCollector>,
     overlay_runtimes: HashMap<window::Id, OverlayRuntimeState>,
+    actor_runtimes: HashMap<window::Id, HashMap<String, ActorRuntimeState>>,
     last_hover_publish: HashMap<window::Id, (Option<String>, bool, Instant)>,
     overlay_now: Instant,
     lock_modules: Vec<SurfaceModuleConfig>,
@@ -306,6 +308,7 @@ impl VeilDaemon {
             active_lock_overlays,
             window_geometries: HashMap::new(),
             overlay_runtimes: HashMap::new(),
+            actor_runtimes: HashMap::new(),
             last_hover_publish: HashMap::new(),
             overlay_now: Instant::now(),
             lock_modules,
@@ -595,6 +598,19 @@ impl VeilDaemon {
                     self.refresh_cached_state();
                     // Wait one full present cycle so Iced/glyphon uploads any new text glyphs
                     // before `window::screenshot` reads back the GPU framebuffer.
+                    return self.schedule_window_capture(id, slug, job_id, 180, true);
+                }
+                let needs_actor_warmup = !retried
+                    && self
+                        .active_lock_overlays
+                        .iter()
+                        .any(|ov| matches!(ov.spec, OverlaySpec::SpatialActor { .. }))
+                    && !self
+                        .actor_runtimes
+                        .get(&id)
+                        .is_some_and(|m| m.values().any(|a| a.pos.is_some()));
+                if needs_actor_warmup {
+                    self.handle_overlay_frame();
                     return self.schedule_window_capture(id, slug, job_id, 180, true);
                 }
                 // Do NOT mutate `self.now` or `self.snapshot` in the same update cycle as
@@ -3637,6 +3653,11 @@ impl VeilDaemon {
             .get(&window_id)
             .cloned()
             .unwrap_or_default();
+        let actors = self
+            .actor_runtimes
+            .get(&window_id)
+            .cloned()
+            .unwrap_or_default();
         let channels = OverlayCanvasProgram::extract_channel_frames(
             &self.active_lock_overlays,
             &self.snapshot.channels,
@@ -3645,6 +3666,7 @@ impl VeilDaemon {
             overlays: self.active_lock_overlays.clone(),
             collector,
             runtime,
+            actors,
             theme: self.theme.clone(),
             channels,
             now: self.overlay_now,
@@ -3748,6 +3770,54 @@ impl VeilDaemon {
                 );
             }
         }
+
+        // Step event-driven / Bus-directed `SpatialActor` overlays on BOTH Lock and Safe Lock
+        // Preview windows (completely independent of OS mouse movement, works in `veil capture lock`).
+        let has_actor = self
+            .active_lock_overlays
+            .iter()
+            .any(|ov| matches!(ov.spec, OverlaySpec::SpatialActor { .. }));
+        if has_actor {
+            let utc_now = Utc::now();
+            let actor_windows: Vec<window::Id> = self
+                .windows
+                .iter()
+                .filter_map(|(&id, role)| {
+                    matches!(
+                        role,
+                        WindowRole::LockPreview { .. }
+                            | WindowRole::Surface {
+                                surface: SurfaceKind::Lock,
+                                ..
+                            }
+                    )
+                    .then_some(id)
+                })
+                .collect();
+
+            for win_id in actor_windows {
+                let anchors = self
+                    .window_geometries
+                    .get(&win_id)
+                    .map(|c| c.anchors())
+                    .unwrap_or_default();
+                if anchors.is_empty() {
+                    continue;
+                }
+                let win_actors = self.actor_runtimes.entry(win_id).or_default();
+                for ov in self.active_lock_overlays.iter().take(4) {
+                    if matches!(ov.spec, OverlaySpec::SpatialActor { .. }) {
+                        win_actors.entry(ov.id.clone()).or_default().step(
+                            &ov.spec,
+                            &anchors,
+                            &self.snapshot,
+                            now,
+                            utc_now,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     fn sync_surface_geometries(&mut self) {
@@ -3798,6 +3868,7 @@ impl VeilDaemon {
     fn cleanup_window_geometry(&mut self, id: window::Id, role: Option<&WindowRole>) {
         self.window_geometries.remove(&id);
         self.overlay_runtimes.remove(&id);
+        self.actor_runtimes.remove(&id);
         self.last_hover_publish.remove(&id);
         match role {
             Some(WindowRole::Surface {

@@ -219,14 +219,18 @@ surface = "lock"                  # lock | hud | desktop
 monitor_role = "primary"          # primary | secondary | all
 file = "lock.toml"
 
-# Optional: Full-screen transparent Lock Screen spatial overlay (100% invisible to Remote Desktop/CUA)!
-# Supports `kind = "pointer_sprite"` (60fps companion cursor + click ripples + fading trails + hovered-card glow)
-# and `kind = "anchor_halo"` (pulsing highlight border on live AnchorBox card coordinates).
+# Optional: Full-screen transparent Lock Screen spatial overlays (100% invisible to Remote Desktop/CUA)!
+# Three generic overlay primitives (author your own independent mascot — puppy, bird, ant, drone, ghost!):
+# - `kind = "pointer_sprite"`: 60fps mouse/RDP/CUA companion cursor + click ripples + trails + hovered-card glow
+# - `kind = "spatial_actor"`: zero-mouse event-driven & Bus-directed roaming actor! Glides smoothly between
+#   live `AnchorBox` card targets (`[[rules]]`: `agent_attention`, `agent_failed`, `agent_done`, `channel:<ns>[/<key>]`,
+#   `idle_wander = true`, plus live Bus director overrides `SpatialActorCommand { target_anchor, x, y, align, offset, pose, glow_target, bubble, frame }`)
+# - `kind = "anchor_halo"`: pulsing highlight border on live AnchorBox card coordinates
 [[overlays]]
-id = "cursor"                     # Registered globally as `my-custom-board:cursor`
-name = "Custom Companion Cursor"
+id = "roamer"                     # Registered globally as `my-custom-board:roamer`
+name = "My Event-Driven Companion"
 surface = "lock"
-file = "cursor-overlay.toml"
+file = "roamer-overlay.toml"
 
 # Optional: Declarative Control Center GUI Form (`Surfaces -> Input` & `Plugins -> Controls`)!
 [[controls]]

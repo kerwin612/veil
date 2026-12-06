@@ -503,8 +503,8 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
         "away-notice should register composable module `away-notice:banner`"
     );
 
-    // Zero-code `cat-paw` spatial overlay plugin must register `cat-paw:cursor` cleanly
-    // without auto-activating until user explicitly opts in via `set_lock_overlays`.
+    // Zero-code `cat-paw` spatial overlay plugin must register both `cat-paw:cursor` (PointerSprite)
+    // and `cat-paw:roamer` (SpatialActor) cleanly without auto-activating until user opts in.
     let cat_paw = plugins
         .iter()
         .find(|p| p.id == "cat-paw")
@@ -515,10 +515,14 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
         overlays.iter().any(|o| o.id == "cat-paw:cursor"),
         "cat-paw should register overlay `cat-paw:cursor`"
     );
+    assert!(
+        overlays.iter().any(|o| o.id == "cat-paw:roamer"),
+        "cat-paw should register overlay `cat-paw:roamer`"
+    );
     assert!(active_ov_before.is_empty());
-    hub.set_lock_overlays(vec!["cat-paw:cursor".into()]);
+    hub.set_lock_overlays(vec!["cat-paw:cursor".into(), "cat-paw:roamer".into()]);
     let active_regs = hub.active_lock_overlay_registrations();
-    assert_eq!(active_regs.len(), 1);
+    assert_eq!(active_regs.len(), 2);
     match &active_regs[0].spec {
         veil_protocol::OverlaySpec::PointerSprite {
             idle_frame,
@@ -539,6 +543,25 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
             assert!(*hover_card_glow);
         }
         other => panic!("expected PointerSprite for cat-paw:cursor, got {other:?}"),
+    }
+    match &active_regs[1].spec {
+        veil_protocol::OverlaySpec::SpatialActor {
+            idle_frame,
+            move_frame,
+            tap_frame,
+            trail_frame,
+            rules,
+            idle_wander,
+            ..
+        } => {
+            assert_eq!((idle_frame.width, idle_frame.height), (16, 16));
+            assert!(move_frame.as_ref().is_some_and(|f| f.rows.len() == 16));
+            assert!(tap_frame.as_ref().is_some_and(|f| f.rows.len() == 16));
+            assert!(trail_frame.as_ref().is_some_and(|f| f.rows.len() == 9));
+            assert!(rules.len() >= 4);
+            assert!(*idle_wander);
+        }
+        other => panic!("expected SpatialActor for cat-paw:roamer, got {other:?}"),
     }
 
     // Verify live surface geometry Bus publishing & cleanup.

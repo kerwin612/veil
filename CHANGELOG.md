@@ -4,6 +4,21 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.8] - 2026-12-06
+
+### Added
+- **Generic Event-Driven & Bus-Directed Spatial Actor Overlay Primitive (`OverlaySpec::SpatialActor`, fixes #5)**:
+  - Added `OverlaySpec::SpatialActor` alongside `PointerSprite` and `AnchorHalo` so any third-party or zero-code plugin (puppy, bird, ant, drone, mascot) can animate a full-screen Lock Screen companion **completely independent of OS mouse movement** — with zero hardcoded creature logic in Veil Core or `veil-sdk`.
+  - **Three-Tier Priority Steering**:
+    1. **Live Bus Director Command (`SpatialActorCommand` on `custom/<actor_namespace>/<actor_key>`)**: any external process plugin, CLI command, or AI Agent can send a single JSON payload (`target_anchor`, `x`/`y`, `align`, `offset`, `pose`, `glow_target`, `bubble`, optional `frame`) while Core interpolates at 60fps on the GPU (zero 60fps IPC spam).
+    2. **Declarative Event Rules (`[[rules]]`, max 16, sorted by `priority`)**: zero-code TOML triggers (`agent_failed`, `agent_attention`, `agent_done`, `channel:<ns>`, `channel:<ns>/<key>`) with comma-separated fallback `target_anchor` lists and floating micro-bubbles.
+    3. **Autonomous Idle Patrol (`idle_wander = true`)**: gently wanders across non-reserved live `AnchorBox` cards with fading trail stamps.
+  - **Zero-Mouse Capture Support**: `SpatialActor` steps on both real Lock windows and Safe Lock Preview windows (including cold-start capture warmup in `veil capture lock`), so automated recordings & captures render the actor, approach footprints, tap ripples, glowing target border, and bubble with zero human mouse input.
+  - **Unchanged Security Posture**: Requires only `layout.provide`; inherits all `1..=64` sprite bounds, `<= 256px` drawn extent, `<= 4` active overlays, and strict `builtin:unlock_hud` reserved-zone exclusion.
+- **Complete Official Zero-Code Showcase (`plugins/cat-paw/`)**:
+  - Added `cat-paw:roamer` (`roamer-overlay.toml`) alongside `cat-paw:cursor` (`cursor-overlay.toml`) demonstrating idle/move/tap frames, 9×9 paw-print trails, 5 declarative event rules (`agent_failed`, `agent_attention`, `channel:notice/owner`, `channel:notice`, `agent_done`), autonomous idle patrol, and live Bus director steering on `custom/cat-paw/actor`.
+  - Updated `integrations/skills/veil/SKILL.md`, `GET /api/v1/guide`, `plugins/cat-paw/README.md`, and `README.md`.
+
 ## [0.2.7] - 2026-12-06
 
 ### Added

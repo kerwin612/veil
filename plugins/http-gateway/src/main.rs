@@ -381,8 +381,8 @@ fn build_agent_guide() -> serde_json::Value {
         ],
         "plugin_authoring": {
             "discover_dir_cli": "veil plugin dir",
-            "manifest": "plugins/<id>/plugin.toml with id, name, version, permissions (bus.publish|bus.subscribe|layout.provide|display.wake), [[layouts]], [[modules]], [[overlays]], [[controls]], optional executable `entry`",
-            "zero_code_plugins": "Declarative plugins need only plugin.toml + layout/module TOML files (no binary required). Add [[controls]] for native Control Center GUI input forms.",
+            "manifest": "plugins/<id>/plugin.toml with id, name, version, permissions (bus.publish|bus.subscribe|layout.provide|display.wake), [[layouts]], [[modules]], [[overlays]] (`pointer_sprite` | `spatial_actor` | `anchor_halo`), [[controls]], optional executable `entry`",
+            "zero_code_plugins": "Declarative plugins need only plugin.toml + layout/module/overlay TOML files (no binary required). Use `kind = 'spatial_actor'` to build zero-mouse event-driven & Bus-steerable full-screen companions (see plugins/cat-paw/ as template), and [[controls]] for native Control Center GUI input forms.",
             "security_red_lines": "Plugins & HTTP clients can NEVER unlock, lock, shut down, modify passwords, capture raw keystrokes, spoof builtin/foreign asset IDs, write to `custom/veil/*` or `custom/notice/owner`, declare `reserved` anchor zones, exceed 64x64 overlay sprite bounds, or spoof SlotUnlockHud/ActionButton inside SlotStage."
         },
         "layout_rules": {

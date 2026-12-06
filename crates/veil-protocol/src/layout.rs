@@ -517,6 +517,80 @@ pub struct SurfaceGeometryDto {
     pub anchors: Vec<AnchorRect>,
 }
 
+/// Anchor alignment corner/edge used by `OverlaySpec::SpatialActor` and `SpatialActorCommand`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorAlign {
+    Center,
+    TopLeft,
+    #[default]
+    TopRight,
+    BottomLeft,
+    BottomRight,
+    TopCenter,
+}
+
+/// Declarative event trigger rule usable by zero-code `OverlaySpec::SpatialActor` plugins.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActorEventRule {
+    /// Generic trigger expression evaluated by the Veil overlay engine:
+    /// - `"agent_attention"` — any agent in `std/agents` is `waiting_attention`
+    /// - `"agent_failed"` — any agent in `std/agents` is `failed`
+    /// - `"agent_done"` — an agent entered `done` within `active_secs`
+    /// - `"channel:<namespace>"` — any entry in `custom/<namespace>/*` updated within `active_secs`
+    /// - `"channel:<namespace>/<key>"` — specific `custom/<namespace>/<key>` updated within `active_secs`
+    pub when: String,
+    /// Target `AnchorBox` ID (comma-separated fallback IDs supported, e.g. `"away-notice:banner,builtin:clock"`).
+    pub target_anchor: String,
+    #[serde(default)]
+    pub align: AnchorAlign,
+    #[serde(default)]
+    pub offset: [f32; 2],
+    /// Pose while reacting (`"idle"`, `"move"`, `"tap"`). `"tap"` emits ripples + `tap_frame`.
+    #[serde(default = "default_tap_pose")]
+    pub pose: String,
+    /// Optional short floating micro-badge shown near the sprite (truncated to 28 chars).
+    #[serde(default)]
+    pub bubble: Option<String>,
+    /// How long a channel/`agent_done` trigger remains active in seconds (default `20`).
+    #[serde(default = "default_rule_active_secs")]
+    pub active_secs: u64,
+    /// Higher priority wins when multiple rules match simultaneously.
+    #[serde(default)]
+    pub priority: i32,
+}
+
+/// Bus director payload published to `custom/<actor_namespace>/<actor_key>` by any process plugin,
+/// CLI command, or AI Agent to steer a `SpatialActor` overlay with zero 60fps IPC spam.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpatialActorCommand {
+    /// Semantic target `AnchorBox` ID (supports comma-separated fallback list).
+    #[serde(default)]
+    pub target_anchor: Option<String>,
+    /// Optional explicit logical viewport X coordinate (used if `target_anchor` is absent/missing).
+    #[serde(default)]
+    pub x: Option<f32>,
+    /// Optional explicit logical viewport Y coordinate (used if `target_anchor` is absent/missing).
+    #[serde(default)]
+    pub y: Option<f32>,
+    #[serde(default)]
+    pub align: AnchorAlign,
+    #[serde(default)]
+    pub offset: [f32; 2],
+    /// Optional pose (`"idle"`, `"move"`, `"tap"` / `"pressed"`).
+    #[serde(default)]
+    pub pose: Option<String>,
+    /// Highlight the target anchor's exact `AnchorBox` border with `glow_color`.
+    #[serde(default = "default_true_overlay")]
+    pub glow_target: bool,
+    /// Optional short floating micro-badge next to the sprite (truncated to 28 chars).
+    #[serde(default)]
+    pub bubble: Option<String>,
+    /// Optional one-shot live `PixelFrame` override (still bounded to `<= 64x64`).
+    #[serde(default)]
+    pub frame: Option<PixelFrame>,
+}
+
 /// Declarative full-screen transparent overlay specification orthogonal to `[[layouts]]` and `[[modules]]`.
 /// Rendered above surface cards and strictly respecting the `builtin:unlock_hud` reserved safe zone.
 #[allow(clippy::large_enum_variant)]
@@ -561,6 +635,66 @@ pub enum OverlaySpec {
         #[serde(default = "default_true_overlay")]
         click_ripple: bool,
     },
+    /// Event-driven or Bus-directed full-screen spatial actor that glides smoothly between live
+    /// `AnchorBox` card targets or explicit `(x, y)` coordinates at 60fps — completely independent
+    /// of the OS mouse! Works in real Lock Screen, Safe Preview, and zero-input `veil capture lock`.
+    SpatialActor {
+        /// Default resting sprite (`PixelFrame`).
+        idle_frame: PixelFrame,
+        /// Optional sprite shown while gliding toward a target (falls back to `idle_frame`).
+        #[serde(default)]
+        move_frame: Option<PixelFrame>,
+        /// Optional sprite shown when tapping/reacting at a target card (falls back to `idle_frame`).
+        #[serde(default)]
+        tap_frame: Option<PixelFrame>,
+        /// Optional trail sprite stamped along the actor's movement path, fading out smoothly.
+        #[serde(default)]
+        trail_frame: Option<PixelFrame>,
+        /// Optional Bus channel (`custom/<actor_namespace>/<actor_key>`) accepting `SpatialActorCommand`
+        /// JSON overrides from any process plugin, CLI, or AI Agent (highest priority).
+        #[serde(default)]
+        actor_namespace: Option<String>,
+        #[serde(default)]
+        actor_key: Option<String>,
+        /// Optional Bus channel for dynamic live `PixelFrame` animation override.
+        #[serde(default)]
+        dynamic_namespace: Option<String>,
+        #[serde(default)]
+        dynamic_key: Option<String>,
+        /// Pixel scale multiplier (clamped `0.5..=8.0`, max `256px` drawn extent).
+        #[serde(default = "default_overlay_scale")]
+        scale: f32,
+        /// Sprite hotspot offset in sprite pixels `[x, y]`.
+        #[serde(default)]
+        hotspot: [f32; 2],
+        /// Smooth glide speed in logical pixels/sec (clamped `40..=1200`, default `320`).
+        #[serde(default = "default_actor_speed")]
+        speed_px_per_sec: f32,
+        /// Autonomously patrol non-reserved anchored cards when no rule/director command is active.
+        #[serde(default = "default_true_overlay")]
+        idle_wander: bool,
+        /// Seconds between autonomous idle wander target switches (`3..=60`, default `7`).
+        #[serde(default = "default_wander_interval")]
+        wander_interval_secs: u64,
+        /// Trail fade lifetime in ms (`0` disables trail; clamped `<= 5000`).
+        #[serde(default = "default_trail_ttl_ms")]
+        trail_ttl_ms: u64,
+        /// Minimum travel distance in px before dropping a trail stamp.
+        #[serde(default = "default_trail_spacing_px")]
+        trail_spacing_px: f32,
+        /// Highlight the actor's target card `AnchorRect` border with `glow_color`.
+        #[serde(default = "default_true_overlay")]
+        target_card_glow: bool,
+        /// Accent color for target-card glow, tap ripples, and speech bubble border.
+        #[serde(default)]
+        glow_color: Option<ColorSpec>,
+        /// Emit expanding ripple rings when performing `"tap"` pose at a target card.
+        #[serde(default = "default_true_overlay")]
+        tap_ripple: bool,
+        /// Optional declarative event rules evaluated in priority order (capped at 16 rules).
+        #[serde(default)]
+        rules: Vec<ActorEventRule>,
+    },
     /// Spatial halo / border highlight targeting specific anchor IDs (or whichever card is hovered).
     AnchorHalo {
         #[serde(default)]
@@ -600,6 +734,22 @@ pub struct OverlaySummaryDto {
 
 fn default_anchor_kind() -> String {
     "card".into()
+}
+
+fn default_tap_pose() -> String {
+    "tap".into()
+}
+
+fn default_rule_active_secs() -> u64 {
+    20
+}
+
+fn default_actor_speed() -> f32 {
+    320.0
+}
+
+fn default_wander_interval() -> u64 {
+    7
 }
 
 fn default_overlay_scale() -> f32 {

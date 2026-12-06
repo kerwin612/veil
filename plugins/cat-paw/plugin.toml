@@ -1,14 +1,21 @@
 id = "cat-paw"
 name = "Cat Paw Overlay"
-version = "0.1.0"
-description = "Zero-code playful pixel-art cat paw companion cursor, fading paw-print trails, and interactive card-hover glow for the physical Lock Screen — 100% invisible to Remote Desktop and Computer-Use Agents."
+version = "0.2.0"
+description = "Zero-code spatial Lock Screen showcase plugin: includes both a 60fps mouse-following cursor companion (`cat-paw:cursor`) and an autonomous event-driven roaming companion (`cat-paw:roamer`) powered by Veil's generic `SpatialActor` overlay engine."
 author = "Veil Team"
 kind = "declarative"
 permissions = ["layout.provide"]
 
 [[overlays]]
 id = "cursor"
-name = "Cat Paw Cursor"
-description = "Fluffy 60fps cat paw that follows the mouse on the Lock Screen, squishes on click, leaves fading pink paw prints, and lights up hovered cards."
+name = "Cat Paw Cursor (Mouse)"
+description = "60fps mouse/RDP/CUA-following cat paw with press squish, click ripples, fading paw prints, and hovered-card border glow (100% invisible to Remote Desktop)."
 surface = "lock"
 file = "cursor-overlay.toml"
+
+[[overlays]]
+id = "roamer"
+name = "Cat Paw Roamer (Event-Driven)"
+description = "Zero-mouse autonomous spatial companion: patrols between cards, darts to tap `away-notice:banner` on new notices and `builtin:agents` on attention/failures, leaves fading paw prints, and accepts live Bus director commands on `custom/cat-paw/actor`."
+surface = "lock"
+file = "roamer-overlay.toml"

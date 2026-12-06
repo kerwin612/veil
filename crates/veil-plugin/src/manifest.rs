@@ -350,38 +350,68 @@ pub fn qualify_plugin_asset_id(plugin_id: &str, raw_id: &str) -> Result<String, 
 }
 
 pub const MAX_OVERLAY_SPRITE_DIM: u16 = 64;
+pub const MAX_ACTOR_RULES: usize = 16;
+
+fn validate_sprite_frame(
+    label: &str,
+    frame: Option<&veil_protocol::PixelFrame>,
+    path: &Path,
+) -> Result<(), ManifestError> {
+    if let Some(f) = frame
+        && (f.width == 0
+            || f.height == 0
+            || f.width > MAX_OVERLAY_SPRITE_DIM
+            || f.height > MAX_OVERLAY_SPRITE_DIM
+            || f.rows.len() > MAX_OVERLAY_SPRITE_DIM as usize)
+    {
+        return Err(ManifestError::ParseLayout {
+            path: path.to_path_buf(),
+            message: format!(
+                "{label} dimensions ({}x{}, {} rows) must be within 1..={MAX_OVERLAY_SPRITE_DIM}",
+                f.width,
+                f.height,
+                f.rows.len()
+            ),
+        });
+    }
+    Ok(())
+}
 
 fn validate_overlay_spec(spec: &OverlaySpec, path: &Path) -> Result<(), ManifestError> {
-    if let OverlaySpec::PointerSprite {
-        idle_frame,
-        pressed_frame,
-        trail_frame,
-        ..
-    } = spec
-    {
-        for (label, frame) in [
-            ("idle_frame", Some(idle_frame)),
-            ("pressed_frame", pressed_frame.as_ref()),
-            ("trail_frame", trail_frame.as_ref()),
-        ] {
-            if let Some(f) = frame
-                && (f.width == 0
-                    || f.height == 0
-                    || f.width > MAX_OVERLAY_SPRITE_DIM
-                    || f.height > MAX_OVERLAY_SPRITE_DIM
-                    || f.rows.len() > MAX_OVERLAY_SPRITE_DIM as usize)
-            {
+    match spec {
+        OverlaySpec::PointerSprite {
+            idle_frame,
+            pressed_frame,
+            trail_frame,
+            ..
+        } => {
+            validate_sprite_frame("idle_frame", Some(idle_frame), path)?;
+            validate_sprite_frame("pressed_frame", pressed_frame.as_ref(), path)?;
+            validate_sprite_frame("trail_frame", trail_frame.as_ref(), path)?;
+        }
+        OverlaySpec::SpatialActor {
+            idle_frame,
+            move_frame,
+            tap_frame,
+            trail_frame,
+            rules,
+            ..
+        } => {
+            validate_sprite_frame("idle_frame", Some(idle_frame), path)?;
+            validate_sprite_frame("move_frame", move_frame.as_ref(), path)?;
+            validate_sprite_frame("tap_frame", tap_frame.as_ref(), path)?;
+            validate_sprite_frame("trail_frame", trail_frame.as_ref(), path)?;
+            if rules.len() > MAX_ACTOR_RULES {
                 return Err(ManifestError::ParseLayout {
                     path: path.to_path_buf(),
                     message: format!(
-                        "{label} dimensions ({}x{}, {} rows) must be within 1..={MAX_OVERLAY_SPRITE_DIM}",
-                        f.width,
-                        f.height,
-                        f.rows.len()
+                        "spatial_actor has {} rules (max {MAX_ACTOR_RULES})",
+                        rules.len()
                     ),
                 });
             }
         }
+        OverlaySpec::AnchorHalo { .. } => {}
     }
     Ok(())
 }

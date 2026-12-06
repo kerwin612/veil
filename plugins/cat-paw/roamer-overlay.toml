@@ -1,0 +1,173 @@
+kind = "spatial_actor"
+scale = 2.8
+hotspot = [8.0, 8.0]
+speed_px_per_sec = 340.0
+idle_wander = true
+wander_interval_secs = 7
+trail_ttl_ms = 1400
+trail_spacing_px = 46.0
+target_card_glow = true
+glow_color = { hex = "#FF8FAB" }
+tap_ripple = true
+actor_namespace = "cat-paw"
+actor_key = "actor"
+dynamic_namespace = "cat-paw"
+dynamic_key = "sprite"
+
+# Declarative event rules (evaluated in descending priority when no explicit
+# Bus director command is published on `custom/cat-paw/actor`):
+
+[[rules]]
+when = "agent_failed"
+target_anchor = "builtin:agents,builtin:stage,builtin:logs"
+align = "top_right"
+offset = [-16.0, 12.0]
+pose = "tap"
+bubble = "AGENT FAILED!"
+active_secs = 30
+priority = 30
+
+[[rules]]
+when = "agent_attention"
+target_anchor = "builtin:agents,builtin:stage"
+align = "top_right"
+offset = [-16.0, 12.0]
+pose = "tap"
+bubble = "NEEDS YOU!"
+active_secs = 30
+priority = 25
+
+[[rules]]
+when = "channel:notice/owner"
+target_anchor = "away-notice:banner,builtin:stage,builtin:clock"
+align = "top_right"
+offset = [-18.0, 14.0]
+pose = "tap"
+bubble = "NEW NOTICE"
+active_secs = 30
+priority = 20
+
+[[rules]]
+when = "channel:notice"
+target_anchor = "away-notice:banner,builtin:stage,builtin:logs"
+align = "top_right"
+offset = [-18.0, 14.0]
+pose = "tap"
+bubble = "NEW NOTE"
+active_secs = 20
+priority = 15
+
+[[rules]]
+when = "agent_done"
+target_anchor = "builtin:agents,builtin:stage"
+align = "top_right"
+offset = [-16.0, 12.0]
+pose = "tap"
+bubble = "TASK DONE!"
+active_secs = 18
+priority = 10
+
+[idle_frame]
+width = 16
+height = 16
+rows = [
+  "....OO....OO....",
+  "...OWWO..OWWO...",
+  ".OO.OLPOOPLO.OO.",
+  "OWWOOPPWWPPOOWWO",
+  "OLPOOWWWWWWOOPWO",
+  "OPPOWWWWWWWWOPPO",
+  ".OOWWWPWWPWWWOO.",
+  ".OWWWLPPPPPWWWO.",
+  ".OWWWPPPPPPWWWO.",
+  "..OWWPPPPPPWWO..",
+  "..OWWWPPPPWWWO..",
+  "..OSWWWWWWWWSO..",
+  "...OSWWWWWWSO...",
+  "...OSSWWWWSSO...",
+  "....OSSSSSSO....",
+  ".....OOOOOO.....",
+]
+
+[idle_frame.palette]
+O = "#5C4742"
+W = "#FFF7EE"
+S = "#F2E2D2"
+P = "#FF8FAB"
+L = "#FFD6E0"
+
+[move_frame]
+width = 16
+height = 16
+rows = [
+  ".....OO..OO.....",
+  "....OWWOOWWO....",
+  "..OOOLPOOPLOOO..",
+  ".OWWOOPPWWPPOOW.",
+  ".OLPOOWWWWWWOOPO",
+  ".OPPOWWWWWWWOPPO",
+  "..OOWWWPWWPWWOO.",
+  "..OWWWLPPPPPWWWO",
+  "..OWWWPPPPPPWWWO",
+  "...OWWPPPPPPWWO.",
+  "...OWWWPPPPWWWO.",
+  "...OSWWWWWWWWSO.",
+  "....OSWWWWWWSO..",
+  "....OSSWWWWSSO..",
+  ".....OSSSSSSO...",
+  "......OOOOOO....",
+]
+
+[move_frame.palette]
+O = "#5C4742"
+W = "#FFF7EE"
+S = "#F2E2D2"
+P = "#FF8FAB"
+L = "#FFD6E0"
+
+[tap_frame]
+width = 16
+height = 16
+rows = [
+  "................",
+  "....OO....OO....",
+  ".OOOWWO..OWWOOO.",
+  "OWWOOLPOOPLOOWWO",
+  "OLPOOPPWWPPOOPWO",
+  "OPPPWWPWWPWWPPPO",
+  ".OOWWLPPPPPPWOO.",
+  ".OWWLLPPPPPPWWO.",
+  ".OWWPPPPPPPPWWO.",
+  ".OWWWPPPPPPWWWO.",
+  "..OWWWPPPPWWWO..",
+  "..OSWWWWWWWWSO..",
+  "..OSSWWWWWWSSO..",
+  "...OSSSSSSSSO...",
+  "....OOOOOOOO....",
+  "................",
+]
+
+[tap_frame.palette]
+O = "#5C4742"
+W = "#FFF7EE"
+S = "#EED5BE"
+P = "#FF7096"
+L = "#FFE0E9"
+
+[trail_frame]
+width = 9
+height = 9
+rows = [
+  "..PP.PP..",
+  "..PP.PP..",
+  "PP.....PP",
+  "PP.PPP.PP",
+  "..PPPPP..",
+  ".PPPPPPP.",
+  ".PPPPPPP.",
+  "..PPPPP..",
+  "...PPP...",
+]
+
+[trail_frame.palette]
+P = "#FF8FAB"

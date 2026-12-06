@@ -7,19 +7,21 @@
 //!   fading paw-print trails, click ripples, and live hovered-card reactive glow) directly on
 //!   the GPU while strictly excluding `reserved` zones (`builtin:unlock_hud`).
 
-use crate::design::{to_color, with_alpha};
+use crate::design::{FONT_SEMIBOLD, to_color, with_alpha};
+use chrono::{DateTime, Utc};
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
-use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
+use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, Text as CanvasText};
 use iced::{Color, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use veil_core::{Rgba, VeilTheme};
 use veil_protocol::{
-    AnchorRect, ChannelEntry, ColorSpec, OverlayRegistration, OverlaySpec, PixelFrame,
+    ActorEventRule, AgentStatus, AnchorAlign, AnchorRect, ChannelEntry, ColorSpec,
+    DashboardSnapshot, OverlayRegistration, OverlaySpec, PixelFrame, SpatialActorCommand,
     SurfaceGeometryDto,
 };
 
@@ -392,12 +394,472 @@ fn resolve_overlay_color(spec: Option<&ColorSpec>, theme: &VeilTheme) -> Color {
     }
 }
 
+/// Resolved spatial target & pose for a single `OverlaySpec::SpatialActor` frame.
+#[derive(Debug, Clone)]
+pub struct ActorGoal {
+    pub target_pos: (f32, f32),
+    pub target_anchor_id: Option<String>,
+    pub pose: String,
+    pub glow_target: bool,
+    pub bubble: Option<String>,
+    pub frame_override: Option<PixelFrame>,
+    pub is_event: bool,
+}
+
+/// Live 60fps state for a single autonomous / Bus-directed `OverlaySpec::SpatialActor`.
+#[derive(Debug, Clone)]
+pub struct ActorRuntimeState {
+    pub pos: Option<(f32, f32)>,
+    pub target_pos: Option<(f32, f32)>,
+    pub target_anchor_id: Option<String>,
+    pub active_pose: String,
+    pub active_bubble: Option<String>,
+    pub frame_override: Option<PixelFrame>,
+    pub glow_target: bool,
+    pub arrived: bool,
+    pub tapping_now: bool,
+    pub last_step_at: Instant,
+    pub last_wander_at: Instant,
+    pub wander_index: usize,
+    pub last_tap_pulse_at: Instant,
+    pub last_trail_pos: Option<(f32, f32)>,
+    pub trails: VecDeque<TrailStamp>,
+    pub ripples: VecDeque<ClickRipple>,
+}
+
+impl Default for ActorRuntimeState {
+    fn default() -> Self {
+        let now = Instant::now();
+        Self {
+            pos: None,
+            target_pos: None,
+            target_anchor_id: None,
+            active_pose: "idle".into(),
+            active_bubble: None,
+            frame_override: None,
+            glow_target: true,
+            arrived: false,
+            tapping_now: false,
+            last_step_at: now,
+            last_wander_at: now,
+            wander_index: 0,
+            last_tap_pulse_at: now.checked_sub(Duration::from_secs(5)).unwrap_or(now),
+            last_trail_pos: None,
+            trails: VecDeque::with_capacity(32),
+            ripples: VecDeque::with_capacity(12),
+        }
+    }
+}
+
+/// Compute a safe logical target point for a given `AnchorRect`, alignment, and pixel offset.
+pub fn resolve_anchor_point(
+    anchor: &AnchorRect,
+    align: AnchorAlign,
+    offset: [f32; 2],
+) -> (f32, f32) {
+    let inset_x = 26.0_f32.min(anchor.width * 0.25);
+    let inset_y = 22.0_f32.min(anchor.height * 0.25);
+    let (bx, by) = match align {
+        AnchorAlign::Center => (
+            anchor.x + anchor.width * 0.5,
+            anchor.y + anchor.height * 0.5,
+        ),
+        AnchorAlign::TopLeft => (anchor.x + inset_x, anchor.y + inset_y),
+        AnchorAlign::TopRight => (anchor.x + anchor.width - inset_x, anchor.y + inset_y),
+        AnchorAlign::TopCenter => (anchor.x + anchor.width * 0.5, anchor.y + inset_y),
+        AnchorAlign::BottomLeft => (anchor.x + inset_x, anchor.y + anchor.height - inset_y),
+        AnchorAlign::BottomRight => (
+            anchor.x + anchor.width - inset_x,
+            anchor.y + anchor.height - inset_y,
+        ),
+    };
+    let ox = if offset[0].is_finite() {
+        offset[0].clamp(-240.0, 240.0)
+    } else {
+        0.0
+    };
+    let oy = if offset[1].is_finite() {
+        offset[1].clamp(-240.0, 240.0)
+    } else {
+        0.0
+    };
+    (bx + ox, by + oy)
+}
+
+fn find_anchor_by_candidates<'a>(anchors: &'a [AnchorRect], spec: &str) -> Option<&'a AnchorRect> {
+    for candidate in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(found) = anchors
+            .iter()
+            .find(|a| a.kind != "reserved" && a.id == candidate)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn rule_matches(
+    rule: &ActorEventRule,
+    snapshot: &DashboardSnapshot,
+    utc_now: DateTime<Utc>,
+) -> bool {
+    let when = rule.when.trim();
+    let window = rule.active_secs.clamp(2, 3600) as i64;
+    if when.eq_ignore_ascii_case("agent_attention") {
+        return snapshot
+            .agents
+            .iter()
+            .any(|a| a.status == AgentStatus::WaitingAttention);
+    }
+    if when.eq_ignore_ascii_case("agent_failed") {
+        return snapshot
+            .agents
+            .iter()
+            .any(|a| a.status == AgentStatus::Failed);
+    }
+    if when.eq_ignore_ascii_case("agent_done") {
+        return snapshot.agents.iter().any(|a| {
+            a.status == AgentStatus::Done
+                && utc_now.signed_duration_since(a.updated_at).num_seconds() <= window
+        });
+    }
+    if let Some(rest) = when.strip_prefix("channel:") {
+        if let Some((ns, key)) = rest.split_once('/') {
+            return snapshot
+                .channels
+                .get(ns)
+                .and_then(|m| m.get(key))
+                .is_some_and(|e| {
+                    utc_now.signed_duration_since(e.updated_at).num_seconds() <= window
+                });
+        }
+        return snapshot.channels.get(rest).is_some_and(|m| {
+            m.values()
+                .any(|e| utc_now.signed_duration_since(e.updated_at).num_seconds() <= window)
+        });
+    }
+    false
+}
+
+fn is_valid_dynamic_frame(frame: &PixelFrame) -> bool {
+    frame.width > 0
+        && frame.height > 0
+        && frame.width <= MAX_SPRITE_GRID_DIM
+        && frame.height <= MAX_SPRITE_GRID_DIM
+        && frame.rows.len() <= MAX_SPRITE_GRID_DIM as usize
+}
+
+/// Evaluate Priority 1 (Bus director command) -> Priority 2 (declarative `rules`) -> Priority 3
+/// (`idle_wander`) to pick the live semantic goal for a `SpatialActor`.
+pub fn resolve_actor_goal(
+    spec: &OverlaySpec,
+    anchors: &[AnchorRect],
+    snapshot: &DashboardSnapshot,
+    utc_now: DateTime<Utc>,
+    wander_index: usize,
+) -> Option<ActorGoal> {
+    let OverlaySpec::SpatialActor {
+        actor_namespace,
+        actor_key,
+        idle_wander,
+        rules,
+        ..
+    } = spec
+    else {
+        return None;
+    };
+
+    // Priority 1: Explicit Bus Director Command (`custom/<actor_namespace>/<actor_key>`)
+    if let (Some(ns), Some(key)) = (actor_namespace.as_ref(), actor_key.as_ref())
+        && let Some(entry) = snapshot.channels.get(ns).and_then(|m| m.get(key))
+        && let Ok(cmd) = serde_json::from_value::<SpatialActorCommand>(entry.value.clone())
+    {
+        let resolved_anchor = cmd
+            .target_anchor
+            .as_deref()
+            .and_then(|spec_ids| find_anchor_by_candidates(anchors, spec_ids));
+        let target_pos = if let Some(a) = resolved_anchor {
+            Some(resolve_anchor_point(a, cmd.align, cmd.offset))
+        } else if let (Some(x), Some(y)) = (cmd.x, cmd.y)
+            && x.is_finite()
+            && y.is_finite()
+        {
+            Some((x, y))
+        } else {
+            None
+        };
+        if let Some(pos) = target_pos
+            && !point_in_reserved(anchors, pos.0, pos.1)
+        {
+            let pose = cmd
+                .pose
+                .unwrap_or_else(|| "tap".into())
+                .to_ascii_lowercase();
+            let frame_override = cmd.frame.filter(is_valid_dynamic_frame);
+            return Some(ActorGoal {
+                target_pos: pos,
+                target_anchor_id: resolved_anchor.map(|a| a.id.clone()),
+                pose,
+                glow_target: cmd.glow_target,
+                bubble: cmd.bubble,
+                frame_override,
+                is_event: true,
+            });
+        }
+    }
+
+    // Priority 2: Declarative event rules (highest `priority` wins)
+    let mut matching: Vec<&ActorEventRule> = rules
+        .iter()
+        .take(16)
+        .filter(|r| rule_matches(r, snapshot, utc_now))
+        .collect();
+    matching.sort_by(|a, b| b.priority.cmp(&a.priority));
+
+    for rule in matching {
+        let anchor = find_anchor_by_candidates(anchors, &rule.target_anchor).or_else(|| {
+            anchors
+                .iter()
+                .find(|a| a.kind != "reserved" && a.kind == "module")
+                .or_else(|| anchors.iter().find(|a| a.kind != "reserved"))
+        });
+        if let Some(a) = anchor {
+            let pos = resolve_anchor_point(a, rule.align, rule.offset);
+            if !point_in_reserved(anchors, pos.0, pos.1) {
+                return Some(ActorGoal {
+                    target_pos: pos,
+                    target_anchor_id: Some(a.id.clone()),
+                    pose: rule.pose.to_ascii_lowercase(),
+                    glow_target: true,
+                    bubble: rule.bubble.clone(),
+                    frame_override: None,
+                    is_event: true,
+                });
+            }
+        }
+    }
+
+    // Priority 3: Autonomous idle wander across non-reserved anchored cards/modules
+    if *idle_wander {
+        let mut patrol: Vec<&AnchorRect> = anchors
+            .iter()
+            .filter(|a| a.kind != "reserved" && a.width >= 80.0 && a.height >= 40.0)
+            .collect();
+        if patrol.is_empty() {
+            patrol = anchors.iter().filter(|a| a.kind != "reserved").collect();
+        }
+        if !patrol.is_empty() {
+            let chosen = patrol[wander_index % patrol.len()];
+            let pos = resolve_anchor_point(chosen, AnchorAlign::TopRight, [0.0, 0.0]);
+            if !point_in_reserved(anchors, pos.0, pos.1) {
+                return Some(ActorGoal {
+                    target_pos: pos,
+                    target_anchor_id: Some(chosen.id.clone()),
+                    pose: "idle".into(),
+                    glow_target: true,
+                    bubble: None,
+                    frame_override: None,
+                    is_event: false,
+                });
+            }
+        }
+    }
+
+    None
+}
+
+impl ActorRuntimeState {
+    pub fn step(
+        &mut self,
+        spec: &OverlaySpec,
+        anchors: &[AnchorRect],
+        snapshot: &DashboardSnapshot,
+        now: Instant,
+        utc_now: DateTime<Utc>,
+    ) {
+        let OverlaySpec::SpatialActor {
+            speed_px_per_sec,
+            wander_interval_secs,
+            trail_ttl_ms,
+            trail_spacing_px,
+            tap_ripple,
+            ..
+        } = spec
+        else {
+            return;
+        };
+
+        let dt = now
+            .saturating_duration_since(self.last_step_at)
+            .as_secs_f32()
+            .clamp(0.0, 0.1);
+        self.last_step_at = now;
+
+        let wander_interval = Duration::from_secs((*wander_interval_secs).clamp(3, 60));
+        if now.saturating_duration_since(self.last_wander_at) >= wander_interval {
+            self.last_wander_at = now;
+            self.wander_index = self.wander_index.wrapping_add(1);
+        }
+
+        let safe_ttl = (*trail_ttl_ms).min(5000);
+        let safe_spacing = trail_spacing_px.clamp(16.0, 240.0);
+        let safe_speed = speed_px_per_sec.clamp(40.0, 1200.0);
+
+        if let Some(goal) = resolve_actor_goal(spec, anchors, snapshot, utc_now, self.wander_index)
+        {
+            self.target_pos = Some(goal.target_pos);
+            self.target_anchor_id = goal.target_anchor_id;
+            self.active_pose = goal.pose;
+            self.active_bubble = goal.bubble;
+            self.frame_override = goal.frame_override;
+            self.glow_target = goal.glow_target;
+
+            let (tx, ty) = goal.target_pos;
+            let is_tap_pose = self.active_pose == "tap" || self.active_pose == "pressed";
+
+            if self.pos.is_none() {
+                // First spawn (including one-shot `veil capture lock`!): seed a natural short
+                // approach trail leading right into the target card so zero-mouse captures show
+                // both the companion sprite and fading approach footprints cleanly.
+                let approach_dx: f32 = if tx > 220.0 { -1.0 } else { 1.0 };
+                let approach_dy: f32 = if ty > 160.0 { -0.45 } else { 0.45 };
+                let norm = approach_dx.hypot(approach_dy).max(0.001);
+                let ux = approach_dx / norm;
+                let uy = approach_dy / norm;
+
+                if safe_ttl > 0 {
+                    for step_i in (1..=3).rev() {
+                        let dist = step_i as f32 * safe_spacing.min(48.0);
+                        let sx = tx + ux * dist;
+                        let sy = ty + uy * dist;
+                        if !point_in_reserved(anchors, sx, sy) {
+                            let age_ms = (step_i as u64) * 160;
+                            self.trails.push_back(TrailStamp {
+                                x: sx,
+                                y: sy,
+                                created_at: now
+                                    .checked_sub(Duration::from_millis(age_ms))
+                                    .unwrap_or(now),
+                                is_click: false,
+                            });
+                        }
+                    }
+                }
+                self.pos = Some((tx, ty));
+                self.last_trail_pos = Some((tx, ty));
+                self.arrived = true;
+                self.tapping_now = is_tap_pose;
+                if is_tap_pose && *tap_ripple {
+                    self.last_tap_pulse_at = now;
+                    self.ripples.push_back(ClickRipple {
+                        x: tx,
+                        y: ty,
+                        created_at: now.checked_sub(Duration::from_millis(120)).unwrap_or(now),
+                    });
+                }
+            } else if let Some((cx, cy)) = self.pos {
+                let dx = tx - cx;
+                let dy = ty - cy;
+                let dist = dx.hypot(dy);
+                if dist <= 3.0 {
+                    let just_arrived = !self.arrived;
+                    self.pos = Some((tx, ty));
+                    self.arrived = true;
+
+                    let tap_pulse_due = is_tap_pose
+                        && (just_arrived
+                            || now.saturating_duration_since(self.last_tap_pulse_at)
+                                >= Duration::from_millis(1800));
+                    if tap_pulse_due {
+                        self.last_tap_pulse_at = now;
+                        if *tap_ripple {
+                            if self.ripples.len() >= 10 {
+                                self.ripples.pop_front();
+                            }
+                            self.ripples.push_back(ClickRipple {
+                                x: tx,
+                                y: ty,
+                                created_at: now,
+                            });
+                        }
+                        if safe_ttl > 0 {
+                            if self.trails.len() >= 28 {
+                                self.trails.pop_front();
+                            }
+                            self.trails.push_back(TrailStamp {
+                                x: tx,
+                                y: ty,
+                                created_at: now,
+                                is_click: true,
+                            });
+                            self.last_trail_pos = Some((tx, ty));
+                        }
+                    }
+                    // Brief squish window (260ms) right after each tap pulse
+                    self.tapping_now = is_tap_pose
+                        && now.saturating_duration_since(self.last_tap_pulse_at)
+                            < Duration::from_millis(260);
+                } else {
+                    self.arrived = false;
+                    self.tapping_now = false;
+                    let ease = if dist < 48.0 {
+                        (dist / 48.0).clamp(0.35, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let step_len = (safe_speed * ease * dt).min(dist);
+                    let nx = cx + (dx / dist) * step_len;
+                    let ny = cy + (dy / dist) * step_len;
+                    self.pos = Some((nx, ny));
+
+                    if safe_ttl > 0 {
+                        let should_drop = match self.last_trail_pos {
+                            Some((lx, ly)) => (nx - lx).hypot(ny - ly) >= safe_spacing,
+                            None => true,
+                        };
+                        if should_drop && !point_in_reserved(anchors, nx, ny) {
+                            if self.trails.len() >= 28 {
+                                self.trails.pop_front();
+                            }
+                            self.trails.push_back(TrailStamp {
+                                x: nx,
+                                y: ny,
+                                created_at: now,
+                                is_click: false,
+                            });
+                            self.last_trail_pos = Some((nx, ny));
+                        }
+                    }
+                }
+            }
+        }
+
+        let trail_ttl = Duration::from_millis(safe_ttl.max(100));
+        while self
+            .trails
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(t.created_at) >= trail_ttl)
+        {
+            self.trails.pop_front();
+        }
+        let ripple_ttl = Duration::from_millis(520);
+        while self
+            .ripples
+            .front()
+            .is_some_and(|r| now.saturating_duration_since(r.created_at) >= ripple_ttl)
+        {
+            self.ripples.pop_front();
+        }
+    }
+}
+
 /// GPU full-screen overlay compositor rendered above Lock Screen cards (and strictly avoiding
 /// the `builtin:unlock_hud` reserved safe zone).
 pub struct OverlayCanvasProgram {
     pub overlays: Vec<OverlayRegistration>,
     pub collector: GeometryCollector,
     pub runtime: OverlayRuntimeState,
+    pub actors: HashMap<String, ActorRuntimeState>,
     pub theme: VeilTheme,
     pub channels: HashMap<(String, String), PixelFrame>,
     pub now: Instant,
@@ -430,18 +892,23 @@ impl OverlayCanvasProgram {
     ) -> HashMap<(String, String), PixelFrame> {
         let mut out = HashMap::new();
         for ov in overlays.iter().take(MAX_ACTIVE_OVERLAYS) {
-            if let OverlaySpec::PointerSprite {
-                dynamic_namespace: Some(ns),
-                dynamic_key: Some(key),
-                ..
-            } = &ov.spec
+            let dyn_pair = match &ov.spec {
+                OverlaySpec::PointerSprite {
+                    dynamic_namespace: Some(ns),
+                    dynamic_key: Some(key),
+                    ..
+                }
+                | OverlaySpec::SpatialActor {
+                    dynamic_namespace: Some(ns),
+                    dynamic_key: Some(key),
+                    ..
+                } => Some((ns, key)),
+                _ => None,
+            };
+            if let Some((ns, key)) = dyn_pair
                 && let Some(entry) = channels.get(ns).and_then(|m| m.get(key))
                 && let Ok(frame) = serde_json::from_value::<PixelFrame>(entry.value.clone())
-                && frame.width > 0
-                && frame.height > 0
-                && frame.width <= MAX_SPRITE_GRID_DIM
-                && frame.height <= MAX_SPRITE_GRID_DIM
-                && frame.rows.len() <= MAX_SPRITE_GRID_DIM as usize
+                && is_valid_dynamic_frame(&frame)
             {
                 out.insert((ns.clone(), key.clone()), frame);
             }
@@ -674,6 +1141,169 @@ impl<Message> canvas::Program<Message> for OverlayCanvasProgram {
                         draw_pixel_sprite(&mut frame, sprite, ox, oy, press_scale, 0.96, true);
                     }
                 }
+                OverlaySpec::SpatialActor {
+                    idle_frame,
+                    move_frame,
+                    tap_frame,
+                    trail_frame,
+                    dynamic_namespace,
+                    dynamic_key,
+                    scale,
+                    hotspot,
+                    trail_ttl_ms,
+                    target_card_glow,
+                    glow_color,
+                    tap_ripple,
+                    ..
+                } => {
+                    let Some(actor_rt) = self.actors.get(&ov.id) else {
+                        continue;
+                    };
+                    let accent = resolve_overlay_color(glow_color.as_ref(), &self.theme);
+
+                    // 1. Target card reactive AnchorBox glow
+                    if *target_card_glow
+                        && actor_rt.glow_target
+                        && let Some(tid) = actor_rt.target_anchor_id.as_deref()
+                        && let Some(anchor) = local_anchors
+                            .iter()
+                            .find(|a| a.kind != "reserved" && a.id == tid)
+                    {
+                        let intensity = if actor_rt.tapping_now {
+                            0.92
+                        } else {
+                            0.44 + 0.24 * pulse_wave
+                        };
+                        draw_card_halo(&mut frame, anchor, accent, intensity, 2.0);
+                    }
+
+                    // 2. Tap ripples (translated to canvas-local space, skipping reserved zone)
+                    if *tap_ripple {
+                        for rip in &actor_rt.ripples {
+                            let rx = rip.x - bounds.x;
+                            let ry = rip.y - bounds.y;
+                            if point_in_reserved(&local_anchors, rx, ry) {
+                                continue;
+                            }
+                            let age = self
+                                .now
+                                .saturating_duration_since(rip.created_at)
+                                .as_secs_f32();
+                            if age >= 0.52 {
+                                continue;
+                            }
+                            let t = (age / 0.52).clamp(0.0, 1.0);
+                            let radius = 10.0 + t * 44.0;
+                            let alpha = (1.0 - t).powi(2) * 0.68;
+                            let ring = Path::circle(Point::new(rx, ry), radius);
+                            frame.stroke(
+                                &ring,
+                                Stroke::default()
+                                    .with_color(with_alpha(accent, alpha))
+                                    .with_width(2.2 * (1.0 - t * 0.5)),
+                            );
+                        }
+                    }
+
+                    // 3. Fading trail stamps along the actor's autonomous/event flight path
+                    if let Some(tf) = trail_frame
+                        && *trail_ttl_ms > 0
+                    {
+                        let ttl_secs = ((*trail_ttl_ms).min(5000) as f32 / 1000.0).max(0.1);
+                        let safe_scale = clamp_sprite_scale(*scale, tf.width, tf.height);
+                        let base_trail_scale = (safe_scale * 0.58).max(1.5);
+                        for stamp in &actor_rt.trails {
+                            let sx = stamp.x - bounds.x;
+                            let sy = stamp.y - bounds.y;
+                            if point_in_reserved(&local_anchors, sx, sy) {
+                                continue;
+                            }
+                            let age = self
+                                .now
+                                .saturating_duration_since(stamp.created_at)
+                                .as_secs_f32();
+                            if age >= ttl_secs {
+                                continue;
+                            }
+                            let t = (age / ttl_secs).clamp(0.0, 1.0);
+                            let alpha =
+                                (1.0 - t).powi(2) * if stamp.is_click { 0.85 } else { 0.54 };
+                            if alpha < 0.03 {
+                                continue;
+                            }
+                            let sc = if stamp.is_click {
+                                base_trail_scale * 1.16
+                            } else {
+                                base_trail_scale
+                            };
+                            let ox = sx - (tf.width as f32 * sc) * 0.5;
+                            let oy = sy - (tf.height as f32 * sc) * 0.5;
+                            draw_pixel_sprite(&mut frame, tf, ox, oy, sc, alpha, false);
+                        }
+                    }
+
+                    // 4. Actor sprite + optional floating micro-bubble (never obscures unlock bar)
+                    if let Some((ax, ay)) = actor_rt.pos {
+                        let px = ax - bounds.x;
+                        let py = ay - bounds.y;
+                        if !point_in_reserved(&local_anchors, px, py) {
+                            let dynamic_override = dynamic_namespace
+                                .as_ref()
+                                .zip(dynamic_key.as_ref())
+                                .and_then(|(ns, key)| {
+                                    self.channels.get(&(ns.clone(), key.clone()))
+                                });
+
+                            let sprite = if let Some(ov_f) = actor_rt.frame_override.as_ref() {
+                                ov_f
+                            } else if actor_rt.tapping_now {
+                                tap_frame
+                                    .as_ref()
+                                    .or(dynamic_override)
+                                    .unwrap_or(idle_frame)
+                            } else if !actor_rt.arrived {
+                                move_frame
+                                    .as_ref()
+                                    .or(dynamic_override)
+                                    .unwrap_or(idle_frame)
+                            } else {
+                                dynamic_override.unwrap_or(idle_frame)
+                            };
+
+                            let base_scale =
+                                clamp_sprite_scale(*scale, sprite.width, sprite.height);
+                            let active_scale = if actor_rt.tapping_now {
+                                clamp_sprite_scale(base_scale * 1.08, sprite.width, sprite.height)
+                            } else {
+                                base_scale
+                            };
+                            let bob_dy = if actor_rt.tapping_now {
+                                2.5
+                            } else if !actor_rt.arrived {
+                                (elapsed_secs * 12.0).sin() * 2.5
+                            } else {
+                                (elapsed_secs * 2.8).sin() * 1.6
+                            };
+                            let ox = px - hotspot[0] * active_scale;
+                            let oy = py - hotspot[1] * active_scale + bob_dy;
+                            draw_pixel_sprite(&mut frame, sprite, ox, oy, active_scale, 0.97, true);
+
+                            if let Some(bubble) = actor_rt.active_bubble.as_deref()
+                                && !bubble.trim().is_empty()
+                            {
+                                draw_actor_bubble(
+                                    &mut frame,
+                                    px,
+                                    oy - 10.0,
+                                    bubble.trim(),
+                                    accent,
+                                    bounds.size(),
+                                    &local_anchors,
+                                );
+                            }
+                        }
+                    }
+                }
                 OverlaySpec::AnchorHalo {
                     anchor_ids,
                     color,
@@ -714,6 +1344,44 @@ impl<Message> canvas::Program<Message> for OverlayCanvasProgram {
 
         vec![frame.into_geometry()]
     }
+}
+
+fn draw_actor_bubble(
+    frame: &mut Frame,
+    center_x: f32,
+    bottom_y: f32,
+    raw_label: &str,
+    accent: Color,
+    canvas_size: Size,
+    local_anchors: &[AnchorRect],
+) {
+    let label: String = raw_label.chars().take(28).collect();
+    let est_w = (label.chars().count() as f32 * 7.2 + 18.0).clamp(54.0, 220.0);
+    let h = 22.0;
+    let x = (center_x - est_w * 0.5).clamp(8.0, (canvas_size.width - est_w - 8.0).max(8.0));
+    let mut y = (bottom_y - h).clamp(8.0, (canvas_size.height - h - 8.0).max(8.0));
+    if point_in_reserved(local_anchors, x + est_w * 0.5, y + h * 0.5) {
+        y = (y - 44.0).max(8.0);
+    }
+
+    let pill = Path::rounded_rectangle(Point::new(x, y), Size::new(est_w, h), 8.0.into());
+    frame.fill(&pill, Color::from_rgba(0.05, 0.08, 0.14, 0.90));
+    frame.stroke(
+        &pill,
+        Stroke::default()
+            .with_color(with_alpha(accent, 0.85))
+            .with_width(1.2),
+    );
+    frame.fill_text(CanvasText {
+        content: label,
+        position: Point::new(x + est_w * 0.5, y + h * 0.5),
+        color: Color::from_rgb(0.96, 0.97, 0.99),
+        size: 11.0.into(),
+        font: FONT_SEMIBOLD,
+        align_x: iced::alignment::Horizontal::Center.into(),
+        align_y: iced::alignment::Vertical::Center,
+        ..CanvasText::default()
+    });
 }
 
 fn draw_card_halo(
@@ -964,5 +1632,166 @@ mod tests {
 
         let s_nan = clamp_sprite_scale(f32::NAN, 16, 16);
         assert!((MIN_SPRITE_SCALE..=MAX_SPRITE_SCALE).contains(&s_nan));
+    }
+
+    #[test]
+    fn spatial_actor_prioritizes_bus_director_over_rules_and_idle_wander() {
+        let now_utc = Utc::now();
+        let anchors = vec![
+            AnchorRect {
+                id: "builtin:agents".into(),
+                kind: "module".into(),
+                x: 40.0,
+                y: 120.0,
+                width: 600.0,
+                height: 400.0,
+            },
+            AnchorRect {
+                id: "away-notice:banner".into(),
+                kind: "module".into(),
+                x: 680.0,
+                y: 120.0,
+                width: 480.0,
+                height: 220.0,
+            },
+            AnchorRect {
+                id: "builtin:unlock_hud".into(),
+                kind: "reserved".into(),
+                x: 40.0,
+                y: 680.0,
+                width: 1120.0,
+                height: 64.0,
+            },
+        ];
+        let tiny_frame = PixelFrame {
+            width: 2,
+            height: 2,
+            bg: None,
+            palette: [("P".into(), "#FF8FAB".into())].into_iter().collect(),
+            rows: vec!["PP".into(), "PP".into()],
+        };
+        let spec = OverlaySpec::SpatialActor {
+            idle_frame: tiny_frame.clone(),
+            move_frame: None,
+            tap_frame: None,
+            trail_frame: Some(tiny_frame),
+            actor_namespace: Some("my-pet".into()),
+            actor_key: Some("actor".into()),
+            dynamic_namespace: None,
+            dynamic_key: None,
+            scale: 3.0,
+            hotspot: [1.0, 1.0],
+            speed_px_per_sec: 400.0,
+            idle_wander: true,
+            wander_interval_secs: 5,
+            trail_ttl_ms: 1200,
+            trail_spacing_px: 40.0,
+            target_card_glow: true,
+            glow_color: None,
+            tap_ripple: true,
+            rules: vec![
+                ActorEventRule {
+                    when: "channel:notice/owner".into(),
+                    target_anchor: "away-notice:banner".into(),
+                    align: AnchorAlign::TopRight,
+                    offset: [0.0, 0.0],
+                    pose: "tap".into(),
+                    bubble: Some("NEW NOTICE".into()),
+                    active_secs: 30,
+                    priority: 20,
+                },
+                ActorEventRule {
+                    when: "agent_attention".into(),
+                    target_anchor: "builtin:agents".into(),
+                    align: AnchorAlign::TopRight,
+                    offset: [0.0, 0.0],
+                    pose: "tap".into(),
+                    bubble: Some("NEEDS YOU!".into()),
+                    active_secs: 30,
+                    priority: 25,
+                },
+            ],
+        };
+
+        // 1. Empty snapshot -> falls back to idle_wander across non-reserved anchors (never unlock_hud).
+        let hub = veil_core::StateHub::new(
+            "0.2.8",
+            veil_protocol::LockMode::Ghost,
+            false,
+            50,
+            60,
+            veil_protocol::PlatformCapabilitiesDto::default(),
+        );
+        let mut snap = hub.snapshot();
+        let g_idle = resolve_actor_goal(&spec, &anchors, &snap, now_utc, 0).expect("idle goal");
+        assert_eq!(g_idle.target_anchor_id.as_deref(), Some("builtin:agents"));
+        assert!(!g_idle.is_event);
+
+        // 2. Owner notice published -> matches channel:notice/owner rule & targets away-notice:banner.
+        snap.channels.entry("notice".into()).or_default().insert(
+            "owner".into(),
+            ChannelEntry {
+                namespace: "notice".into(),
+                key: "owner".into(),
+                value: serde_json::json!({"text": "Back in 10m"}),
+                ttl_secs: None,
+                updated_at: now_utc,
+            },
+        );
+        let g_notice = resolve_actor_goal(&spec, &anchors, &snap, now_utc, 0).expect("notice goal");
+        assert_eq!(
+            g_notice.target_anchor_id.as_deref(),
+            Some("away-notice:banner")
+        );
+        assert_eq!(g_notice.bubble.as_deref(), Some("NEW NOTICE"));
+
+        // 3. Higher-priority agent_attention beats notice rule.
+        snap.agents.push(veil_protocol::AgentReport {
+            id: "a1".into(),
+            title: "Claude".into(),
+            source: None,
+            status: AgentStatus::WaitingAttention,
+            progress: None,
+            step: None,
+            tags: vec![],
+            ttl_secs: None,
+            pinned: false,
+            started_at: now_utc,
+            updated_at: now_utc,
+        });
+        let g_attn = resolve_actor_goal(&spec, &anchors, &snap, now_utc, 0).expect("attn goal");
+        assert_eq!(g_attn.target_anchor_id.as_deref(), Some("builtin:agents"));
+        assert_eq!(g_attn.bubble.as_deref(), Some("NEEDS YOU!"));
+
+        // 4. Explicit Bus Director command overrides all rules!
+        snap.channels.entry("my-pet".into()).or_default().insert(
+            "actor".into(),
+            ChannelEntry {
+                namespace: "my-pet".into(),
+                key: "actor".into(),
+                value: serde_json::json!({
+                    "target_anchor": "away-notice:banner",
+                    "pose": "tap",
+                    "bubble": "DIRECTOR!"
+                }),
+                ttl_secs: None,
+                updated_at: now_utc,
+            },
+        );
+        let g_dir = resolve_actor_goal(&spec, &anchors, &snap, now_utc, 0).expect("director goal");
+        assert_eq!(
+            g_dir.target_anchor_id.as_deref(),
+            Some("away-notice:banner")
+        );
+        assert_eq!(g_dir.bubble.as_deref(), Some("DIRECTOR!"));
+
+        // 5. Stepping runtime spawns with approach trail + tap ripple even with zero mouse input!
+        let mut rt = ActorRuntimeState::default();
+        let t0 = Instant::now();
+        rt.step(&spec, &anchors, &snap, t0, now_utc);
+        assert!(rt.pos.is_some());
+        assert_eq!(rt.trails.len(), 3);
+        assert_eq!(rt.ripples.len(), 1);
+        assert!(rt.tapping_now);
     }
 }

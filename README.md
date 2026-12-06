@@ -82,7 +82,7 @@ All three surfaces share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`)
 - **[`plugins/busy-coder/`](plugins/busy-coder/README.md)** — 8 FPS GPU pixel-art programmer/hacker pet built on `veil-sdk` (`PixelCanvas` + `ActionButton` + `[[modules]]`), reacting live to real AI Agent states and user clicks.
 - **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — Zero-code declarative TOML layout plugin (`layout.provide`).
 - **[`plugins/away-notice/`](plugins/away-notice/README.md)** — Zero-code declarative large-print Away Notice Board (`away-notice:banner` module + `away-notice:lock` layout) with a built-in Control Center GUI form (`Plugins → Away Notice Board → Configure` or `Surfaces → Input`) for human `custom/notice/owner` posts plus non-clobbering AI Agent notes on `custom/notice/<agent>`.
-- **[`plugins/cat-paw/`](plugins/cat-paw/README.md)** — Zero-code Spatial Lock Screen Overlay (`[[overlays]]` `cat-paw:cursor`): 60fps pixel-art cat paw companion cursor, click-press squish & ripples, fading pink paw-print trails, and live hovered-card glowing borders driven by Veil's open `AnchorBox` spatial geometry — 100% invisible to Remote Desktop & Computer-Use Agents.
+- **[`plugins/cat-paw/`](plugins/cat-paw/README.md)** — Zero-code Spatial Lock Screen Overlay showcase (`[[overlays]]`): ships both `cat-paw:cursor` (`pointer_sprite`, 60fps mouse/RDP/CUA companion cursor) and `cat-paw:roamer` (`spatial_actor`, zero-mouse event-driven & Bus-directed companion that patrols cards, darts to tap notices/attention alerts with ripples & bubbles, and serves as a reference template for custom mascot plugins) — 100% invisible to Remote Desktop & Computer-Use Agents.
 
 ---
 
