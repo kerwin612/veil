@@ -1446,6 +1446,15 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
         }
     );
     println!("IPC endpoint:     {}", endpoint_path(&cfg.ipc.pipe_name));
+    let autostart_os = match backend.query_launch_at_startup() {
+        Ok(Some(cmd)) => format!("registered ({cmd})"),
+        Ok(None) => "not registered".into(),
+        Err(err) => format!("unavailable ({err})"),
+    };
+    println!(
+        "Launch at login:  config={} · OS={}",
+        cfg.general.launch_at_startup, autostart_os
+    );
 
     let daemon_live = send_request(
         &cfg.ipc.pipe_name,

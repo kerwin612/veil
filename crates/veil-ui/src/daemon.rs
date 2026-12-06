@@ -24,7 +24,7 @@ use iced::{
 };
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -36,8 +36,8 @@ use veil_core::{
     default_lock_secondary_modules, hash_password,
 };
 use veil_platform::{
-    InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, SurfaceWindowPolicy,
-    clamp_bounds_to_monitors,
+    InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
+    SurfaceWindowPolicy, clamp_bounds_to_monitors, format_launch_at_startup_command,
 };
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, HotkeyStatusDto,
@@ -311,6 +311,7 @@ impl VeilDaemon {
         };
 
         app.refresh_cached_state();
+        app.sync_launch_at_startup(None);
 
         let task = if rt.lock_immediately {
             let mode = rt
@@ -3208,12 +3209,15 @@ impl VeilDaemon {
                         cfg.general.keep_awake_always,
                         cfg.general.keep_awake_display,
                     );
+                    self.hub.set_keep_awake(cfg.general.keep_awake_always);
                 }
                 let hotkeys_changed = cfg.general.lock_hotkey != self.config.general.lock_hotkey
                     || cfg.general.hud_hotkey != self.config.general.hud_hotkey
                     || cfg.general.desktop_hotkey != self.config.general.desktop_hotkey;
+                let prev_launch_at_startup = self.config.general.launch_at_startup;
                 self.config = cfg;
                 self.manager_form.sync_from_config(&self.config);
+                let startup_err = self.sync_launch_at_startup(Some(prev_launch_at_startup));
                 if hotkeys_changed {
                     self.hub.emit(HubEvent::HotkeysUpdated {
                         lock_hotkey: self.config.general.lock_hotkey.clone(),
@@ -3223,7 +3227,11 @@ impl VeilDaemon {
                 }
                 self.refresh_cached_state();
                 let notice_msg = format!("Reloaded config.toml and theme `{}`", self.theme.name);
-                self.manager_form.notice = Some((notice_msg.clone(), false));
+                if let Some(err_msg) = startup_err {
+                    self.manager_form.notice = Some((err_msg, true));
+                } else {
+                    self.manager_form.notice = Some((notice_msg.clone(), false));
+                }
                 self.hub.push_log(LogEntry {
                     timestamp: Utc::now(),
                     source: "veil".into(),
@@ -3251,6 +3259,74 @@ impl VeilDaemon {
             }
         }
         Task::none()
+    }
+
+    fn sync_launch_at_startup(&mut self, previously_enabled: Option<bool>) -> Option<String> {
+        let exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(err) => {
+                let msg = format!(
+                    "Failed to resolve Veil executable path for startup registration: {err}"
+                );
+                warn!(%err, "failed to resolve current_exe for launch_at_startup");
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "veil".into(),
+                    level: LogLevel::Warn,
+                    message: msg.clone(),
+                });
+                return Some(msg);
+            }
+        };
+
+        let is_default_cfg = is_default_config_path(&self.config_path);
+        match reconcile_launch_at_startup(
+            self.backend.as_ref(),
+            self.config.general.launch_at_startup,
+            previously_enabled,
+            is_default_cfg,
+            &exe,
+        ) {
+            Ok(Some(true)) => {
+                let msg = format!("Registered automatic startup on login ({})", exe.display());
+                info!(exe = %exe.display(), "registered OS launch_at_startup");
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "veil".into(),
+                    level: LogLevel::Info,
+                    message: msg,
+                });
+                None
+            }
+            Ok(Some(false)) => {
+                info!("removed OS launch_at_startup entry");
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "veil".into(),
+                    level: LogLevel::Info,
+                    message: "Removed automatic startup on login".into(),
+                });
+                None
+            }
+            Ok(None) => None,
+            Err(PlatformError::Unsupported(op)) => {
+                if self.config.general.launch_at_startup {
+                    warn!(op, "launch_at_startup is not supported on this platform");
+                }
+                None
+            }
+            Err(err) => {
+                let msg = format!("Failed to sync launch_at_startup: {err}");
+                warn!(%err, "failed to reconcile launch_at_startup");
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "veil".into(),
+                    level: LogLevel::Warn,
+                    message: msg.clone(),
+                });
+                Some(msg)
+            }
+        }
     }
 
     fn perform_shutdown(&mut self) -> Task<Message> {
@@ -3286,6 +3362,59 @@ impl VeilDaemon {
 }
 
 const DEMO_AGENT_IDS: &[&str] = &["claude-code-1", "cua-browser-1", "index-sync"];
+
+fn is_default_config_path(config_path: &Path) -> bool {
+    let Ok(default_path) = VeilConfig::default_config_path() else {
+        return false;
+    };
+    match (
+        std::fs::canonicalize(config_path),
+        std::fs::canonicalize(&default_path),
+    ) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => config_path == default_path,
+    }
+}
+
+/// Reconcile the OS login auto-start registration against `config.toml`:
+/// - `desired_enabled = true`: ensures the OS Run entry exists and matches the current `exe_path`.
+/// - `desired_enabled = false`: removes any existing OS Run entry when transitioning `true -> false`
+///   or when running with the canonical default `config.toml` (leaving it untouched for isolated
+///   `--config <custom>` test runs).
+///
+/// Returns `Ok(Some(true))` if registered/updated, `Ok(Some(false))` if removed, or `Ok(None)`
+/// if already synchronized / intentionally skipped.
+fn reconcile_launch_at_startup(
+    backend: &dyn PlatformBackend,
+    desired_enabled: bool,
+    previously_enabled: Option<bool>,
+    is_default_config: bool,
+    exe_path: &Path,
+) -> Result<Option<bool>, PlatformError> {
+    if desired_enabled {
+        let expected = format_launch_at_startup_command(exe_path);
+        match backend.query_launch_at_startup() {
+            Ok(Some(existing)) if existing == expected => Ok(None),
+            Err(PlatformError::Unsupported(op)) => Err(PlatformError::Unsupported(op)),
+            _ => {
+                backend.set_launch_at_startup(true, exe_path)?;
+                Ok(Some(true))
+            }
+        }
+    } else {
+        let should_clean = previously_enabled == Some(true) || is_default_config;
+        if !should_clean {
+            return Ok(None);
+        }
+        match backend.query_launch_at_startup() {
+            Ok(None) | Err(PlatformError::Unsupported(_)) => Ok(None),
+            _ => {
+                backend.set_launch_at_startup(false, exe_path)?;
+                Ok(Some(false))
+            }
+        }
+    }
+}
 const DEMO_WIDGET_IDS: &[&str] = &["gpu-vram", "tokens"];
 const DEMO_CHANNEL_NS: &str = "agent-radar";
 const DEMO_CHANNEL_KEY: &str = "demo_status";
@@ -3621,5 +3750,175 @@ mod tests {
         // Even a stale off-screen coordinate gets clamped back inside the visible logical monitor.
         let (cx, _, _, _) = clamp_bounds_to_monitors(3436, 24, 380, 390, &[log_200]);
         assert!(((cx + 380) as f32 * 2.0) <= 3840.0);
+    }
+
+    struct MockAutostartBackend {
+        entry: Mutex<Option<String>>,
+        writes: Mutex<Vec<bool>>,
+        fail_writes: bool,
+    }
+
+    impl MockAutostartBackend {
+        fn new(initial: Option<&str>) -> Self {
+            Self {
+                entry: Mutex::new(initial.map(str::to_string)),
+                writes: Mutex::new(Vec::new()),
+                fail_writes: false,
+            }
+        }
+    }
+
+    impl PlatformBackend for MockAutostartBackend {
+        fn capabilities(&self) -> veil_protocol::PlatformCapabilitiesDto {
+            veil_protocol::PlatformCapabilitiesDto::default()
+        }
+
+        fn list_monitors(&self) -> Vec<MonitorRect> {
+            Vec::new()
+        }
+
+        fn set_keep_awake(&self, _system: bool, _display: bool) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn configure_surface_window(
+            &self,
+            _handle: raw_window_handle::RawWindowHandle,
+            _policy: SurfaceWindowPolicy,
+        ) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn reassert_surface_z_order(
+            &self,
+            _handle: raw_window_handle::RawWindowHandle,
+            _surface: SurfaceKind,
+        ) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn start_input_gate(
+            &self,
+            _mode: LockMode,
+            _tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
+        ) -> Result<Box<dyn InputGateGuard>, PlatformError> {
+            Err(PlatformError::Unsupported("mock"))
+        }
+
+        fn is_secure_desktop_active(&self) -> bool {
+            false
+        }
+
+        fn idle_duration_secs(&self) -> u64 {
+            0
+        }
+
+        fn trigger_system_hard_lock(&self) -> Result<(), PlatformError> {
+            Ok(())
+        }
+
+        fn capture_screen_pixel(&self, _x: i32, _y: i32) -> Result<(u8, u8, u8), PlatformError> {
+            Ok((0, 0, 0))
+        }
+
+        fn set_launch_at_startup(
+            &self,
+            enabled: bool,
+            exe_path: &Path,
+        ) -> Result<(), PlatformError> {
+            self.writes.lock().unwrap().push(enabled);
+            if self.fail_writes {
+                return Err(PlatformError::OsError {
+                    api: "RegSetValueExW",
+                    code: 5,
+                });
+            }
+            let mut slot = self.entry.lock().unwrap();
+            *slot = if enabled {
+                Some(format_launch_at_startup_command(exe_path))
+            } else {
+                None
+            };
+            Ok(())
+        }
+
+        fn query_launch_at_startup(&self) -> Result<Option<String>, PlatformError> {
+            Ok(self.entry.lock().unwrap().clone())
+        }
+    }
+
+    #[test]
+    fn reconcile_launch_at_startup_handles_boot_reload_idempotence_and_errors() {
+        let exe = Path::new(r"C:\Users\alice\AppData\Local\Veil\veil.exe");
+        let expected = format_launch_at_startup_command(exe);
+
+        // 1. Daemon startup with launch_at_startup = true registers the Run entry.
+        let mock = MockAutostartBackend::new(None);
+        assert_eq!(
+            reconcile_launch_at_startup(&mock, true, None, true, exe).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            mock.query_launch_at_startup().unwrap().as_deref(),
+            Some(expected.as_str())
+        );
+
+        // 2. Subsequent reload with unchanged exe & launch_at_startup = true is a 0-write no-op.
+        assert_eq!(
+            reconcile_launch_at_startup(&mock, true, Some(true), true, exe).unwrap(),
+            None
+        );
+        assert_eq!(mock.writes.lock().unwrap().len(), 1);
+
+        // 3. If user moves veil.exe (or manually wrote a different Run command), reload updates it.
+        let moved_exe = Path::new(r"D:\Tools\Veil\veil.exe");
+        assert_eq!(
+            reconcile_launch_at_startup(&mock, true, Some(true), true, moved_exe).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            mock.query_launch_at_startup().unwrap().as_deref(),
+            Some(r#""D:\Tools\Veil\veil.exe" daemon --minimized"#)
+        );
+
+        // 4. Reload transition true -> false removes the Run entry.
+        assert_eq!(
+            reconcile_launch_at_startup(&mock, false, Some(true), true, moved_exe).unwrap(),
+            Some(false)
+        );
+        assert_eq!(mock.query_launch_at_startup().unwrap(), None);
+
+        // 5. Reload transition false -> true registers again.
+        assert_eq!(
+            reconcile_launch_at_startup(&mock, true, Some(false), true, exe).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            mock.query_launch_at_startup().unwrap().as_deref(),
+            Some(expected.as_str())
+        );
+
+        // 6. Isolated `--config <custom>` startup with launch_at_startup = false does NOT clobber
+        // the user's real Run entry.
+        assert_eq!(
+            reconcile_launch_at_startup(&mock, false, None, false, exe).unwrap(),
+            None
+        );
+        assert_eq!(
+            mock.query_launch_at_startup().unwrap().as_deref(),
+            Some(expected.as_str())
+        );
+
+        // 7. Default-config startup with launch_at_startup = false cleans up stale Run entry.
+        assert_eq!(
+            reconcile_launch_at_startup(&mock, false, None, true, exe).unwrap(),
+            Some(false)
+        );
+        assert_eq!(mock.query_launch_at_startup().unwrap(), None);
+
+        // 8. OS write error propagates instead of being silently swallowed.
+        let mut failing = MockAutostartBackend::new(None);
+        failing.fail_writes = true;
+        assert!(reconcile_launch_at_startup(&failing, true, None, true, exe).is_err());
     }
 }

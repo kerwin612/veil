@@ -4,7 +4,7 @@
 
 use crate::traits::{
     InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
-    SurfaceWindowPolicy,
+    SurfaceWindowPolicy, format_launch_at_startup_command,
 };
 use raw_window_handle::RawWindowHandle;
 use std::ffi::c_void;
@@ -19,7 +19,8 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use veil_protocol::{LockMode, PlatformCapabilitiesDto, SurfaceKind};
 use windows_sys::Win32::Foundation::{
-    GetLastError, GlobalFree, HWND, LPARAM, LRESULT, RECT, TRUE, WPARAM,
+    ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, RECT,
+    TRUE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_DISALLOW_PEEK, DWMWA_EXCLUDED_FROM_PEEK,
@@ -37,6 +38,10 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Power::{
     ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
+use windows_sys::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
@@ -408,33 +413,12 @@ impl PlatformBackend for WindowsBackend {
     }
 
     fn set_launch_at_startup(&self, enabled: bool, exe_path: &Path) -> Result<(), PlatformError> {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        let cmd = format_launch_at_startup_command(exe_path);
+        set_run_key_value("Veil", enabled, &cmd)
+    }
 
-        let status = if enabled {
-            let val = format!("\"{}\" daemon --minimized", exe_path.display());
-            Command::new("reg.exe")
-                .args([
-                    "add", RUN_KEY, "/v", "Veil", "/t", "REG_SZ", "/d", &val, "/f",
-                ])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status()
-        } else {
-            Command::new("reg.exe")
-                .args(["delete", RUN_KEY, "/v", "Veil", "/f"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .status()
-        };
-
-        match status {
-            Ok(s) if s.success() || !enabled => Ok(()),
-            Ok(s) => Err(PlatformError::OsError {
-                api: "reg.exe",
-                code: s.code().unwrap_or(1) as u32,
-            }),
-            Err(_) => Err(PlatformError::Unsupported("reg.exe unavailable")),
-        }
+    fn query_launch_at_startup(&self) -> Result<Option<String>, PlatformError> {
+        query_run_key_value("Veil")
     }
 
     fn open_directory(&self, path: &Path) -> Result<(), PlatformError> {
@@ -1009,4 +993,222 @@ fn translate_physical_key(vk: u16, scan_code: u32, shift_down: bool) -> Option<c
         }
     }
     None
+}
+
+const WINDOWS_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn set_run_key_value(value_name: &str, enabled: bool, command: &str) -> Result<(), PlatformError> {
+    let subkey_w = to_wide_nul(WINDOWS_RUN_SUBKEY);
+    let value_w = to_wide_nul(value_name);
+
+    if enabled {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_w.as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            return Err(PlatformError::OsError {
+                api: "RegCreateKeyExW",
+                code: rc,
+            });
+        }
+
+        let data_w = to_wide_nul(command);
+        let byte_len = (data_w.len() * size_of::<u16>()) as u32;
+        let set_rc = unsafe {
+            RegSetValueExW(
+                hkey,
+                value_w.as_ptr(),
+                0,
+                REG_SZ,
+                data_w.as_ptr() as *const u8,
+                byte_len,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if set_rc != ERROR_SUCCESS {
+            return Err(PlatformError::OsError {
+                api: "RegSetValueExW",
+                code: set_rc,
+            });
+        }
+        Ok(())
+    } else {
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let rc = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                subkey_w.as_ptr(),
+                0,
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+        };
+        if rc == ERROR_FILE_NOT_FOUND {
+            return Ok(());
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(PlatformError::OsError {
+                api: "RegOpenKeyExW",
+                code: rc,
+            });
+        }
+        let del_rc = unsafe { RegDeleteValueW(hkey, value_w.as_ptr()) };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if del_rc == ERROR_SUCCESS || del_rc == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(PlatformError::OsError {
+                api: "RegDeleteValueW",
+                code: del_rc,
+            })
+        }
+    }
+}
+
+fn query_run_key_value(value_name: &str) -> Result<Option<String>, PlatformError> {
+    let subkey_w = to_wide_nul(WINDOWS_RUN_SUBKEY);
+    let value_w = to_wide_nul(value_name);
+
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+    };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if rc != ERROR_SUCCESS {
+        return Err(PlatformError::OsError {
+            api: "RegOpenKeyExW",
+            code: rc,
+        });
+    }
+
+    let mut value_type: u32 = 0;
+    let mut byte_len: u32 = 0;
+    let size_rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            value_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut value_type,
+            std::ptr::null_mut(),
+            &mut byte_len,
+        )
+    };
+    if size_rc == ERROR_FILE_NOT_FOUND {
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        return Ok(None);
+    }
+    if size_rc != ERROR_SUCCESS {
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        return Err(PlatformError::OsError {
+            api: "RegQueryValueExW",
+            code: size_rc,
+        });
+    }
+
+    let u16_len = (byte_len as usize).div_ceil(size_of::<u16>());
+    let mut buf = vec![0u16; u16_len.max(1)];
+    let mut read_len = (buf.len() * size_of::<u16>()) as u32;
+    let read_rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            value_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut value_type,
+            buf.as_mut_ptr() as *mut u8,
+            &mut read_len,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    if read_rc == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if read_rc != ERROR_SUCCESS {
+        return Err(PlatformError::OsError {
+            api: "RegQueryValueExW",
+            code: read_rc,
+        });
+    }
+
+    let actual_u16s = (read_len as usize) / size_of::<u16>();
+    let slice = &buf[..actual_u16s.min(buf.len())];
+    let trimmed = match slice.iter().position(|&c| c == 0) {
+        Some(pos) => &slice[..pos],
+        None => slice,
+    };
+    Ok(Some(String::from_utf16_lossy(trimmed)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_registry_run_key_round_trip_supports_spaces_and_unicode() {
+        let test_val = format!("VeilAutostartTest_{}", std::process::id());
+        // Ensure clean slate before and after test.
+        let _ = set_run_key_value(&test_val, false, "");
+
+        let cmd = format_launch_at_startup_command(Path::new(
+            r"\\?\C:\Users\测试 User\AppData\Local\Veil\veil.exe",
+        ));
+        assert_eq!(
+            cmd,
+            r#""C:\Users\测试 User\AppData\Local\Veil\veil.exe" daemon --minimized"#
+        );
+
+        set_run_key_value(&test_val, true, &cmd).expect("write HKCU Run test value");
+        let queried = query_run_key_value(&test_val).expect("query HKCU Run test value");
+        assert_eq!(queried.as_deref(), Some(cmd.as_str()));
+
+        // Update existing value in place.
+        let cmd2 = r#""C:\Program Files\Veil\veil.exe" daemon --minimized"#;
+        set_run_key_value(&test_val, true, cmd2).expect("update HKCU Run test value");
+        assert_eq!(
+            query_run_key_value(&test_val)
+                .expect("query updated value")
+                .as_deref(),
+            Some(cmd2)
+        );
+
+        // Delete & verify idempotence.
+        set_run_key_value(&test_val, false, "").expect("delete HKCU Run test value");
+        assert_eq!(
+            query_run_key_value(&test_val).expect("query after delete"),
+            None
+        );
+        set_run_key_value(&test_val, false, "").expect("idempotent second delete");
+    }
 }

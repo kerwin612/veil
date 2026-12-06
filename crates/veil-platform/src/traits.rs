@@ -176,6 +176,11 @@ pub trait PlatformBackend: Send + Sync {
         Err(PlatformError::Unsupported("set_launch_at_startup"))
     }
 
+    /// Query the currently registered OS auto-start command, if any.
+    fn query_launch_at_startup(&self) -> Result<Option<String>, PlatformError> {
+        Err(PlatformError::Unsupported("query_launch_at_startup"))
+    }
+
     /// Open a local folder in the OS file explorer.
     fn open_directory(&self, _path: &Path) -> Result<(), PlatformError> {
         Err(PlatformError::Unsupported("open_directory"))
@@ -233,4 +238,12 @@ pub trait PlatformBackend: Send + Sync {
     /// Sample a single RGB pixel from the desktop via the standard screen capture path.
     /// Used by `veil doctor` and tests to verify `WDA_EXCLUDEFROMCAPTURE` ghost invisibility.
     fn capture_screen_pixel(&self, x: i32, y: i32) -> Result<(u8, u8, u8), PlatformError>;
+}
+
+/// Format the OS auto-start command line for the Veil daemon (`"<exe>" daemon --minimized`).
+/// Strips any Windows verbatim path prefix (`\\?\`) so Explorer / Run entries launch cleanly.
+pub fn format_launch_at_startup_command(exe_path: &Path) -> String {
+    let raw = exe_path.display().to_string();
+    let normalized = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    format!("\"{normalized}\" daemon --minimized")
 }
