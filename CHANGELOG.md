@@ -4,6 +4,16 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-06
+
+### Fixed
+- **Reconcile `launch_at_startup` Autostart on Boot & Config Reload (fixes #2)**: `VeilDaemon::boot()` and `VeilDaemon::reload_config()` (triggered by `veil config reload`, Tray "Reload Config", and the live `config.toml` watcher) now reconcile Windows logon autostart (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Veil` → `"<veil.exe>" daemon --minimized`) against `general.launch_at_startup`, automatically registering, updating moved executable paths, or removing the entry, and surfacing any OS registry error in Activity Log / Control Center notices instead of swallowing it.
+- **Native Win32 Registry API for Windows Autostart**: Replaced `reg.exe` subprocess invocation with direct Win32 Registry APIs (`RegCreateKeyExW` / `RegOpenKeyExW` / `RegSetValueExW` / `RegQueryValueExW` / `RegDeleteValueW`) for zero-spawn, Unicode-safe, idempotent Run key reads and writes.
+- **Keep-Awake Hub Sync on Reload**: `reload_config()` now also updates `hub.set_keep_awake(...)` so `veil status` immediately reflects changes to `keep_awake_always`.
+
+### Added
+- **`veil doctor` Autostart Diagnostics**: `veil doctor` now displays both the configured `launch_at_startup` boolean and the live OS registry registration status (`Launch at login: config=... · OS=...`).
+
 ## [0.2.3] - 2026-12-06
 
 ### Fixed
