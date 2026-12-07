@@ -4,6 +4,14 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.10] - 2026-12-07
+
+### Fixed
+- **Stage Spotlight Card Header & Long Session Key Overflow (fixes #6)**:
+  - Refactored `builtin:stage` (`SlotStage`) card headers into a dedicated two-row layout: Row 1 displays the status dot, flexible wrapping title (`Length::Fill`), and right-aligned status badge; Row 2 displays the subtitle (or cleanly ellipsized session key via UTF-8-safe `truncate_ellipsis`) on the left and a non-wrapping right-aligned timestamp (plus compact key when a subtitle is present) on the right.
+  - Enabled `.clip(true)` containment and non-wrapping right-aligned metadata on `SlotStage`, `SlotChannelFeed` (`Away Notice Board`), and `SlotAgentList` cards so long UUID session IDs (such as Claude Code hooks' `claude-<uuid>`) never overflow outside narrow Bento grid columns.
+  - Added unit coverage for UTF-8-safe ellipsis truncation (`truncate_ellipsis_handles_long_uuids_and_unicode_cleanly`) and verified narrow 3-column rendering via GPU capture.
+
 ## [0.2.9] - 2026-12-07
 
 ### Improved

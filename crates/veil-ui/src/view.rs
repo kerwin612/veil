@@ -1006,21 +1006,23 @@ fn render_agent_card<'a, M: 'a>(
 
     let mut header = Row::new()
         .spacing(if compact { 7 } else { 10 })
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
     header = header.push(status_dot(status_color, if compact { 6.0 } else { 7.5 }));
-    header = header.push(
-        text(agent.title.as_str())
-            .size(if compact { 12 } else { 15 })
-            .font(FONT_SEMIBOLD)
-            .color(pal.text),
-    );
-    if !compact {
+    let title_text = text(agent.title.as_str())
+        .size(if compact { 12 } else { 15 })
+        .font(FONT_SEMIBOLD)
+        .color(pal.text);
+    if compact {
+        header = header.push(title_text.width(Length::Fill));
+    } else {
+        header = header.push(title_text);
         header = header.push(badge(agent.status.label(), status_color));
         if let Some(src) = &agent.source {
             header = header.push(chip(src.as_str(), pal));
         }
+        header = header.push(space().width(Length::Fill));
     }
-    header = header.push(space().width(Length::Fill));
     header = header.push(
         text(if compact {
             agent
@@ -1032,6 +1034,7 @@ fn render_agent_card<'a, M: 'a>(
         })
         .size(11)
         .font(FONT_MONO)
+        .wrapping(text::Wrapping::None)
         .color(if compact {
             status_color
         } else {
@@ -1089,6 +1092,7 @@ fn render_agent_card<'a, M: 'a>(
     container(card_col)
         .padding(if compact { 9 } else { 16 })
         .width(Length::Fill)
+        .clip(true)
         .style(move |_| container::Style {
             background: Some(bg.into()),
             border: Border {
@@ -1668,20 +1672,27 @@ fn render_channel_feed_slot<'a, M: 'a>(
             .spacing(8)
             .align_y(Alignment::Center)
             .width(Length::Fill);
+        let has_author = item.author.is_some();
+        let has_meta = item.meta.is_some();
         if let Some(author) = item.author {
-            header = header.push(
-                text(author)
-                    .size(12)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text_secondary),
-            );
+            let t = text(author)
+                .size(12)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_secondary);
+            header = header.push(if has_meta { t } else { t.width(Length::Fill) });
         }
         if let Some(meta) = item.meta {
-            header = header.push(text(meta).size(12).color(tone_col));
+            header = header.push(text(meta).size(12).color(tone_col).width(Length::Fill));
+        } else if !has_author {
+            header = header.push(space().width(Length::Fill));
         }
-        header = header
-            .push(space().width(Length::Fill))
-            .push(text(ts).size(11).font(FONT_MONO).color(pal.text_muted));
+        header = header.push(
+            text(ts)
+                .size(11)
+                .font(FONT_MONO)
+                .wrapping(text::Wrapping::None)
+                .color(pal.text_muted),
+        );
 
         let body_text = if is_pinned {
             text(item.text)
@@ -1711,6 +1722,7 @@ fn render_channel_feed_slot<'a, M: 'a>(
         )
         .padding(pad)
         .width(Length::Fill)
+        .clip(true)
         .style(move |_| container::Style {
             background: Some(bg.into()),
             border: Border {
@@ -2952,37 +2964,60 @@ fn render_stage_slot<'a>(
         .format("%H:%M:%S")
         .to_string();
 
-    let header = row![
+    let title_row = row![
         status_dot(tone_col, 7.0),
         text(item.title.clone())
-            .size(14.5)
+            .size(14.0)
             .font(FONT_BOLD)
-            .color(pal.text),
+            .color(pal.text)
+            .width(Length::Fill),
         badge(item.badge.clone(), tone_col),
-        space().width(Length::Fill),
-        text(format!("{} · {ts}", item.key))
-            .size(10.5)
-            .font(FONT_MONO)
-            .color(pal.text_muted),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
+    let short_key = truncate_ellipsis(&item.key, 16);
+    let meta_row = if let Some(sub) = &item.subtitle {
+        row![
+            text(sub.clone())
+                .size(11.0)
+                .font(FONT_MONO)
+                .color(pal.text_secondary)
+                .width(Length::Fill),
+            text(format!("{} · {ts}", truncate_ellipsis(&item.key, 14)))
+                .size(10.5)
+                .font(FONT_MONO)
+                .wrapping(text::Wrapping::None)
+                .color(pal.text_muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+    } else {
+        row![
+            text(short_key)
+                .size(10.5)
+                .font(FONT_MONO)
+                .color(pal.text_muted)
+                .width(Length::Fill),
+            text(ts)
+                .size(10.5)
+                .font(FONT_MONO)
+                .wrapping(text::Wrapping::None)
+                .color(pal.text_muted),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+    };
+
     let dense_stage = !item.sparkline.is_empty() && !item.lines.is_empty();
     let mut card_col = Column::new()
-        .spacing(if dense_stage { 6 } else { 9 })
+        .spacing(if dense_stage { 5 } else { 8 })
         .width(Length::Fill)
-        .push(header);
-
-    if let Some(sub) = &item.subtitle {
-        card_col = card_col.push(
-            text(sub.clone())
-                .size(11.5)
-                .font(FONT_MONO)
-                .color(pal.text_secondary),
-        );
-    }
+        .push(title_row)
+        .push(meta_row);
 
     if let Some(body_txt) = &item.text {
         card_col = card_col.push(
@@ -3072,6 +3107,7 @@ fn render_stage_slot<'a>(
     let stage_card = container(card_col)
         .padding(Padding::from([14, 16]))
         .width(Length::Fill)
+        .clip(true)
         .style(move |_| container::Style {
             background: Some(pal.elevated.into()),
             border: Border {
@@ -3108,6 +3144,20 @@ fn format_elapsed(since: DateTime<Utc>) -> String {
         format!("{}m {:02}s", secs / 60, secs % 60)
     } else {
         format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+fn truncate_ellipsis(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if max_chars <= 1 || trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let kept: String = trimmed.chars().take(max_chars - 1).collect();
+    let clean = kept.trim_end_matches(|c: char| c == '-' || c == '_' || c.is_whitespace());
+    if clean.is_empty() {
+        format!("{kept}…")
+    } else {
+        format!("{clean}…")
     }
 }
 
@@ -3378,5 +3428,19 @@ mod tests {
         assert_eq!(items[0].lines.len(), 2);
         assert_eq!(items[1].key, "codex");
         assert!(items[1].custom_node.is_some());
+    }
+
+    #[test]
+    fn truncate_ellipsis_handles_long_uuids_and_unicode_cleanly() {
+        assert_eq!(truncate_ellipsis("claude", 16), "claude");
+        assert_eq!(
+            truncate_ellipsis("claude-472b375d-4684-4f2a-b987-", 14),
+            "claude-472b37…"
+        );
+        assert_eq!(
+            truncate_ellipsis("claude-session-12345", 15),
+            "claude-session…"
+        );
+        assert_eq!(truncate_ellipsis("中文长会话标识符测试", 6), "中文长会话…");
     }
 }
