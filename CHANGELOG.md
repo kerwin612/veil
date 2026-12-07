@@ -4,6 +4,18 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.2.9] - 2026-12-07
+
+### Improved
+- **Exterior Border-Perch Geometry for `SpatialActor` Overlays**:
+  - `SpatialActor` companions (`TopLeft`, `TopCenter`, `TopRight`, `BottomLeft`, `BottomRight`) now perch cleanly **on top of / outside** the target card's glowing `AnchorBox` border (computed from each sprite's actual rendered footprint), with smart edge-flipping near the top of the screen or `builtin:unlock_hud`, so companions and their floating micro-bubbles **never obscure the target card's title or interior content**.
+  - Updated `plugins/cat-paw/roamer-overlay.toml` to perch flush on the card border (`offset = [0.0, 0.0]`), and ensured cold-start capture retries warm up `SpatialActor` frames reliably.
+- **Idle Auto-Lock Presets & Post-Unlock Grace Timer**:
+  - Added instant one-click Idle Auto-Lock preset buttons (**Off / 3m / 5m / 10m / 15m / 30m**) plus a missing-password hint in Control Center → Surfaces → Lock → **LOCK BEHAVIOR**.
+  - Tracked `last_unlocked_at` in `VeilDaemon` so unlocking via CLI (`veil unlock`) or Remote Desktop resets the idle countdown instead of re-locking on the next tick.
+- **Zero-Admin Windows Installed Apps Registration (`install.ps1`)**:
+  - `install.ps1` now registers user-scoped `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Veil` (with an offline `uninstall.ps1` and `SHChangeNotify` shell refresh) so Veil appears cleanly in Windows Settings → Installed Apps and Start Menu indexing without requiring administrator privileges.
+
 ## [0.2.8] - 2026-12-06
 
 ### Added

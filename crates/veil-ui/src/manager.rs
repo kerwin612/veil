@@ -68,6 +68,7 @@ pub enum ManagerAction {
     ToggleDesktopCaptureExcluded(bool),
     HeadlineChanged(String),
     IdleMinsChanged(String),
+    SetIdleAutoLockMins(u64),
     SaveLockBehavior,
     SetScreenCareMode(ScreenCareMode),
     BlackoutMinsChanged(String),
@@ -1051,14 +1052,45 @@ fn render_surface_lock_tab<'a>(
                     false,
                     ManagerAction::IdleMinsChanged,
                 ))
-                .width(Length::Fixed(140.0)),
-                text("Set 0 to disable automatic idle locking")
+                .width(Length::Fixed(104.0)),
+                row([
+                    (0u64, "Off"),
+                    (3, "3m"),
+                    (5, "5m"),
+                    (10, "10m"),
+                    (15, "15m"),
+                    (30, "30m"),
+                ]
+                .into_iter()
+                .map(|(mins, label)| {
+                    let active = data.config.general.idle_auto_lock_secs == mins * 60;
+                    styled_button(
+                        label,
+                        if active {
+                            ButtonTone::Primary
+                        } else {
+                            ButtonTone::Ghost
+                        },
+                        pal,
+                        ManagerAction::SetIdleAutoLockMins(mins),
+                    )
+                }))
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+            if data.config.general.idle_auto_lock_secs > 0
+                && data.config.security.password_hash.is_none()
+            {
+                text("Note: Set a lock password in the Security tab first — Idle Auto-Lock requires a password.")
+                    .size(12)
+                    .color(pal.warn)
+            } else {
+                text("Automatically engages Veil Lock after no mouse/keyboard input for the chosen duration (0 = disabled).")
                     .size(12)
                     .color(pal.text_muted)
-                    .width(Length::Fill),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
+            },
             row![
                 styled_button(
                     "Save Lock Settings",

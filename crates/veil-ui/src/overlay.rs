@@ -451,27 +451,99 @@ impl Default for ActorRuntimeState {
     }
 }
 
-/// Compute a safe logical target point for a given `AnchorRect`, alignment, and pixel offset.
+/// Rendered pixel footprint of a sprite relative to its logical hotspot `(px, py)`.
+#[derive(Debug, Clone, Copy)]
+pub struct SpriteFootprint {
+    pub width: f32,
+    pub height: f32,
+    pub above_h: f32,
+    pub below_h: f32,
+}
+
+pub fn sprite_footprint(frame: &PixelFrame, raw_scale: f32, hotspot: [f32; 2]) -> SpriteFootprint {
+    let sc = clamp_sprite_scale(raw_scale, frame.width, frame.height);
+    let w = frame.width.min(MAX_SPRITE_GRID_DIM) as f32 * sc;
+    let h = frame.height.min(MAX_SPRITE_GRID_DIM) as f32 * sc;
+    let hy = if hotspot[1].is_finite() {
+        hotspot[1].clamp(0.0, frame.height as f32)
+    } else {
+        frame.height as f32 * 0.5
+    };
+    let above_h = hy * sc;
+    let below_h = (h - above_h).max(0.0);
+    SpriteFootprint {
+        width: w,
+        height: h,
+        above_h,
+        below_h,
+    }
+}
+
+/// Compute a safe exterior border-perch target point for a given `AnchorRect`, alignment, and
+/// pixel offset so the companion stands ON TOP OF / OUTSIDE the target card's glowing border
+/// rather than obscuring the target card's interior content.
 pub fn resolve_anchor_point(
     anchor: &AnchorRect,
     align: AnchorAlign,
     offset: [f32; 2],
+    footprint: SpriteFootprint,
+    anchors: &[AnchorRect],
 ) -> (f32, f32) {
-    let inset_x = 26.0_f32.min(anchor.width * 0.25);
-    let inset_y = 22.0_f32.min(anchor.height * 0.25);
+    let halo_pad = 3.0;
+    let border_top = anchor.y - halo_pad;
+    let border_bottom = anchor.y + anchor.height + halo_pad;
+    let edge_inset_x = (footprint.width * 0.5 + 10.0).min(anchor.width * 0.35);
+
+    let top_perch_y = border_top - footprint.below_h;
+    let bottom_perch_y = border_bottom + footprint.above_h;
+
+    let choose_top_or_flip = |bx: f32| -> f32 {
+        let top_fits =
+            top_perch_y - footprint.above_h >= 6.0 && !point_in_reserved(anchors, bx, top_perch_y);
+        if top_fits {
+            top_perch_y
+        } else if !point_in_reserved(anchors, bx, bottom_perch_y + footprint.below_h * 0.5) {
+            bottom_perch_y
+        } else {
+            top_perch_y.max(footprint.above_h + 6.0)
+        }
+    };
+
+    let choose_bottom_or_flip = |bx: f32| -> f32 {
+        let bottom_safe = !point_in_reserved(anchors, bx, bottom_perch_y)
+            && !point_in_reserved(anchors, bx, bottom_perch_y + footprint.below_h);
+        if bottom_safe {
+            bottom_perch_y
+        } else {
+            choose_top_or_flip(bx)
+        }
+    };
+
     let (bx, by) = match align {
         AnchorAlign::Center => (
             anchor.x + anchor.width * 0.5,
             anchor.y + anchor.height * 0.5,
         ),
-        AnchorAlign::TopLeft => (anchor.x + inset_x, anchor.y + inset_y),
-        AnchorAlign::TopRight => (anchor.x + anchor.width - inset_x, anchor.y + inset_y),
-        AnchorAlign::TopCenter => (anchor.x + anchor.width * 0.5, anchor.y + inset_y),
-        AnchorAlign::BottomLeft => (anchor.x + inset_x, anchor.y + anchor.height - inset_y),
-        AnchorAlign::BottomRight => (
-            anchor.x + anchor.width - inset_x,
-            anchor.y + anchor.height - inset_y,
-        ),
+        AnchorAlign::TopLeft => {
+            let x = anchor.x + edge_inset_x;
+            (x, choose_top_or_flip(x))
+        }
+        AnchorAlign::TopRight => {
+            let x = anchor.x + anchor.width - edge_inset_x;
+            (x, choose_top_or_flip(x))
+        }
+        AnchorAlign::TopCenter => {
+            let x = anchor.x + anchor.width * 0.5;
+            (x, choose_top_or_flip(x))
+        }
+        AnchorAlign::BottomLeft => {
+            let x = anchor.x + edge_inset_x;
+            (x, choose_bottom_or_flip(x))
+        }
+        AnchorAlign::BottomRight => {
+            let x = anchor.x + anchor.width - edge_inset_x;
+            (x, choose_bottom_or_flip(x))
+        }
     };
     let ox = if offset[0].is_finite() {
         offset[0].clamp(-240.0, 240.0)
@@ -559,6 +631,9 @@ pub fn resolve_actor_goal(
     wander_index: usize,
 ) -> Option<ActorGoal> {
     let OverlaySpec::SpatialActor {
+        idle_frame,
+        scale,
+        hotspot,
         actor_namespace,
         actor_key,
         idle_wander,
@@ -568,6 +643,7 @@ pub fn resolve_actor_goal(
     else {
         return None;
     };
+    let footprint = sprite_footprint(idle_frame, *scale, *hotspot);
 
     // Priority 1: Explicit Bus Director Command (`custom/<actor_namespace>/<actor_key>`)
     if let (Some(ns), Some(key)) = (actor_namespace.as_ref(), actor_key.as_ref())
@@ -579,7 +655,9 @@ pub fn resolve_actor_goal(
             .as_deref()
             .and_then(|spec_ids| find_anchor_by_candidates(anchors, spec_ids));
         let target_pos = if let Some(a) = resolved_anchor {
-            Some(resolve_anchor_point(a, cmd.align, cmd.offset))
+            Some(resolve_anchor_point(
+                a, cmd.align, cmd.offset, footprint, anchors,
+            ))
         } else if let (Some(x), Some(y)) = (cmd.x, cmd.y)
             && x.is_finite()
             && y.is_finite()
@@ -624,7 +702,7 @@ pub fn resolve_actor_goal(
                 .or_else(|| anchors.iter().find(|a| a.kind != "reserved"))
         });
         if let Some(a) = anchor {
-            let pos = resolve_anchor_point(a, rule.align, rule.offset);
+            let pos = resolve_anchor_point(a, rule.align, rule.offset, footprint, anchors);
             if !point_in_reserved(anchors, pos.0, pos.1) {
                 return Some(ActorGoal {
                     target_pos: pos,
@@ -650,7 +728,13 @@ pub fn resolve_actor_goal(
         }
         if !patrol.is_empty() {
             let chosen = patrol[wander_index % patrol.len()];
-            let pos = resolve_anchor_point(chosen, AnchorAlign::TopRight, [0.0, 0.0]);
+            let pos = resolve_anchor_point(
+                chosen,
+                AnchorAlign::TopRight,
+                [0.0, 0.0],
+                footprint,
+                anchors,
+            );
             if !point_in_reserved(anchors, pos.0, pos.1) {
                 return Some(ActorGoal {
                     target_pos: pos,
@@ -722,7 +806,7 @@ impl ActorRuntimeState {
                 // approach trail leading right into the target card so zero-mouse captures show
                 // both the companion sprite and fading approach footprints cleanly.
                 let approach_dx: f32 = if tx > 220.0 { -1.0 } else { 1.0 };
-                let approach_dy: f32 = if ty > 160.0 { -0.45 } else { 0.45 };
+                let approach_dy: f32 = if ty > 70.0 { -0.45 } else { 0.45 };
                 let norm = approach_dx.hypot(approach_dy).max(0.001);
                 let ux = approach_dx / norm;
                 let uy = approach_dy / norm;
@@ -1278,12 +1362,16 @@ impl<Message> canvas::Program<Message> for OverlayCanvasProgram {
                                 base_scale
                             };
                             let bob_dy = if actor_rt.tapping_now {
-                                2.5
+                                1.0
                             } else if !actor_rt.arrived {
                                 (elapsed_secs * 12.0).sin() * 2.5
                             } else {
-                                (elapsed_secs * 2.8).sin() * 1.6
+                                -(elapsed_secs * 2.8).sin().abs() * 3.0
                             };
+                            let sprite_w =
+                                sprite.width.min(MAX_SPRITE_GRID_DIM) as f32 * active_scale;
+                            let sprite_h =
+                                sprite.height.min(MAX_SPRITE_GRID_DIM) as f32 * active_scale;
                             let ox = px - hotspot[0] * active_scale;
                             let oy = py - hotspot[1] * active_scale + bob_dy;
                             draw_pixel_sprite(&mut frame, sprite, ox, oy, active_scale, 0.97, true);
@@ -1291,10 +1379,19 @@ impl<Message> canvas::Program<Message> for OverlayCanvasProgram {
                             if let Some(bubble) = actor_rt.active_bubble.as_deref()
                                 && !bubble.trim().is_empty()
                             {
+                                let target_rect =
+                                    actor_rt.target_anchor_id.as_deref().and_then(|tid| {
+                                        local_anchors
+                                            .iter()
+                                            .find(|a| a.kind != "reserved" && a.id == tid)
+                                    });
                                 draw_actor_bubble(
                                     &mut frame,
-                                    px,
-                                    oy - 10.0,
+                                    Rectangle::new(
+                                        Point::new(ox, oy),
+                                        Size::new(sprite_w, sprite_h),
+                                    ),
+                                    target_rect,
                                     bubble.trim(),
                                     accent,
                                     bounds.size(),
@@ -1348,8 +1445,8 @@ impl<Message> canvas::Program<Message> for OverlayCanvasProgram {
 
 fn draw_actor_bubble(
     frame: &mut Frame,
-    center_x: f32,
-    bottom_y: f32,
+    sprite_rect: Rectangle,
+    target_anchor: Option<&AnchorRect>,
     raw_label: &str,
     accent: Color,
     canvas_size: Size,
@@ -1358,18 +1455,53 @@ fn draw_actor_bubble(
     let label: String = raw_label.chars().take(28).collect();
     let est_w = (label.chars().count() as f32 * 7.2 + 18.0).clamp(54.0, 220.0);
     let h = 22.0;
-    let x = (center_x - est_w * 0.5).clamp(8.0, (canvas_size.width - est_w - 8.0).max(8.0));
-    let mut y = (bottom_y - h).clamp(8.0, (canvas_size.height - h - 8.0).max(8.0));
+    let gap = 8.0;
+
+    // Place the bubble horizontally beside the perched sprite along the exterior border
+    // (left of sprite when on the right side of the card/screen, else right of sprite),
+    // keeping it strictly outside the target card's interior content box!
+    let sprite_cx = sprite_rect.x + sprite_rect.width * 0.5;
+    let prefer_left = target_anchor
+        .map(|a| sprite_cx >= a.x + a.width * 0.5)
+        .unwrap_or(sprite_cx >= canvas_size.width * 0.5);
+
+    let x_left = sprite_rect.x - gap - est_w;
+    let x_right = sprite_rect.x + sprite_rect.width + gap;
+    let x = if prefer_left {
+        if x_left >= 8.0 {
+            x_left
+        } else {
+            x_right.min((canvas_size.width - est_w - 8.0).max(8.0))
+        }
+    } else if x_right + est_w <= canvas_size.width - 8.0 {
+        x_right
+    } else {
+        x_left.max(8.0)
+    };
+
+    // Rest the pill cleanly near the sprite's lower half, flush above `target_anchor.y - 5.0`
+    // when perched on the top border (or flush below `target_anchor.y + h + 5.0` on bottom border).
+    let mut y = sprite_rect.y + sprite_rect.height - h - 4.0;
+    if let Some(a) = target_anchor {
+        let perched_above = sprite_rect.y + sprite_rect.height <= a.y + 4.0;
+        let perched_below = sprite_rect.y >= a.y + a.height - 4.0;
+        if perched_above {
+            y = (a.y - 6.0 - h).min(y);
+        } else if perched_below {
+            y = (a.y + a.height + 6.0).max(sprite_rect.y + 4.0);
+        }
+    }
+    y = y.clamp(8.0, (canvas_size.height - h - 8.0).max(8.0));
     if point_in_reserved(local_anchors, x + est_w * 0.5, y + h * 0.5) {
         y = (y - 44.0).max(8.0);
     }
 
     let pill = Path::rounded_rectangle(Point::new(x, y), Size::new(est_w, h), 8.0.into());
-    frame.fill(&pill, Color::from_rgba(0.05, 0.08, 0.14, 0.90));
+    frame.fill(&pill, Color::from_rgba(0.05, 0.08, 0.14, 0.92));
     frame.stroke(
         &pill,
         Stroke::default()
-            .with_color(with_alpha(accent, 0.85))
+            .with_color(with_alpha(accent, 0.88))
             .with_width(1.2),
     );
     frame.fill_text(CanvasText {
@@ -1793,5 +1925,67 @@ mod tests {
         assert_eq!(rt.trails.len(), 3);
         assert_eq!(rt.ripples.len(), 1);
         assert!(rt.tapping_now);
+    }
+
+    #[test]
+    fn spatial_actor_perches_outside_target_card_border_without_covering_content() {
+        let card = AnchorRect {
+            id: "away-notice:banner".into(),
+            kind: "module".into(),
+            x: 680.0,
+            y: 180.0,
+            width: 480.0,
+            height: 220.0,
+        };
+        let top_edge_card = AnchorRect {
+            id: "top-banner".into(),
+            kind: "module".into(),
+            x: 100.0,
+            y: 10.0,
+            width: 400.0,
+            height: 120.0,
+        };
+        let unlock = AnchorRect {
+            id: "builtin:unlock_hud".into(),
+            kind: "reserved".into(),
+            x: 40.0,
+            y: 680.0,
+            width: 1120.0,
+            height: 64.0,
+        };
+        let anchors = vec![card.clone(), top_edge_card.clone(), unlock];
+        let frame = PixelFrame {
+            width: 16,
+            height: 16,
+            bg: None,
+            palette: Default::default(),
+            rows: vec![],
+        };
+        let fp = sprite_footprint(&frame, 2.8, [8.0, 8.0]);
+
+        // Normal card: perched flush ON TOP OF the top border — sprite bottom <= card.y!
+        let (_px, py) =
+            resolve_anchor_point(&card, AnchorAlign::TopRight, [0.0, 0.0], fp, &anchors);
+        let sprite_bottom = py + fp.below_h;
+        assert!(
+            sprite_bottom <= card.y,
+            "sprite bottom ({sprite_bottom}) must not overlap target card interior (y={})",
+            card.y
+        );
+
+        // Card touching top of screen: auto-flips to bottom exterior border (sprite top >= card bottom)!
+        let (_px2, py2) = resolve_anchor_point(
+            &top_edge_card,
+            AnchorAlign::TopRight,
+            [0.0, 0.0],
+            fp,
+            &anchors,
+        );
+        let sprite_top = py2 - fp.above_h;
+        assert!(
+            sprite_top >= top_edge_card.y + top_edge_card.height,
+            "flipped sprite top ({sprite_top}) must stay outside target card bottom ({})",
+            top_edge_card.y + top_edge_card.height
+        );
     }
 }

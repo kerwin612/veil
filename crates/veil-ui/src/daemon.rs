@@ -180,6 +180,7 @@ struct VeilDaemon {
     remote_unlock_is_error: bool,
     remote_unlock_intent: UnlockIntent,
     last_physical_activity: Instant,
+    last_unlocked_at: Instant,
     lock_blacked_out: bool,
     timed_wake_until: Option<Instant>,
     last_owner_notice_wake_at: Option<Instant>,
@@ -344,6 +345,7 @@ impl VeilDaemon {
             remote_unlock_is_error: false,
             remote_unlock_intent: UnlockIntent::UnlockOnly,
             last_physical_activity: Instant::now(),
+            last_unlocked_at: Instant::now(),
             lock_blacked_out: false,
             timed_wake_until: None,
             last_owner_notice_wake_at: None,
@@ -596,6 +598,7 @@ impl VeilDaemon {
                     job.expected_revision = self.hub.revision();
                     job.rendered_at = self.now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
                     self.refresh_cached_state();
+                    self.handle_overlay_frame();
                     // Wait one full present cycle so Iced/glyphon uploads any new text glyphs
                     // before `window::screenshot` reads back the GPU framebuffer.
                     return self.schedule_window_capture(id, slug, job_id, 180, true);
@@ -1442,6 +1445,23 @@ impl VeilDaemon {
                 self.manager_form.idle_mins_input = s;
                 Task::none()
             }
+            ManagerAction::SetIdleAutoLockMins(mins) => {
+                self.config.general.idle_auto_lock_secs = mins.saturating_mul(60);
+                self.manager_form.idle_mins_input = mins.to_string();
+                self.last_unlocked_at = Instant::now();
+                let _ = self.config.save(&self.config_path);
+                let msg = if mins == 0 {
+                    "Idle Auto-Lock disabled".into()
+                } else if self.config.security.password_hash.is_none() {
+                    format!(
+                        "Idle Auto-Lock set to {mins} min (set a password in Security tab to activate)"
+                    )
+                } else {
+                    format!("Idle Auto-Lock enabled: locks after {mins} min without input")
+                };
+                self.manager_form.notice = Some((msg, false));
+                Task::none()
+            }
             ManagerAction::SaveLockBehavior => {
                 self.config.general.headline = self.manager_form.headline_input.trim().into();
                 let mins: u64 = self
@@ -1452,6 +1472,7 @@ impl VeilDaemon {
                     .unwrap_or(self.config.general.idle_auto_lock_secs / 60);
                 self.config.general.idle_auto_lock_secs = mins.saturating_mul(60);
                 self.manager_form.idle_mins_input = mins.to_string();
+                self.last_unlocked_at = Instant::now();
                 let _ = self.config.save(&self.config_path);
                 self.manager_form.notice =
                     Some(("Saved Lock Screen headline & idle policy".into(), false));
@@ -2950,11 +2971,18 @@ impl VeilDaemon {
                 }
             }
         } else if self.config.general.idle_auto_lock_secs > 0 {
-            let idle = self.backend.idle_duration_secs();
-            if idle >= self.config.general.idle_auto_lock_secs
+            let os_idle = self.backend.idle_duration_secs();
+            let since_unlock = Instant::now()
+                .saturating_duration_since(self.last_unlocked_at)
+                .as_secs();
+            let effective_idle = os_idle.min(since_unlock);
+            if effective_idle >= self.config.general.idle_auto_lock_secs
                 && self.config.security.password_hash.is_some()
             {
-                info!(idle, "idle threshold reached — engaging Veil soft lock");
+                info!(
+                    idle = effective_idle,
+                    "idle threshold reached — engaging Veil soft lock"
+                );
                 return self.enter_lock(self.config.general.default_lock_mode);
             }
         }
@@ -3321,6 +3349,7 @@ impl VeilDaemon {
 
     fn exit_lock_with_intent(&mut self, intent: Option<UnlockIntent>) -> Task<Message> {
         self.locked = false;
+        self.last_unlocked_at = Instant::now();
         self.lock_blacked_out = false;
         self.timed_wake_until = None;
         self.password_buf.clear();

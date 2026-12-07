@@ -105,6 +105,74 @@ function New-StartMenuShortcut {
     Write-Host "[OK] Created Start Menu shortcut -> $LinkPath" -ForegroundColor Green
 }
 
+$UninstallRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Veil"
+
+function Notify-ShellChanged {
+    try {
+        Add-Type -Namespace VeilShell -Name Native -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("shell32.dll")]
+public static extern void SHChangeNotify(int wEventId, uint uFlags, System.IntPtr dwItem1, System.IntPtr dwItem2);
+"@ -ErrorAction SilentlyContinue | Out-Null
+        [VeilShell.Native]::SHChangeNotify(0x08000000, 0, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
+    } catch {
+        # Best-effort Start Menu / Explorer shell cache refresh
+    }
+}
+
+function Register-WindowsUninstallEntry {
+    param([string]$TargetDir, [string]$DisplayVersion, [string]$LinkPath)
+    $exePath = Join-Path $TargetDir "veil.exe"
+    $uninstallScript = Join-Path $TargetDir "uninstall.ps1"
+    $scriptBody = @"
+`$ErrorActionPreference = 'SilentlyContinue'
+`$exe = Join-Path '$TargetDir' 'veil.exe'
+if (Test-Path `$exe) { & `$exe quit 2>`$null | Out-Null; Start-Sleep -Milliseconds 600 }
+Stop-Process -Name 'veil','veil-plugin-agent-radar','veil-plugin-system-metrics','veil-plugin-busy-coder','veil-plugin-http-gateway' -Force -ErrorAction SilentlyContinue
+Remove-Item -Path '$LinkPath' -Force -ErrorAction SilentlyContinue
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Veil' -ErrorAction SilentlyContinue
+Remove-Item -Path '$UninstallRegPath' -Recurse -Force -ErrorAction SilentlyContinue
+`$cur = [Environment]::GetEnvironmentVariable('Path', 'User')
+if (`$cur) {
+    `$norm = '$TargetDir'.TrimEnd('\')
+    `$kept = (`$cur -split ';' | Where-Object { `$_ -and `$_.Trim() -ne '' -and -not `$_.TrimEnd('\').Equals(`$norm, [System.StringComparison]::OrdinalIgnoreCase) }) -join ';'
+    [Environment]::SetEnvironmentVariable('Path', `$kept, 'User')
+}
+Start-Process -FilePath 'cmd.exe' -ArgumentList '/c ping 127.0.0.1 -n 2 >nul & rmdir /s /q "$TargetDir"' -WindowStyle Hidden
+"@
+    [System.IO.File]::WriteAllText($uninstallScript, $scriptBody, (New-Object System.Text.UTF8Encoding($false)))
+
+    $sizeKb = 0
+    try {
+        $bytes = (Get-ChildItem -Path $TargetDir -Recurse -File | Measure-Object -Property Length -Sum).Sum
+        $sizeKb = [int][Math]::Ceiling(($bytes) / 1024.0)
+    } catch { }
+
+    New-Item -Path $UninstallRegPath -Force | Out-Null
+    Set-ItemProperty -Path $UninstallRegPath -Name "DisplayName" -Value "Veil"
+    Set-ItemProperty -Path $UninstallRegPath -Name "DisplayVersion" -Value $DisplayVersion
+    Set-ItemProperty -Path $UninstallRegPath -Name "Publisher" -Value "Veil"
+    Set-ItemProperty -Path $UninstallRegPath -Name "DisplayIcon" -Value "$exePath,0"
+    Set-ItemProperty -Path $UninstallRegPath -Name "InstallLocation" -Value $TargetDir
+    Set-ItemProperty -Path $UninstallRegPath -Name "InstallDate" -Value (Get-Date -Format "yyyyMMdd")
+    Set-ItemProperty -Path $UninstallRegPath -Name "URLInfoAbout" -Value "https://github.com/kerwin612/veil"
+    Set-ItemProperty -Path $UninstallRegPath -Name "UninstallString" -Value "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$uninstallScript`""
+    Set-ItemProperty -Path $UninstallRegPath -Name "NoModify" -Type DWord -Value 1
+    Set-ItemProperty -Path $UninstallRegPath -Name "NoRepair" -Type DWord -Value 1
+    if ($sizeKb -gt 0) {
+        Set-ItemProperty -Path $UninstallRegPath -Name "EstimatedSize" -Type DWord -Value $sizeKb
+    }
+    Write-Host "[OK] Registered in Windows Installed Apps (HKCU\...\Uninstall\Veil)" -ForegroundColor Green
+    Notify-ShellChanged
+}
+
+function Unregister-WindowsUninstallEntry {
+    if (Test-Path $UninstallRegPath) {
+        Remove-Item -Path $UninstallRegPath -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host "[OK] Removed Windows Installed Apps registration" -ForegroundColor Green
+        Notify-ShellChanged
+    }
+}
+
 if ($Uninstall) {
     Write-Host "Uninstalling Veil from $InstallDir ..." -ForegroundColor Yellow
     Stop-RunningVeil -TargetDir $InstallDir
@@ -117,6 +185,7 @@ if ($Uninstall) {
         Remove-Item -Force $ShortcutPath
         Write-Host "[OK] Removed Start Menu shortcut" -ForegroundColor Green
     }
+    Unregister-WindowsUninstallEntry
     if ($PurgeConfig) {
         $cfgDir = Join-Path $env:APPDATA "veil-rs"
         if (Test-Path $cfgDir) {
@@ -219,6 +288,13 @@ try {
     if (-not $NoShortcut) {
         New-StartMenuShortcut -ExePath (Join-Path $InstallDir "veil.exe") -LinkPath $ShortcutPath
     }
+    $resolvedVersion = "0.2.9"
+    if ($expectedAssetName -and $expectedAssetName -match 'veil-v?([0-9]+\.[0-9]+\.[0-9]+)') {
+        $resolvedVersion = $Matches[1]
+    } elseif ($Version -and $Version -ne "latest") {
+        $resolvedVersion = $Version.TrimStart('v')
+    }
+    Register-WindowsUninstallEntry -TargetDir $InstallDir -DisplayVersion $resolvedVersion -LinkPath $ShortcutPath
 
     Write-Host ""
     Write-Host "Veil installed successfully!" -ForegroundColor Green
