@@ -2,11 +2,59 @@
   <img src="assets/veil-256.png" alt="Veil Logo" width="88" height="88" />
 </p>
 
-# Veil
+<h1 align="center">Veil</h1>
 
-**A pure-Rust Ghost-Surface runtime, AI Agent telemetry dashboard, and composable desktop HUD for Windows (with cross-platform microkernel architecture for macOS & Linux).**
+<p align="center">
+  <strong>A pure-Rust Ghost-Surface runtime, AI Agent telemetry dashboard, and composable desktop HUD for Windows</strong><br/>
+  <em>Keep Claude Code, Codex CLI, Cursor, Gemini CLI, and Computer-Use Agents running uninterrupted behind a live GPU lock screen — while your Remote Desktop &amp; CUA stay 100% unobstructed.</em>
+</p>
 
-Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Use AI agents running uninterrupted while hiding your desktop — and evolved into a clean **Microkernel + 3-Surface Runtime (`Lock`, `Hud`, `Desktop`)** with composable modules, a unified plugin SDK (`veil-sdk`), and official push integrations for Claude Code, Gemini CLI, Cursor, OpenCode, and Codex CLI.
+<p align="center">
+  <img src="assets/showcase/lock-demo.gif" alt="Veil Live Lock Screen Demo — AI Agents, Away Notice Board, Agent Live Stage, Busy Coder Pet, and Event-Driven Cat Paw Overlay" width="900" />
+  <br/>
+  <sub>
+    <strong>Live Lock Screen in action:</strong> AI Agent Fleet climbing in real time · Owner posts an Away Notice · Computer-Use Agent triggers <code>ATTENTION</code> · Busy Coder pixel pet reacts live · Zero-code <code>cat-paw:roamer</code> spatial overlay glides across cards, perches on the exterior border without covering content, and celebrates <code>50/50 TESTS PASSED</code>.
+  </sub>
+</p>
+
+---
+
+## Visual Showcase — Three Composable Surfaces
+
+Veil runs three native GPU (`iced 0.14` + `wgpu`) surfaces from one microkernel and one live State Bus:
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/showcase/lock-modular.png" alt="Modular Lock Screen with Cat Paw Roamer and Busy Coder" width="100%" />
+      <br/>
+      <strong>Lock Surface — Modular Bento + Spatial Overlays</strong><br/>
+      <sub>Mix built-in &amp; plugin modules (<code>builtin:agents</code>, <code>away-notice:banner</code>, <code>builtin:stage</code>, <code>busy-coder:stage</code>) with 60fps <code>[[overlays]]</code> perched cleanly on card borders.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/showcase/lock-cyber-stage.png" alt="Cyber Stage Full-Screen Lock Preset" width="100%" />
+      <br/>
+      <strong>Lock Surface — <code>cyber-stage:lock</code> Preset</strong><br/>
+      <sub>Zero-code declarative cyberpunk command center with glowing neon sparklines, <code>LIVE AGENT CONSOLE</code>, Agent Live Stage, and scrolling marquee ticker.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/showcase/hud-floating.png" alt="Floating Ghost HUD Surface" width="320" />
+      <br/>
+      <strong>HUD Surface — Always-On-Top Floating Glass</strong><br/>
+      <sub>Click-through floating overlay while unlocked with live opacity, free drag/resize edit mode, AI agents, 8 FPS pixel pet, and GPU/CPU metrics.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <img src="assets/showcase/desktop-board.png" alt="Desktop Ambient Board Surface" width="320" />
+      <br/>
+      <strong>Desktop Surface — Ambient Board Behind Windows</strong><br/>
+      <sub>Pinned quietly behind normal windows (<code>HWND_BOTTOM</code>, zero Explorer hacks) displaying Away Notice Board, live agents, and telemetry.</sub>
+    </td>
+  </tr>
+</table>
+
+Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Use AI agents running uninterrupted while hiding your desktop — and evolved into a clean **Microkernel + 3-Surface Runtime (`Lock`, `Hud`, `Desktop`)** with composable modules, full-screen spatial overlays (`[[overlays]]`), open live card geometry (`GET /api/v1/geometry`), a unified plugin SDK (`veil-sdk`), and official push integrations for Claude Code, Gemini CLI, Cursor, OpenCode, and Codex CLI.
 
 ---
 
@@ -37,6 +85,9 @@ Veil/
 │   ├── http-gateway/               # Isolated loopback HTTP/1.1 bridge (127.0.0.1:17420)
 │   ├── system-metrics/             # Host CPU / RAM / Disk telemetry
 │   ├── busy-coder/                 # 8 FPS GPU PixelCanvas programmer pet
+│   ├── away-notice/                # Zero-code Away Notice Board + Control Center GUI form
+│   ├── cat-paw/                    # Zero-code spatial Lock overlays (`cursor` + `roamer`)
+│   ├── cyber-stage/                # Zero-code cyberpunk Lock Screen preset
 │   └── minimal-hud/                # Pure declarative TOML layouts
 └── integrations/                   # Official Agent-side push hooks (Claude Code, Codex, Gemini, Cursor, OpenCode)
 ```
