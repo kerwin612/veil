@@ -1503,7 +1503,7 @@ impl StateHub {
                 .map(|e| evaluate_panel_signals(&e.spec, &g))
                 .collect();
 
-            for (entry, sig) in g.panels.iter_mut().zip(signals.into_iter()) {
+            for (entry, sig) in g.panels.iter_mut().zip(signals) {
                 // Expire finished temporary Z-order overrides.
                 if let Some(until) = entry.temporary_z_until
                     && now >= until
