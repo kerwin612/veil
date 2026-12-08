@@ -20,7 +20,7 @@ Why use Agent-side integrations instead of passive process sniffing alone?
 | **Cursor** | [`cursor/`](cursor/) | `~/.cursor/hooks.json` Agent Hooks | `beforeSubmitPrompt`, `preToolUse`, `postToolUse`, `beforeShellExecution`, `stop` |
 | **OpenCode** | [`opencode/`](opencode/) | `~/.config/opencode/plugins/` Plugin | `session.status`, `session.idle`, `session.error`, `permission.updated`, `tool.execute.before/after` |
 | **Codex CLI** | [`codex-cli/`](codex-cli/) | `~/.codex/config.toml` `notify` | `agent-turn-complete`, approval/error notifications |
-| **Kimi Code (CLI & Desktop)** | [`shared/`](shared/) + Skill | `~/.agents/skills/veil/SKILL.md` + optional `--with-hooks` (`~/.kimi-code/config.toml` `[[hooks]]`) | Native Skill self-reporting + optional lifecycle hooks (plus automatic Windows/WSL2 passive discovery in `agent-radar`) |
+| **Kimi Code (CLI & Desktop)** | [`kimi-code/`](kimi-code/) + [`shared/`](shared/) + Skill | Native `kimi.plugin.json` Hooks, or default `~/.kimi-code/config.toml` `[[hooks]]` | `SessionStart`, prompts/turns, tool success/failure, permission request/result, notifications, subagents/tasks, completion/failure/interrupt, and `SessionEnd` (plus Windows/WSL2 passive discovery in `agent-radar`) |
 | **ZCode (Zhipu AI)** | [`shared/`](shared/) | `~/.zcode/cli/config.json` Hooks + Skill | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd` |
 | **WorkBuddy / CodeBuddy (Tencent)** | [`shared/`](shared/) | `~/.codebuddy/settings.json` / `~/.workbuddy/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
 | **Qoder (Alibaba)** | [`shared/`](shared/) | `~/.qoder/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
@@ -48,7 +48,7 @@ node integrations/install.mjs --agent gemini-cli
 node integrations/install.mjs --agent cursor
 node integrations/install.mjs --agent opencode
 node integrations/install.mjs --agent codex-cli
-node integrations/install.mjs --agent kimi-code        # Skill + passive radar (add --with-hooks for TOML [[hooks]])
+node integrations/install.mjs --agent kimi-code        # Lifecycle hooks + Skill + passive radar (--without-hooks to skip hooks)
 node integrations/install.mjs --agent zcode
 node integrations/install.mjs --agent workbuddy        # or --agent codebuddy
 node integrations/install.mjs --agent qoder
@@ -64,6 +64,16 @@ node integrations/install.mjs --agent all
 ```bash
 claude --plugin-dir /path/to/veil/integrations/claude-code
 ```
+
+### Kimi Code Native Plugin Mode (Alternative)
+`integrations/kimi-code/` is a self-contained native Kimi Code plugin (`kimi.plugin.json` + lifecycle hooks + Veil Skill). Install it from Kimi Code, then reload:
+
+```text
+/plugins install /path/to/veil/integrations/kimi-code
+/plugins reload
+```
+
+The TOML installer and native plugin are alternatives: **do not enable both**, or the same lifecycle event will be reported twice. Existing TOML installations can be brought up to date by rerunning `node integrations/install.mjs --agent kimi-code`; only missing Veil hook events are appended.
 
 ### Environment Variables (Optional)
 - `VEIL_HTTP_URL`: Override Veil's loopback HTTP API address (default: `http://127.0.0.1:17420`).

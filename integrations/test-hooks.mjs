@@ -7,7 +7,9 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -60,6 +62,8 @@ try {
   const cursorHook = path.join(__dirname, "cursor", "veil-cursor-hook.mjs");
   const codexHook = path.join(__dirname, "codex-cli", "veil-codex-notify.mjs");
   const universalHook = path.join(__dirname, "shared", "veil-agent-hook.mjs");
+  const kimiPluginDir = path.join(__dirname, "kimi-code");
+  const kimiHook = path.join(kimiPluginDir, "hooks", "veil-agent-hook.mjs");
 
   // 1. Claude Code lifecycle: PreToolUse -> PermissionRequest -> Stop -> SessionEnd
   await runHook([claudeHook], {
@@ -146,8 +150,8 @@ try {
   });
   await oc.event({ event: { type: "session.idle", properties: { sessionID: "oc1" } } });
 
-  // 6. Universal hook (Kimi Code / ZCode / WorkBuddy / Qoder / Qwen Code / Trae)
-  await runHook([universalHook, "--source", "kimi-code", "--title", "Kimi Code"], {
+  // 6. Native Kimi Code plugin + universal hooks for other domestic agents
+  await runHook([kimiHook, "--source", "kimi-code", "--title", "Kimi Code"], {
     env,
     input: JSON.stringify({
       session_id: "k1",
@@ -156,6 +160,29 @@ try {
       tool_name: "Shell",
       tool_input: { command: "cargo test" },
     }),
+  });
+  await runHook([kimiHook, "--source", "kimi-code", "--title", "Kimi Code"], {
+    env,
+    input: JSON.stringify({
+      session_id: "k1",
+      cwd: "C:/work/veil",
+      hook_event_name: "PermissionRequest",
+      tool_name: "Bash",
+      tool_input: { command: "git push origin main" },
+    }),
+  });
+  await runHook([kimiHook, "--source", "kimi-code", "--title", "Kimi Code"], {
+    env,
+    input: JSON.stringify({
+      session_id: "k1",
+      cwd: "C:/work/veil",
+      hook_event_name: "Stop",
+      response_text: "All Kimi tests passed",
+    }),
+  });
+  await runHook([kimiHook, "--source", "kimi-code", "--title", "Kimi Code"], {
+    env,
+    input: JSON.stringify({ session_id: "k1", cwd: "C:/work/veil", hook_event_name: "SessionEnd" }),
   });
   await runHook([universalHook, "--source", "qoder", "--title", "Qoder"], {
     env,
@@ -174,6 +201,50 @@ try {
       hook_event_name: "Stop",
     }),
   });
+
+  const kimiManifest = JSON.parse(fs.readFileSync(path.join(kimiPluginDir, "kimi.plugin.json"), "utf8"));
+  assert.equal(kimiManifest.name, "veil-telemetry");
+  assert.equal(kimiManifest.skills, "./skills/");
+  assert.ok(fs.existsSync(path.join(kimiPluginDir, "skills", "veil", "SKILL.md")));
+  assert.deepEqual(
+    fs.readFileSync(kimiHook, "utf8"),
+    fs.readFileSync(universalHook, "utf8"),
+    "Native Kimi plugin reporter must stay in sync with the shared reporter",
+  );
+  const requiredKimiEvents = [
+    "SessionStart", "UserPromptSubmit", "TurnStarted", "PreToolUse", "PostToolUse",
+    "PostToolUseFailure", "PermissionRequest", "PermissionResult", "Notification", "TaskStarted",
+    "SubagentStart", "SubagentStop", "Stop", "StopFailure", "Interrupt", "SessionEnd",
+  ];
+  assert.deepEqual(kimiManifest.hooks.map((hook) => hook.event), requiredKimiEvents);
+  for (const hook of kimiManifest.hooks) {
+    assert.equal(hook.timeout, 3);
+    assert.ok(hook.command.includes("node ./hooks/veil-agent-hook.mjs"));
+  }
+
+  const installerHome = fs.mkdtempSync(path.join(os.tmpdir(), "veil-kimi-installer-"));
+  try {
+    fs.mkdirSync(path.join(installerHome, ".kimi-code"), { recursive: true });
+    fs.writeFileSync(
+      path.join(installerHome, ".kimi-code", "config.toml"),
+      'default_model = "test"\n\n[[hooks]]\nevent = "PreToolUse"\ncommand = "existing-hook"\n',
+    );
+    const installerEnv = { ...env, HOME: installerHome, USERPROFILE: installerHome };
+    await runHook([path.join(__dirname, "install.mjs"), "--agent", "kimi-code"], { env: installerEnv });
+    await runHook([path.join(__dirname, "install.mjs"), "--agent", "kimi-code"], { env: installerEnv });
+    const installedConfig = fs.readFileSync(path.join(installerHome, ".kimi-code", "config.toml"), "utf8");
+    assert.ok(installedConfig.includes('command = "existing-hook"'));
+    assert.equal((installedConfig.match(/\[\[hooks\]\]/g) || []).length, requiredKimiEvents.length + 1);
+    const installedBlocks = installedConfig.split(/\n(?=\[\[hooks\]\])/);
+    for (const event of requiredKimiEvents) {
+      assert.equal(installedBlocks.filter((block) =>
+        block.includes("veil-agent-hook.mjs") && new RegExp(`event\\s*=\\s*"${event}"`).test(block),
+      ).length, 1);
+    }
+    assert.ok(fs.existsSync(path.join(installerHome, ".veil", "integrations", "kimi-code", "veil-agent-hook.mjs")));
+  } finally {
+    fs.rmSync(installerHome, { recursive: true, force: true });
+  }
 
   const agentStates = received
     .filter((r) => r.url === "/api/v1/agents")
@@ -207,6 +278,12 @@ try {
   assert.ok(agentStates.includes("opencode-oc1:waiting_attention"));
   assert.ok(agentStates.includes("opencode-oc1:done"));
   assert.ok(agentStates.includes("kimi-code-k1:running"));
+  assert.ok(agentStates.includes("kimi-code-k1:waiting_attention"));
+  assert.ok(agentStates.includes("kimi-code-k1:done"));
+  assert.ok(stageKeys.includes("kimi-code-k1:ATTENTION"));
+  assert.ok(stageKeys.includes("kimi-code-k1:DONE"));
+  assert.ok(rpcs.includes("remove_agent:kimi-code-k1"));
+  assert.ok(rpcs.includes("remove_channel:terminal/kimi-code-k1"));
   assert.ok(agentStates.includes("qoder-q1:waiting_attention"));
   assert.ok(agentStates.includes("zcode-z1:done"));
   assert.ok(stageKeys.includes("qoder-q1:ATTENTION"));
