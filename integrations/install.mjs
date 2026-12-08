@@ -36,18 +36,21 @@ function parseArgs() {
   const args = process.argv.slice(2);
   let agent = null;
   let withHooks = true;
+  let forceHooks = false;
   for (let i = 0; i < args.length; i++) {
     if ((args[i] === "--agent" || args[i] === "-a") && args[i + 1]) {
       agent = args[++i].toLowerCase();
     } else if (args[i] === "--with-hooks") {
       withHooks = true;
+      forceHooks = true;
     } else if (args[i] === "--without-hooks" || args[i] === "--skill-only") {
       withHooks = false;
+      forceHooks = false;
     } else if (!args[i].startsWith("-") && !agent) {
       agent = args[i].toLowerCase();
     }
   }
-  return { agent: agent || "all", withHooks };
+  return { agent: agent || "all", withHooks, forceHooks };
 }
 
 function ensureDir(dir) {
@@ -137,20 +140,38 @@ function wireClaudeStyleJsonHooks(settingsPath, agentSlug, displayTitle, extraRo
   return scriptPath;
 }
 
-function installKimiCode(withHooks = true) {
+function installKimiCode(withHooks = true, forceHooks = false) {
   // Always install the Veil Skill to Kimi's native skill discovery paths (`~/.agents/skills/veil/SKILL.md`
-  // confirmed in Issue #7, plus `~/.kimi-code/skills/veil/SKILL.md`), and stage the hook script.
+  // confirmed in Issue #7, plus `~/.kimi-code/skills/veil/SKILL.md` / `~/.kimi/skills/veil/SKILL.md`),
+  // and stage the hook script.
   const sharedSkill = copySkill(path.join(HOME, ".agents", "skills", "veil"));
-  const kimiSkill = copySkill(path.join(HOME, ".kimi-code", "skills", "veil"));
+  const kimiCodeDir = path.join(HOME, ".kimi-code");
+  const kimiLegacyDir = path.join(HOME, ".kimi");
+  const hasKimiCode = fs.existsSync(kimiCodeDir);
+  const hasKimiLegacy = fs.existsSync(kimiLegacyDir);
+  const targetDirs = [];
+  if (hasKimiCode || !hasKimiLegacy) targetDirs.push(kimiCodeDir);
+  if (hasKimiLegacy) targetDirs.push(kimiLegacyDir);
+
   const scriptPath = installSharedHookScript("kimi-code");
   if (sharedSkill) console.log(`[OK] Kimi Code universal Skill installed -> ${sharedSkill}`);
-  if (kimiSkill) console.log(`[OK] Kimi Code Skill installed -> ${kimiSkill}`);
+  for (const dir of targetDirs) {
+    const kimiSkill = copySkill(path.join(dir, "skills", "veil"));
+    if (kimiSkill) console.log(`[OK] Kimi Code Skill installed -> ${kimiSkill}`);
+  }
+
+  const nativePluginInstalled = targetDirs.some((dir) =>
+    fs.existsSync(path.join(dir, "plugins", "veil-telemetry", "kimi.plugin.json")),
+  );
+  if (withHooks && nativePluginInstalled && !forceHooks) {
+    console.log(
+      `[INFO] Native Kimi Code plugin (veil-telemetry) is already installed — skipping TOML [[hooks]] to avoid duplicate telemetry (pass --with-hooks to force).`,
+    );
+    return;
+  }
 
   if (withHooks) {
     const normalized = scriptPath.replace(/\\/g, "/");
-    const cfgPath = path.join(HOME, ".kimi-code", "config.toml");
-    ensureDir(path.dirname(cfgPath));
-    let content = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
     const events = [
       "SessionStart",
       "UserPromptSubmit",
@@ -169,22 +190,35 @@ function installKimiCode(withHooks = true) {
       "Interrupt",
       "SessionEnd",
     ];
-    const blocks = content.split(/\n(?=\[\[hooks\]\])/);
-    const missing = events.filter((event) => !blocks.some((block) =>
-      block.includes("veil-agent-hook.mjs") && new RegExp(`event\\s*=\\s*"${event}"`).test(block),
-    ));
-    if (missing.length) {
-      backupFile(cfgPath);
-      const additions = missing
-        .map(
-          (ev) =>
-            `[[hooks]]\nevent = "${ev}"\ncommand = "node \\"${normalized}\\" --source kimi-code --title \\"Kimi Code\\""\ntimeout = 3\n`,
-        )
-        .join("\n");
-      content = content.trimEnd().length > 0 ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${additions}` : `# Veil live session telemetry\n${additions}`;
-      fs.writeFileSync(cfgPath, content, "utf8");
+    for (const dir of targetDirs) {
+      const cfgPath = path.join(dir, "config.toml");
+      ensureDir(path.dirname(cfgPath));
+      let content = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
+      const blocks = content.split(/\r?\n(?=\[\[hooks\]\])/);
+      const missing = events.filter(
+        (event) =>
+          !blocks.some(
+            (block) =>
+              block.includes("veil-agent-hook.mjs") &&
+              new RegExp(`event\\s*=\\s*"${event}"`).test(block),
+          ),
+      );
+      if (missing.length) {
+        backupFile(cfgPath);
+        const additions = missing
+          .map(
+            (ev) =>
+              `[[hooks]]\nevent = "${ev}"\ncommand = "node \\"${normalized}\\" --source kimi-code --title \\"Kimi Code\\""\ntimeout = 3\n`,
+          )
+          .join("\n");
+        content =
+          content.trimEnd().length > 0
+            ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${additions}`
+            : `# Veil live session telemetry\n${additions}`;
+        fs.writeFileSync(cfgPath, content, "utf8");
+      }
+      console.log(`[OK] Kimi Code [[hooks]] installed -> ${cfgPath}`);
     }
-    console.log(`[OK] Kimi Code [[hooks]] installed -> ${cfgPath}`);
   } else {
     console.log(`[INFO] Kimi Code Skill + passive discovery installed; lifecycle hooks skipped by --without-hooks.`);
   }
@@ -428,7 +462,7 @@ async function checkVeilHealth() {
 }
 
 async function main() {
-  const { agent, withHooks } = parseArgs();
+  const { agent, withHooks, forceHooks } = parseArgs();
   const installers = {
     "claude-code": installClaudeCode,
     claude: installClaudeCode,
@@ -438,8 +472,8 @@ async function main() {
     opencode: installOpenCode,
     "codex-cli": installCodexCli,
     codex: installCodexCli,
-    "kimi-code": () => installKimiCode(withHooks),
-    kimi: () => installKimiCode(withHooks),
+    "kimi-code": () => installKimiCode(withHooks, forceHooks),
+    kimi: () => installKimiCode(withHooks, forceHooks),
     zcode: installZCode,
     workbuddy: installWorkBuddy,
     codebuddy: installWorkBuddy,
@@ -474,7 +508,7 @@ async function main() {
       installed++;
     }
     if (fs.existsSync(path.join(HOME, ".kimi-code")) || fs.existsSync(path.join(HOME, ".kimi"))) {
-      installKimiCode(withHooks);
+      installKimiCode(withHooks, forceHooks);
       installed++;
     }
     if (fs.existsSync(path.join(HOME, ".zcode"))) {

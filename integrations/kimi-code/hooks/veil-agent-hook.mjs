@@ -181,10 +181,15 @@ async function main() {
     case "UserPromptSubmit":
     case "TurnStarted":
     case "TaskStarted":
-    case "SubagentStart":
       status = "running";
       step = ev.prompt ? `Prompt: ${truncate(ev.prompt, 84)}` : "Reasoning on user prompt...";
       break;
+    case "SubagentStart": {
+      status = "running";
+      const subLabel = truncate(ev.subagent_name || ev.agent_type || ev.description || ev.prompt || "", 72);
+      step = subLabel ? `Subagent running: ${subLabel}` : "Subagent task running...";
+      break;
+    }
     case "PreToolUse":
       if (toolName === "AskUserQuestion") {
         status = "waiting_attention";
@@ -214,10 +219,14 @@ async function main() {
       logLevel = "warn";
       logMessage = `${title} needs approval for ${toolSummary}`;
       break;
-    case "PermissionResult":
+    case "PermissionResult": {
       status = "running";
-      step = "Permission response received · continuing";
+      const denied =
+        ev.approved === false ||
+        /deny|denied|reject|cancel/i.test(String(ev.decision || ev.result || ""));
+      step = denied ? "Permission denied · adjusting plan" : "Permission approved · continuing";
       break;
+    }
     case "Notification": {
       const ntype = String(ev.notification_type || ev.type || "");
       const msg = truncate(ev.message || ev.title || "Needs your attention", 90);
@@ -238,13 +247,16 @@ async function main() {
       step = msg;
       break;
     }
+    case "SubagentStop": {
+      status = "running";
+      const subLabel = truncate(ev.subagent_name || ev.agent_type || "", 56);
+      step = subLabel ? `Subagent finished (${subLabel}) · continuing` : "Subagent task finished · continuing";
+      break;
+    }
     case "Stop":
-    case "SubagentStop":
       status = "done";
       progress = 100.0;
-      step = eventName === "SubagentStop"
-        ? "Subagent task finished"
-        : truncate(ev.response_text || "Turn complete · awaiting next prompt", 110);
+      step = truncate(ev.response_text || "Turn complete · awaiting next prompt", 110);
       logLevel = "success";
       logMessage = `${title} finished turn`;
       break;
@@ -297,6 +309,13 @@ async function main() {
         },
         ttl_secs: 240,
       }),
+    );
+  }
+
+  if (eventName === "PermissionResult") {
+    tasks.push(
+      postJson("/api/v1/rpc", { type: "remove_channel", namespace: "stage", key: agentId }),
+      postJson("/api/v1/rpc", { type: "remove_channel", namespace: "notice", key: agentId }),
     );
   }
 

@@ -193,6 +193,14 @@ async function main() {
       logLevel = "warn";
       logMessage = `${title} needs approval for ${toolSummary}`;
       break;
+    case "PermissionResult": {
+      status = "running";
+      const denied =
+        ev.approved === false ||
+        /deny|denied|reject|cancel/i.test(String(ev.decision || ev.result || ""));
+      step = denied ? "Permission denied · adjusting plan" : "Permission approved · continuing";
+      break;
+    }
     case "Notification": {
       const ntype = String(ev.notification_type || "");
       const msg = truncate(ev.message || ev.title || "Needs your attention", 90);
@@ -210,11 +218,14 @@ async function main() {
       step = msg;
       break;
     }
-    case "Stop":
     case "SubagentStop":
+      status = "running";
+      step = "Subagent task finished · continuing";
+      break;
+    case "Stop":
       status = "done";
       progress = 100.0;
-      step = eventName === "SubagentStop" ? "Subagent task finished" : "Turn complete · awaiting next prompt";
+      step = truncate(ev.response_text || "Turn complete · awaiting next prompt", 110);
       logLevel = "success";
       logMessage = `${title} finished turn`;
       break;
@@ -261,6 +272,13 @@ async function main() {
           tone: status === "waiting_attention" ? "warn" : eventName === "PostToolUseFailure" ? "danger" : "info",
         },
       }),
+    );
+  }
+
+  if (eventName === "PermissionResult") {
+    tasks.push(
+      postJson("/api/v1/rpc", { type: "remove_channel", namespace: "stage", key: agentId }),
+      postJson("/api/v1/rpc", { type: "remove_channel", namespace: "notice", key: agentId }),
     );
   }
 

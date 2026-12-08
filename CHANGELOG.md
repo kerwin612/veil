@@ -4,11 +4,21 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-08
+
 ### Added
-- **Native Kimi Code Plugin & Default Lifecycle Telemetry**:
-  - Added self-contained `integrations/kimi-code/kimi.plugin.json` with native lifecycle hooks and the Veil Skill, covering session/turn starts, prompts, tool success/failure, permission request/result, notifications, tasks, subagents, completion/failure/interrupt, and session cleanup.
-  - `integrations/install.mjs --agent kimi-code` now installs TOML lifecycle hooks by default (opt out with `--without-hooks` or `--skill-only`), upgrades older Veil hook configurations idempotently, and preserves unrelated Kimi hooks.
-  - Kimi `Stop` events now surface the final response text, while permission results and subagent activity resume accurate live status.
+- **Native Kimi Code Plugin & Default Lifecycle Telemetry** (#8):
+  - Added self-contained `integrations/kimi-code/kimi.plugin.json` with 16 native lifecycle hooks and the bundled Veil Skill, covering session/turn starts, prompts, tool success/failure, permission request/result, notifications, tasks, subagents, completion/failure/interrupt, and session cleanup.
+  - `integrations/install.mjs --agent kimi-code` now installs TOML lifecycle hooks by default (opt out with `--without-hooks` or `--skill-only`), supports both `~/.kimi-code/` and `~/.kimi/`, upgrades older Veil hook configurations idempotently (CRLF-safe), preserves unrelated Kimi hooks, and automatically skips TOML hooks when the native `veil-telemetry` plugin is already installed to prevent duplicate telemetry.
+  - Kimi `Stop` events now surface `response_text`, while `PermissionResult` and `SubagentStart` / `SubagentStop` accurately track live status.
+
+### Fixed
+- **Subagent & Permission Lifecycle Accuracy** (`integrations/shared/veil-agent-hook.mjs`, `integrations/kimi-code/hooks/veil-agent-hook.mjs`, `integrations/claude-code/hooks/veil-claude-hook.mjs`):
+  - `SubagentStop` now keeps the parent session in `running` state (`Subagent task finished · continuing`) instead of prematurely marking the parent session `done` (`100%`).
+  - `PermissionResult` now distinguishes approved vs. denied responses and immediately clears stale `ATTENTION` spotlight Stage/Notice channels instead of leaving them lingering for 240s.
+  - `SessionEnd` now clears the `terminal` channel cleanly alongside `agent`, `stage`, and `notice`.
+- **Rust 1.100 Lint & Manifest Cleanliness**:
+  - Satisfied Rust 1.100 `clippy::useless_conversion` in `veil-core/src/hub.rs` and inherited `[workspace.package]` metadata in `crates/veil/Cargo.toml` to eliminate `cargo::unused_workspace_package_fields` warnings.
 
 ## [0.3.0] - 2026-12-08
 

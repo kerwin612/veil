@@ -176,6 +176,33 @@ try {
     input: JSON.stringify({
       session_id: "k1",
       cwd: "C:/work/veil",
+      hook_event_name: "PermissionResult",
+      approved: true,
+    }),
+  });
+  await runHook([kimiHook, "--source", "kimi-code", "--title", "Kimi Code"], {
+    env,
+    input: JSON.stringify({
+      session_id: "k1",
+      cwd: "C:/work/veil",
+      hook_event_name: "SubagentStart",
+      subagent_name: "code-reviewer",
+    }),
+  });
+  await runHook([kimiHook, "--source", "kimi-code", "--title", "Kimi Code"], {
+    env,
+    input: JSON.stringify({
+      session_id: "k1",
+      cwd: "C:/work/veil",
+      hook_event_name: "SubagentStop",
+      subagent_name: "code-reviewer",
+    }),
+  });
+  await runHook([kimiHook, "--source", "kimi-code", "--title", "Kimi Code"], {
+    env,
+    input: JSON.stringify({
+      session_id: "k1",
+      cwd: "C:/work/veil",
       hook_event_name: "Stop",
       response_text: "All Kimi tests passed",
     }),
@@ -211,6 +238,11 @@ try {
     fs.readFileSync(universalHook, "utf8"),
     "Native Kimi plugin reporter must stay in sync with the shared reporter",
   );
+  assert.deepEqual(
+    fs.readFileSync(path.join(kimiPluginDir, "skills", "veil", "SKILL.md"), "utf8"),
+    fs.readFileSync(path.join(__dirname, "skills", "veil", "SKILL.md"), "utf8"),
+    "Native Kimi plugin SKILL.md must stay in sync with the canonical Veil SKILL.md",
+  );
   const requiredKimiEvents = [
     "SessionStart", "UserPromptSubmit", "TurnStarted", "PreToolUse", "PostToolUse",
     "PostToolUseFailure", "PermissionRequest", "PermissionResult", "Notification", "TaskStarted",
@@ -242,6 +274,23 @@ try {
       ).length, 1);
     }
     assert.ok(fs.existsSync(path.join(installerHome, ".veil", "integrations", "kimi-code", "veil-agent-hook.mjs")));
+
+    // Verify native plugin detection avoids duplicate TOML hook installation by default
+    const nativePluginHome = fs.mkdtempSync(path.join(os.tmpdir(), "veil-kimi-native-guard-"));
+    try {
+      const nativeDir = path.join(nativePluginHome, ".kimi-code", "plugins", "veil-telemetry");
+      fs.mkdirSync(nativeDir, { recursive: true });
+      fs.writeFileSync(path.join(nativeDir, "kimi.plugin.json"), '{"name":"veil-telemetry"}\n');
+      const guardEnv = { ...env, HOME: nativePluginHome, USERPROFILE: nativePluginHome };
+      await runHook([path.join(__dirname, "install.mjs"), "--agent", "kimi-code"], { env: guardEnv });
+      assert.equal(
+        fs.existsSync(path.join(nativePluginHome, ".kimi-code", "config.toml")),
+        false,
+        "Installer must skip TOML hooks when native veil-telemetry plugin is already installed",
+      );
+    } finally {
+      fs.rmSync(nativePluginHome, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(installerHome, { recursive: true, force: true });
   }
@@ -280,9 +329,18 @@ try {
   assert.ok(agentStates.includes("kimi-code-k1:running"));
   assert.ok(agentStates.includes("kimi-code-k1:waiting_attention"));
   assert.ok(agentStates.includes("kimi-code-k1:done"));
+  assert.equal(
+    agentStates.filter((s) => s === "kimi-code-k1:done").length,
+    1,
+    "SubagentStop must keep parent session running rather than firing a premature done state",
+  );
   assert.ok(stageKeys.includes("kimi-code-k1:ATTENTION"));
   assert.ok(stageKeys.includes("kimi-code-k1:DONE"));
   assert.ok(rpcs.includes("remove_agent:kimi-code-k1"));
+  assert.ok(
+    rpcs.filter((r) => r === "remove_channel:stage/kimi-code-k1").length >= 2,
+    "PermissionResult and SessionEnd must clear stale stage spotlight channels",
+  );
   assert.ok(rpcs.includes("remove_channel:terminal/kimi-code-k1"));
   assert.ok(agentStates.includes("qoder-q1:waiting_attention"));
   assert.ok(agentStates.includes("zcode-z1:done"));
