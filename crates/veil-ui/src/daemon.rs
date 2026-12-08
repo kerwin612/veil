@@ -2226,6 +2226,15 @@ impl VeilDaemon {
                 ));
                 Task::none()
             }
+            ManagerAction::ResetPermissions => {
+                let _ = self.backend.reset_permissions();
+                self.permissions = self.backend.check_permissions();
+                self.manager_form.notice = Some((
+                    "Cleared stale macOS privacy cache (`tccutil reset`) and re-opened Privacy & Security — please toggle Veil ON again.".into(),
+                    false,
+                ));
+                Task::none()
+            }
             ManagerAction::RecheckPermissions => {
                 self.permissions = self.backend.check_permissions();
                 if self.permissions.all_granted {

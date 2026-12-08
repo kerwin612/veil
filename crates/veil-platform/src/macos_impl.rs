@@ -486,6 +486,39 @@ fn prompt_accessibility_permission() {
     }
 }
 
+unsafe extern "C" fn probe_event_tap_callback(
+    _proxy: CGEventTapProxy,
+    _event_type: u32,
+    event: CGEventRef,
+    _user_info: *mut c_void,
+) -> CGEventRef {
+    event
+}
+
+/// Non-intrusive 1-shot probe verifying whether macOS already permits creating an active HID
+/// `CGEventTap`. Called only after `AXIsProcessTrusted()` is already true so it never spawns
+/// surprise prompts, and prevents stale per-process `CGPreflightListenEventAccess()` caches
+/// from blocking Ghost Lock unnecessarily.
+fn probe_active_event_tap_allowed() -> bool {
+    unsafe {
+        let tap = CGEventTapCreate(
+            K_CG_HID_EVENT_TAP,
+            K_CG_HEAD_INSERT_EVENT_TAP,
+            K_CG_EVENT_TAP_OPTION_DEFAULT,
+            1u64 << K_CG_EVENT_KEY_DOWN,
+            probe_event_tap_callback,
+            null_mut(),
+        );
+        if tap.is_null() {
+            false
+        } else {
+            CFMachPortInvalidate(tap);
+            CFRelease(tap);
+            true
+        }
+    }
+}
+
 fn open_macos_privacy_pane(pane: &str) {
     let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
     let _ = Command::new("open").arg(url).spawn();
@@ -513,7 +546,9 @@ impl PlatformBackend for MacOsBackend {
 
     fn check_permissions(&self) -> PlatformPermissionStatus {
         let accessibility = unsafe { AXIsProcessTrusted() };
-        let input_monitoring = unsafe { CGPreflightListenEventAccess() };
+        let preflight_listen = unsafe { CGPreflightListenEventAccess() };
+        let input_monitoring =
+            preflight_listen || (accessibility && probe_active_event_tap_allowed());
         let all_granted = accessibility && input_monitoring;
         let guidance = if all_granted {
             None
@@ -525,10 +560,15 @@ impl PlatformBackend for MacOsBackend {
             if !input_monitoring {
                 missing.push("Input Monitoring");
             }
-            Some(format!(
+            let launched_from_shell = unsafe { libc::getppid() != 1 };
+            let mut msg = format!(
                 "Grant {} in macOS System Settings → Privacy & Security so Veil can intercept physical input during Lock Screen.",
                 missing.join(" & ")
-            ))
+            );
+            if !accessibility && launched_from_shell {
+                msg.push_str(" Note: Veil appears to be launched from a terminal/parent app — launch /Applications/Veil.app directly (or run `open -a /Applications/Veil.app`) so macOS matches Veil's own permission.");
+            }
+            Some(msg)
         };
         PlatformPermissionStatus {
             all_granted,
@@ -539,6 +579,16 @@ impl PlatformBackend for MacOsBackend {
     }
 
     fn open_permission_settings(&self) -> Result<(), PlatformError> {
+        self.request_permission(PermissionKind::AllMissing)
+    }
+
+    fn reset_permissions(&self) -> Result<(), PlatformError> {
+        let _ = Command::new("tccutil")
+            .args(["reset", "Accessibility", "io.veil-rs.veil"])
+            .status();
+        let _ = Command::new("tccutil")
+            .args(["reset", "ListenEvent", "io.veil-rs.veil"])
+            .status();
         self.request_permission(PermissionKind::AllMissing)
     }
 
@@ -949,8 +999,8 @@ impl PlatformBackend for MacOsBackend {
         mode: LockMode,
         tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
     ) -> Result<Box<dyn InputGateGuard>, PlatformError> {
-        let perms = self.check_permissions();
-        if !perms.all_granted {
+        if !unsafe { AXIsProcessTrusted() } {
+            let perms = self.check_permissions();
             return Err(PlatformError::HookInitFailed(
                 perms.guidance.unwrap_or_else(|| {
                     "Grant Accessibility & Input Monitoring in macOS System Settings".into()

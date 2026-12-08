@@ -220,6 +220,12 @@ pub trait PlatformBackend: Send + Sync {
         self.open_permission_settings()
     }
 
+    /// Clear stale cached OS privacy permissions (e.g. macOS `tccutil reset` after upgrading an
+    /// ad-hoc signed bundle) and immediately re-prompt for authorization.
+    fn reset_permissions(&self) -> Result<(), PlatformError> {
+        self.open_permission_settings()
+    }
+
     /// Bring the application process to the foreground (critical on macOS when opening windows from
     /// the Menu Bar status item while another app is active).
     fn activate_app(&self) {}

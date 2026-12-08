@@ -220,6 +220,7 @@ pub enum ManagerAction {
     ClearCompletedAgents,
     ClearLogs,
     RequestPermission(PermissionKind),
+    ResetPermissions,
     RecheckPermissions,
     DismissNotice,
     Noop,
@@ -1194,6 +1195,9 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 })
         };
 
+        let perm_subtitle = data.permissions.guidance.as_deref().unwrap_or(
+            "Approve Veil in System Settings → Privacy & Security so Ghost Lock can intercept physical keyboard/mouse input while letting AI agents run unobstructed.",
+        );
         let perm_card = container(
             column![
                 row![
@@ -1204,6 +1208,12 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                         .color(pal.text),
                     space().width(Length::Fill),
                     styled_button(
+                        "Reset Stale Entry",
+                        ButtonTone::Secondary,
+                        pal,
+                        ManagerAction::ResetPermissions,
+                    ),
+                    styled_button(
                         "Re-check",
                         ButtonTone::Ghost,
                         pal,
@@ -1213,9 +1223,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .width(Length::Fill),
-                text(
-                    "Approve Veil in System Settings → Privacy & Security so Ghost Lock can intercept physical keyboard/mouse input while letting AI agents run unobstructed."
-                )
+                text(perm_subtitle)
                 .size(12)
                 .color(pal.text_secondary),
                 perm_row(
@@ -1233,7 +1241,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                     PermissionKind::InputMonitoring,
                 ),
                 text(
-                    "Status refreshes automatically once enabled. macOS may require relaunching Veil after enabling Input Monitoring."
+                    "Already toggled ON in System Settings? Click `Reset Stale Entry` to clear cached signatures from earlier builds, then approve Veil again. Status refreshes automatically."
                 )
                 .size(11)
                 .color(pal.text_muted),

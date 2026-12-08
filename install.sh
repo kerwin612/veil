@@ -88,8 +88,19 @@ if [[ "$PLATFORM" == "macos" ]]; then
   pkill -x veil 2>/dev/null || true
   rm -rf "$APP_DST"
   cp -R "$EXTRACT_DIR/Veil.app" "$APP_DST"
-  # Remove quarantine attribute if downloaded via curl/browser & refresh Launchpad/Finder icon cache
+  # Remove quarantine attribute if downloaded via curl/browse
   xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
+  # Ensure a coherent bundle signature exists for macOS TCC permission binding
+  if command -v codesign >/dev/null 2>&1; then
+    codesign --verify --deep --strict "$APP_DST" >/dev/null 2>&1 || codesign --force --deep --sign - "$APP_DST" >/dev/null 2>&1 || true
+  fi
+  # Clear stale ad-hoc TCC entries from previous Veil builds so System Settings does not show
+  # a ghost "ON" toggle bound to a deleted binary's CDHash.
+  if command -v tccutil >/dev/null 2>&1; then
+    tccutil reset Accessibility io.veil-rs.veil >/dev/null 2>&1 || true
+    tccutil reset ListenEvent io.veil-rs.veil >/dev/null 2>&1 || true
+  fi
+  # Refresh Launchpad/Finder icon cache
   touch "$APP_DST"
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_DST" >/dev/null 2>&1 || true
 
@@ -99,14 +110,35 @@ if [[ "$PLATFORM" == "macos" ]]; then
     mkdir -p "$HOME/.local/bin"
     BIN_LINK="$HOME/.local/bin/veil"
   fi
-  ln -sf "$APP_DST/Contents/MacOS/veil" "$BIN_LINK"
+  # Install a smart CLI wrapper instead of a raw symlink: launching GUI (`veil` or `veil daemon`)
+  # delegates to LaunchServices (`open -a Veil.app`) so macOS attributes TCC permissions to
+  # Veil.app (`io.veil-rs.veil`) rather than the calling Terminal / IDE process.
+  rm -f "$BIN_LINK"
+  cat > "$BIN_LINK" <<EOF
+#!/usr/bin/env bash
+APP_BUNDLE="$APP_DST"
+if [[ \$# -eq 0 ]]; then
+  exec open -a "\$APP_BUNDLE"
+elif [[ "\$1" == "daemon" ]]; then
+  shift
+  if [[ \$# -eq 0 ]]; then
+    exec open -a "\$APP_BUNDLE"
+  else
+    exec open -a "\$APP_BUNDLE" --args daemon "\$@"
+  fi
+else
+  exec "\$APP_BUNDLE/Contents/MacOS/veil" "\$@"
+fi
+EOF
+  chmod +x "$BIN_LINK"
 
   echo "[4/4] Veil installed successfully on macOS!"
   echo "  App Bundle  : $APP_DST"
-  echo "  CLI Symlink : $BIN_LINK"
-  echo "  Launch App  : open \"$APP_DST\""
+  echo "  CLI Wrapper : $BIN_LINK"
+  echo "  Launch App  : open \"$APP_DST\"   (or simply run: veil)"
   echo "  Verify CLI  : veil doctor"
   echo "  Agent Hooks : node \"$APP_DST/Contents/Resources/integrations/install.mjs\" --agent all"
+  echo "  Note        : Previous ad-hoc Accessibility/Input Monitoring cache was reset cleanly; re-approve Veil on first lock."
 else
   INSTALL_DIR="$HOME/.local/share/veil"
   BIN_DIR="$HOME/.local/bin"

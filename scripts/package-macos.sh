@@ -151,6 +151,20 @@ stage_plugin "cyber-stage"    "" "layouts"
 cp -R "$REPO_ROOT/integrations" "$APP/Contents/Resources/integrations"
 rm -f "$APP/Contents/Resources/integrations/test-hooks.mjs"
 
+# Apply coherent ad-hoc bundle code signature so macOS TCC (Accessibility / Input Monitoring)
+# can reliably identify and bind permissions to io.veil-rs.veil.
+if command -v codesign >/dev/null 2>&1; then
+  echo "Signing bundled plugins and Veil.app (ad-hoc bundle signature)..."
+  for bin in "$APP/Contents/Resources/plugins"/*/*; do
+    if [[ -f "$bin" && -x "$bin" ]]; then
+      codesign --force --sign - "$bin"
+    fi
+  done
+  codesign --force --sign - "$APP/Contents/MacOS/veil"
+  codesign --force --sign - "$APP"
+  codesign --verify --deep --strict --verbose=1 "$APP"
+fi
+
 cp "$REPO_ROOT/README.md" "$STAGE/"
 cp "$REPO_ROOT/LICENSE-MIT" "$STAGE/"
 cp "$REPO_ROOT/LICENSE-APACHE" "$STAGE/"

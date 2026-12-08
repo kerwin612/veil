@@ -4,6 +4,18 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-08
+
+### Fixed (macOS TCC Accessibility Reliability)
+- **Coherent macOS `.app` Bundle Code Signing (`scripts/package-macos.sh`)**:
+  - Signed all bundled plugin executables, `Veil.app/Contents/MacOS/veil`, and `Veil.app` itself with `codesign --force --sign -` followed by `codesign --verify --deep --strict`, ensuring macOS TCC can reliably match and trust `io.veil-rs.veil`.
+- **Automatic Stale TCC Cache Cleanup & Smart LaunchServices CLI Wrapper (`install.sh`)**:
+  - On macOS upgrades, `install.sh` now automatically runs `tccutil reset Accessibility io.veil-rs.veil` and `tccutil reset ListenEvent io.veil-rs.veil` to clear ghost "already ON" toggles bound to older ad-hoc build CDHashes.
+  - Replaced the raw macOS CLI symlink (`/usr/local/bin/veil`) with a LaunchServices-aware wrapper script so running `veil` or `veil daemon` from a terminal launches `/Applications/Veil.app` via `open -a` under Veil's own bundle identity instead of inheriting Terminal/IDE TCC attribution.
+- **Live Active EventTap Probe, Terminal Launch Diagnostics & One-Click Reset (`macos_impl.rs`, `manager.rs`, `daemon.rs`)**:
+  - Added a non-intrusive 1-shot `CGEventTapCreate` probe once `AXIsProcessTrusted()` is granted so stale per-process `CGPreflightListenEventAccess()` caches never falsely block Ghost Lock.
+  - Added parent-process diagnostics when Veil is launched outside `launchd`/`Veil.app`, plus a one-click **`Reset Stale Entry`** button in Control Center's Permissions card (`tccutil reset` + fresh system prompt).
+
 ## [0.4.1] - 2026-12-08
 
 ### Fixed & Improved (Native macOS Polish)
