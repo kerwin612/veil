@@ -144,12 +144,39 @@ impl VeilTheme {
         }
     }
 
+    /// Crisp editorial daylight theme — airy alabaster canvas, pure white cards, sapphire cobalt accents.
+    pub fn daylight() -> Self {
+        Self {
+            name: "daylight".into(),
+            bg_primary: "#F4F6FA".into(),
+            bg_surface: "#FFFFFF".into(),
+            bg_surface_elevated: "#EDF1F8".into(),
+            border_subtle: "#CBD5E1".into(),
+            text_primary: "#0F172A".into(),
+            text_secondary: "#475569".into(),
+            text_muted: "#64748B".into(),
+            accent: "#2563EB".into(),
+            info: "#0284C7".into(),
+            success: "#059669".into(),
+            warn: "#D97706".into(),
+            danger: "#DC2626".into(),
+            card_radius: 14.0,
+        }
+    }
+
+    /// Returns true when the theme's primary canvas is light (luminance > 0.55).
+    pub fn is_light(&self) -> bool {
+        let c = self.bg_primary_rgba();
+        (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) > 0.55
+    }
+
     /// Resolve a preset name or custom TOML file path.
     pub fn resolve(spec: &str, default_theme_file: Option<&Path>) -> Self {
         match spec.to_ascii_lowercase().as_str() {
             "obsidian" => Self::obsidian(),
             "aurora" => Self::aurora(),
             "amber" => Self::amber(),
+            "daylight" | "light" => Self::daylight(),
             _ => {
                 let candidate = Path::new(spec);
                 let path = if candidate.exists() {

@@ -5,7 +5,7 @@
 <h1 align="center">Veil</h1>
 
 <p align="center">
-  <strong>A pure-Rust Ghost-Surface runtime, AI Agent telemetry dashboard, and composable desktop HUD for Windows</strong><br/>
+  <strong>A pure-Rust Ghost-Surface runtime, AI Agent telemetry dashboard, and programmable Panel platform for Windows</strong><br/>
   <em>Keep Claude Code, Codex CLI, Cursor, Gemini CLI, and Computer-Use Agents running uninterrupted behind a live GPU lock screen — while your Remote Desktop &amp; CUA stay 100% unobstructed.</em>
 </p>
 
@@ -19,9 +19,9 @@
 
 ---
 
-## Visual Showcase — Three Composable Surfaces
+## Visual Showcase — Two Core Primitives: Lock Screen & Multi-Instance Panels
 
-Veil runs three native GPU (`iced 0.14` + `wgpu`) surfaces from one microkernel and one live State Bus:
+Veil runs two orthogonal native GPU (`iced 0.14` + `wgpu`) surface primitives from one microkernel and one live State Bus — a hardened **Lock Screen** and unlimited multi-instance **Panels** (each independently configuring Z-order `Topmost | Normal | Bottom`, visibility `Manual | Always | Auto on Activity`, declarative auto-promotion, and per-module `ModuleScope` routing):
 
 <table>
   <tr>
@@ -40,21 +40,21 @@ Veil runs three native GPU (`iced 0.14` + `wgpu`) surfaces from one microkernel 
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="assets/showcase/hud-floating.png" alt="Floating Ghost HUD Surface" width="320" />
+      <img src="assets/showcase/panel-scoped-agents.png" alt="Scoped Topmost Panel (CLAUDE LIVE)" width="320" />
       <br/>
-      <strong>HUD Surface — Always-On-Top Floating Glass</strong><br/>
-      <sub>Click-through floating overlay while unlocked with live opacity, free drag/resize edit mode, AI agents, 8 FPS pixel pet, and GPU/CPU metrics.</sub>
+      <strong>Panel (Topmost Layer) — Scoped Agent &amp; Pixel Pet</strong><br/>
+      <sub>Multi-instance floating Panel with per-module <code>ModuleScope</code> filtering (<code>claude-*,cua-*</code> agents + <code>gpu-*</code> widgets), live opacity, free drag/resize edit mode, and 8 FPS pixel pet.</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="assets/showcase/desktop-board.png" alt="Desktop Ambient Board Surface" width="320" />
+      <img src="assets/showcase/panel-notice-board.png" alt="Bottom-Layer Ambient Panel (NOTICE & FLEET)" width="320" />
       <br/>
-      <strong>Desktop Surface — Ambient Board Behind Windows</strong><br/>
-      <sub>Pinned quietly behind normal windows (<code>HWND_BOTTOM</code>, zero Explorer hacks) displaying Away Notice Board, live agents, and telemetry.</sub>
+      <strong>Panel (Bottom Layer) — Ambient Board with Auto-Promote</strong><br/>
+      <sub>Pinned quietly behind normal windows (<code>HWND_BOTTOM</code>, zero Explorer hacks) — and automatically floats to <code>Topmost</code> when an Agent needs attention, then sinks back once resolved.</sub>
     </td>
   </tr>
 </table>
 
-Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Use AI agents running uninterrupted while hiding your desktop — and evolved into a clean **Microkernel + 3-Surface Runtime (`Lock`, `Hud`, `Desktop`)** with composable modules, full-screen spatial overlays (`[[overlays]]`), open live card geometry (`GET /api/v1/geometry`), a unified plugin SDK (`veil-sdk`), and official push integrations for Claude Code, Gemini CLI, Cursor, OpenCode, and Codex CLI.
+Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Use AI agents running uninterrupted while hiding your desktop — and evolved into a clean **Microkernel + 2-Primitive Runtime (`Lock Screen` + Multi-Instance `Panels`)** with composable scoped modules (`ModuleScope`), full-screen spatial overlays (`[[overlays]]`), open live card geometry (`GET /api/v1/geometry`), opt-in capability grants (`optional_permissions`), a unified plugin SDK (`veil-sdk`), and official push integrations for Claude Code, Gemini CLI, Cursor, OpenCode, and Codex CLI.
 
 ---
 
@@ -79,7 +79,7 @@ Download `veil-vX.Y.Z-windows-x86_64.zip` from [GitHub Releases](https://github.
 
 ```text
 Veil/
-├── veil.exe                        # Microkernel runtime + Control Center + 3-surface GPU engine
+├── veil.exe                        # Microkernel runtime + Control Center + Lock & Panels GPU engine
 ├── plugins/                        # Self-contained official plugins (standard plugin.toml + isolated .exe)
 │   ├── agent-radar/                # Native Windows + WSL2 process scanner
 │   ├── http-gateway/               # Isolated loopback HTTP/1.1 bridge (127.0.0.1:17420)
@@ -100,35 +100,33 @@ Paste **one prompt** directly into **Claude Code** (or see prompts for [Gemini C
 Install Veil from the latest GitHub release of `kerwin612/veil` (using `install.ps1` on Windows or extracting the release zip into `~/.veil/app` if not already installed), run `node <veil-dir>/integrations/install.mjs --agent claude-code` to install the official Claude Code telemetry hooks, ensure Windows `veil.exe` is running in the background, and verify that `install.mjs` reports `[OK] Connected` (via HTTP loopback or WSL Interop) so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
 ```
 
-Your coding agent will automatically download Veil, wire its own official hook integration safely, and stream live tool calls, permission prompts (`WaitingAttention`), and turn completions (`Done`) directly onto your Veil HUD, Desktop Board, and Lock Screen — including seamlessly from **WSL2 NAT mode** via Windows Named Pipe Interop.
+Your coding agent will automatically download Veil, wire its own official hook integration safely, and stream live tool calls, permission prompts (`WaitingAttention`), and turn completions (`Done`) directly onto your Veil Lock Screen and Panels — including seamlessly from **WSL2 NAT mode** via Windows Named Pipe Interop.
 
 ---
 
 ## Core Capabilities
 
-### 1. Three Composable Desktop Surfaces (`Lock`, `Hud`, `Desktop`)
-All three surfaces share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`) renderer, themes, floating hover scrollbars, and plugins**:
+### 1. Two Orthogonal Composable Primitives (`Lock Screen` & Multi-Instance `Panels`)
+Both primitives share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`) renderer, themes, floating hover scrollbars, and plugins**:
 
-- **`Lock` Surface (Ghost Overlay Lock Screen)**
+- **`Lock Screen` (Ghost Overlay Privacy Shield)**
   - Visual invisibility to screen capture (`WDA_EXCLUDEFROMCAPTURE`) so Computer-Use agents keep seeing your real desktop behind the veil.
   - Click-through + non-activating (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) paired with `WH_KEYBOARD_LL` / `WH_MOUSE_LL` **`INJECTED` flag splitting**: physical human input is blocked/captured for Argon2id password unlock while agent-simulated input passes straight through.
   - **Dual-Process Watchdog**: killing either process via Task Manager or crashing triggers an OS-level hard lock (`LockWorkStation()`) in `< 1 ms`. Optional `Ctrl+Alt+Del` Secure Desktop escalation included.
-- **`Hud` Surface (Floating HUD while Unlocked)**
-  - Always-on-top floating card with click-through (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`), live glass opacity slider (`LWA_ALPHA`), and **Free Drag & Resize Edit Mode + Pin Lock** (multi-monitor bounds clamped). Visible over Remote Desktop by default; optional screen-capture exclusion per surface.
-- **`Desktop` Surface (Ambient Board Behind Windows)**
-  - Pinned quietly behind normal windows (`HWND_BOTTOM`) without fragile Explorer `WorkerW` hacks — also supports **Free Drag & Resize Edit Mode + Pin Lock** and live glass opacity.
-- **Composable Surface Modules**: Reorder (`↑`/`↓`) and toggle visibility of built-in modules (`AI Agents`, `Metrics & Disks`, `Activity Log`) and plugin-provided `[[modules]]` (like `Busy Coder Pixel Pet`) independently per surface with instant hot-reload.
+- **Multi-Instance `Panels` (Unlocked Programmable Windows)**
+  - Create as many independent Panel instances as you want (`Panel 1` for Claude Code, `Panel 2` for Codex CLI, `Panel 3` as a large-print Notice Board, etc.) — each with its own **Base Z-Order** (`Topmost`, `Normal`, `Bottom`), **Visibility Lifecycle** (`Manual`, `Always On`, `Auto on Activity`), **Declarative Auto-Promote** (float a `Bottom` panel to `Topmost` without stealing focus when `Attention`/`Failed`/`Spotlight` triggers fire, then sink back after `demote_after_secs`), optional **Dedicated Global Hotkey** (alongside the global `Toggle All Panels` shortcut and dynamic per-panel system tray toggles), live glass opacity, click-through toggle, capture exclusion, and **Free Drag & Resize Edit Mode + Pin Lock**.
+- **Composable Modules & Fine-Grained `ModuleScope` Routing**: Reorder (`↑`/`↓`), duplicate (`+ Dup`), and scope any built-in or plugin `[[modules]]` independently per Lock monitor or Panel by `namespace`, `key_filter` (`claude-*`, `owner`, `a*,b*`), `agent_source`, `agent_id_prefix`, `agent_tag`, or `widget_id_prefix` with instant hot-reload.
 
 ### 2. Two Clearly Separated Extension Ecosystems
 
 | Ecosystem | Location | Runs Inside | Purpose |
 | :--- | :--- | :--- | :--- |
 | **Veil Plugins** | [`plugins/`](plugins/) + [`crates/veil-sdk/`](crates/veil-sdk/README.md) | Supervised by Veil's microkernel (`stdin/stdout` JSON-RPC) | Render GPU `PixelCanvas` animations, custom layouts (`[[layouts]]`), composable modules (`[[modules]]`), hardware telemetry, or passive process discovery. Any language works (see [`examples/python-plugin/`](examples/python-plugin/README.md)). |
-| **Agent Integrations** | [`integrations/`](integrations/README.md) | Inside **Claude Code, Gemini CLI, Cursor, OpenCode, Codex CLI** | Native agent hooks/plugins that **push** exact tool executions, approval prompts (`WaitingAttention`), and turn completions (`Done`) to Veil's loopback HTTP API. |
+| **Agent Integrations** | [`integrations/`](integrations/README.md) | Inside **Claude Code, Gemini CLI, Cursor, OpenCode, Codex CLI, Kimi Code, ZCode, WorkBuddy / CodeBuddy, Qoder, Qwen Code, Trae** | Native agent hooks/plugins & Skills that **push** exact tool executions, approval prompts (`WaitingAttention`), and turn completions (`Done`) to Veil's loopback HTTP API (or WSL2 Interop Named Pipe). |
 
 ### 3. Official Bundled Veil Plugins (100% Dogfooding, Zero Kernel Bloat)
-- **[`plugins/http-gateway/`](plugins/http-gateway/README.md)** — Least-privilege loopback HTTP/1.1 bridge (`127.0.0.1:17420`, `bus.publish` only) receiving external Agent hooks and `curl` calls. Can be enabled or disabled in one click from Control Center.
-- **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — Passive AI coding agent & local Ollama discovery (`veil-sdk`) that automatically yields to richer Agent-side push integrations to prevent duplicate cards.
+- **[`plugins/http-gateway/`](plugins/http-gateway/README.md)** — Least-privilege loopback HTTP/1.1 bridge (`127.0.0.1:17420`, `bus.publish` + `display.wake` by default; `panel.control` & `panel.manage` declared as opt-in `optional_permissions` that stay off until explicitly user-granted in Control Center or `veil plugin grant`). Can be enabled or disabled in one click.
+- **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — Passive Windows + WSL2 AI coding agent & local Ollama discovery (`veil-sdk`) covering Claude Code, Codex CLI, Gemini CLI, Cursor, OpenCode, **Kimi Code (CLI & Desktop)**, **ZCode**, **WorkBuddy / CodeBuddy**, **Qoder**, **Qwen Code**, **Trae**, **Tongyi Lingma**, **Baidu Comate**, Windsurf, Kiro, and Aider — automatically yielding to richer Agent-side push integrations to prevent duplicate cards.
 - **[`plugins/system-metrics/`](plugins/system-metrics/README.md)** — Host CPU, Memory, and per-volume Disk space monitoring (`std/widgets` & `custom/system-metrics`).
 - **[`plugins/busy-coder/`](plugins/busy-coder/README.md)** — 8 FPS GPU pixel-art programmer/hacker pet built on `veil-sdk` (`PixelCanvas` + `ActionButton` + `[[modules]]`), reacting live to real AI Agent states and user clicks.
 - **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — Zero-code declarative TOML layout plugin (`layout.provide`).
@@ -173,17 +171,22 @@ veil log --source "claude-1" --level success "All tests passed"
 
 # Generic custom Bus channel (`custom/<namespace>/<key>`)
 veil channel publish trading pnl '"+$420.50"'
+# Multi-instance Panels with per-module ModuleScope routing
+veil panel add claude-live --title "Claude Live" --z-order topmost --visibility on_activity --promote attention,spotlight --module builtin:stage --scope-key "claude-*"
+veil panel z-order claude-live topmost --duration 30
+veil panel list
 ```
 
-Loopback HTTP API (`127.0.0.1:17420`, served by the isolated `plugins/http-gateway/` plugin with `bus.publish` least-privilege):
-- `GET /api/v1/health` · `GET /api/v1/guide` · `GET /api/v1/status` · `GET /api/v1/snapshot` · `GET /api/v1/layouts` · `GET /api/v1/modules` · `GET /api/v1/overlays` · `GET /api/v1/geometry` · `GET /api/v1/plugins`
+Loopback HTTP API (`127.0.0.1:17420`, served by the isolated `plugins/http-gateway/` plugin):
+- `GET /api/v1/health` · `GET /api/v1/guide` · `GET /api/v1/status` · `GET /api/v1/snapshot` · `GET /api/v1/layouts` · `GET /api/v1/modules` · `GET /api/v1/overlays` · `GET /api/v1/geometry` · `GET /api/v1/panels` · `GET /api/v1/plugins`
 - `POST /api/v1/agents` · `POST /api/v1/widgets` · `POST /api/v1/logs` · `POST /api/v1/channels` · `POST /api/v1/stage` · `POST /api/v1/display/wake` · `POST /api/v1/rpc` (privileged kernel RPCs like `unlock`/`shutdown`/`lock` are rejected with `403 Forbidden`)
+- Opt-in Panel orchestration (requires explicit user grant on `http-gateway`): `POST /api/v1/panels` (`panel.manage`) · `PATCH /api/v1/panels/:id` (`panel.control`) · `DELETE /api/v1/panels/:id` (`panel.manage`)
 
 ---
 
 ## Documentation & Community
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Microkernel, 3-surface GPU engine, and security model
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Microkernel, Lock + Multi-Instance Panels GPU engine, and security model
 - [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) — Complete guide to writing Veil plugins (Rust `veil-sdk` & Python/Node/Go wire protocol)
 - [integrations/README.md](integrations/README.md) & [integrations/INSTALL_PROMPTS.md](integrations/INSTALL_PROMPTS.md) — Official Claude Code, Gemini CLI, Cursor, OpenCode & Codex CLI integrations
 - [CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASING.md](RELEASING.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)

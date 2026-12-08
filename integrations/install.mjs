@@ -8,6 +8,12 @@
  *   node integrations/install.mjs --agent cursor
  *   node integrations/install.mjs --agent opencode
  *   node integrations/install.mjs --agent codex-cli
+ *   node integrations/install.mjs --agent kimi-code [--with-hooks]
+ *   node integrations/install.mjs --agent zcode
+ *   node integrations/install.mjs --agent workbuddy
+ *   node integrations/install.mjs --agent qoder
+ *   node integrations/install.mjs --agent qwen-code
+ *   node integrations/install.mjs --agent trae
  *   node integrations/install.mjs --agent all
  *
  * - Copies the zero-dependency hook script into `~/.veil/integrations/<agent>/`
@@ -29,14 +35,17 @@ const VEIL_INT_DIR = path.join(HOME, ".veil", "integrations");
 function parseArgs() {
   const args = process.argv.slice(2);
   let agent = null;
+  let withHooks = false;
   for (let i = 0; i < args.length; i++) {
     if ((args[i] === "--agent" || args[i] === "-a") && args[i + 1]) {
       agent = args[++i].toLowerCase();
+    } else if (args[i] === "--with-hooks") {
+      withHooks = true;
     } else if (!args[i].startsWith("-") && !agent) {
       agent = args[i].toLowerCase();
     }
   }
-  return { agent: agent || "all" };
+  return { agent: agent || "all", withHooks };
 }
 
 function ensureDir(dir) {
@@ -85,6 +94,136 @@ function copySkill(destDir) {
   const dst = path.join(destDir, "SKILL.md");
   fs.copyFileSync(src, dst);
   return dst;
+}
+
+function installSharedAgentsSkill() {
+  const dst = copySkill(path.join(HOME, ".agents", "skills", "veil"));
+  if (dst) console.log(`[OK] Universal Agent Skill (~/.agents/skills) installed -> ${dst}`);
+}
+
+function installSharedHookScript(agentSlug) {
+  return copyScript(
+    path.join("shared", "veil-agent-hook.mjs"),
+    path.join(VEIL_INT_DIR, agentSlug),
+    "veil-agent-hook.mjs",
+  );
+}
+
+function wireClaudeStyleJsonHooks(settingsPath, agentSlug, displayTitle, extraRootFields = {}) {
+  const scriptPath = installSharedHookScript(agentSlug);
+  const cmd = `${quoteCmd(scriptPath)} --source ${agentSlug} --title "${displayTitle}"`;
+  const settings = readJsonOrDefault(settingsPath, { ...extraRootFields });
+  Object.assign(settings, extraRootFields);
+  settings.hooks = settings.hooks || {};
+
+  const eventsWithMatcher = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"];
+  const eventsNoMatcher = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
+
+  for (const ev of eventsWithMatcher) {
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], `veil-agent-hook.mjs`, () => ({
+      matcher: "*",
+      hooks: [{ type: "command", command: cmd, timeout: 3 }],
+    }));
+  }
+  for (const ev of eventsNoMatcher) {
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], `veil-agent-hook.mjs`, () => ({
+      hooks: [{ type: "command", command: cmd, timeout: 3 }],
+    }));
+  }
+
+  writeJsonPretty(settingsPath, settings);
+  return scriptPath;
+}
+
+function installKimiCode(withHooks = false) {
+  // Always install the Veil Skill to Kimi's native skill discovery paths (`~/.agents/skills/veil/SKILL.md`
+  // confirmed in Issue #7, plus `~/.kimi-code/skills/veil/SKILL.md`), and stage the hook script.
+  const sharedSkill = copySkill(path.join(HOME, ".agents", "skills", "veil"));
+  const kimiSkill = copySkill(path.join(HOME, ".kimi-code", "skills", "veil"));
+  const scriptPath = installSharedHookScript("kimi-code");
+  if (sharedSkill) console.log(`[OK] Kimi Code universal Skill installed -> ${sharedSkill}`);
+  if (kimiSkill) console.log(`[OK] Kimi Code Skill installed -> ${kimiSkill}`);
+
+  if (withHooks) {
+    const normalized = scriptPath.replace(/\\/g, "/");
+    const cfgPath = path.join(HOME, ".kimi-code", "config.toml");
+    ensureDir(path.dirname(cfgPath));
+    let content = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
+    if (!content.includes("veil-agent-hook.mjs")) {
+      backupFile(cfgPath);
+      const events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "SessionEnd"];
+      const blocks = events
+        .map(
+          (ev) =>
+            `[[hooks]]\nevent = "${ev}"\ncommand = "node \\"${normalized}\\" --source kimi-code --title \\"Kimi Code\\""\ntimeout = 3\n`,
+        )
+        .join("\n");
+      content = content.trimEnd().length > 0 ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${blocks}` : `# Veil live session telemetry\n${blocks}`;
+      fs.writeFileSync(cfgPath, content, "utf8");
+    }
+    console.log(`[OK] Kimi Code [[hooks]] installed -> ${cfgPath}`);
+  } else {
+    console.log(`[INFO] Kimi Code passive discovery is active via agent-radar; re-run with --with-hooks if your Kimi Code CLI supports [[hooks]] in ~/.kimi-code/config.toml.`);
+  }
+}
+
+function installQoder() {
+  const settingsPath = path.join(HOME, ".qoder", "settings.json");
+  wireClaudeStyleJsonHooks(settingsPath, "qoder", "Qoder");
+  const skillDst = copySkill(path.join(HOME, ".qoder", "skills", "veil"));
+  installSharedAgentsSkill();
+  console.log(`[OK] Qoder hooks installed -> ${settingsPath}`);
+  if (skillDst) console.log(`[OK] Qoder full Veil Skill installed -> ${skillDst}`);
+}
+
+function installQwenCode() {
+  const settingsPath = path.join(HOME, ".qwen", "settings.json");
+  wireClaudeStyleJsonHooks(settingsPath, "qwen-code", "Qwen Code");
+  const skillDst = copySkill(path.join(HOME, ".qwen", "skills", "veil"));
+  installSharedAgentsSkill();
+  console.log(`[OK] Qwen Code hooks installed -> ${settingsPath}`);
+  if (skillDst) console.log(`[OK] Qwen Code full Veil Skill installed -> ${skillDst}`);
+}
+
+function installTrae() {
+  const hasIntl = fs.existsSync(path.join(HOME, ".trae"));
+  const hasCn = fs.existsSync(path.join(HOME, ".trae-cn"));
+  const targets = [];
+  if (hasCn || !hasIntl) targets.push(path.join(HOME, ".trae-cn"));
+  if (hasIntl) targets.push(path.join(HOME, ".trae"));
+  for (const dir of targets) {
+    const hooksPath = path.join(dir, "hooks.json");
+    wireClaudeStyleJsonHooks(hooksPath, "trae", "Trae", { version: 1 });
+    const skillDst = copySkill(path.join(dir, "skills", "veil"));
+    console.log(`[OK] Trae hooks installed -> ${hooksPath}`);
+    if (skillDst) console.log(`[OK] Trae full Veil Skill installed -> ${skillDst}`);
+  }
+  installSharedAgentsSkill();
+}
+
+function installWorkBuddy() {
+  const hasWb = fs.existsSync(path.join(HOME, ".workbuddy"));
+  const hasCb = fs.existsSync(path.join(HOME, ".codebuddy"));
+  const targets = [];
+  if (hasCb || !hasWb) targets.push(path.join(HOME, ".codebuddy"));
+  if (hasWb) targets.push(path.join(HOME, ".workbuddy"));
+  for (const dir of targets) {
+    const settingsPath = path.join(dir, "settings.json");
+    wireClaudeStyleJsonHooks(settingsPath, "workbuddy", "WorkBuddy");
+    const skillDst = copySkill(path.join(dir, "skills", "veil"));
+    console.log(`[OK] WorkBuddy / CodeBuddy hooks installed -> ${settingsPath}`);
+    if (skillDst) console.log(`[OK] WorkBuddy / CodeBuddy Skill installed -> ${skillDst}`);
+  }
+  installSharedAgentsSkill();
+}
+
+function installZCode() {
+  const cfgPath = path.join(HOME, ".zcode", "cli", "config.json");
+  wireClaudeStyleJsonHooks(cfgPath, "zcode", "ZCode");
+  const skillDst = copySkill(path.join(HOME, ".zcode", "skills", "veil"));
+  installSharedAgentsSkill();
+  console.log(`[OK] ZCode hooks installed -> ${cfgPath}`);
+  if (skillDst) console.log(`[OK] ZCode full Veil Skill installed -> ${skillDst}`);
 }
 
 function installAntigravitySkill() {
@@ -266,7 +405,7 @@ async function checkVeilHealth() {
 }
 
 async function main() {
-  const { agent } = parseArgs();
+  const { agent, withHooks } = parseArgs();
   const installers = {
     "claude-code": installClaudeCode,
     claude: installClaudeCode,
@@ -276,6 +415,16 @@ async function main() {
     opencode: installOpenCode,
     "codex-cli": installCodexCli,
     codex: installCodexCli,
+    "kimi-code": () => installKimiCode(withHooks),
+    kimi: () => installKimiCode(withHooks),
+    zcode: installZCode,
+    workbuddy: installWorkBuddy,
+    codebuddy: installWorkBuddy,
+    qoder: installQoder,
+    "qwen-code": installQwenCode,
+    qwen: installQwenCode,
+    trae: installTrae,
+    "trae-cn": installTrae,
     antigravity: installAntigravitySkill,
   };
 
@@ -301,14 +450,42 @@ async function main() {
       installCodexCli();
       installed++;
     }
+    if (fs.existsSync(path.join(HOME, ".kimi-code")) || fs.existsSync(path.join(HOME, ".kimi"))) {
+      installKimiCode(withHooks);
+      installed++;
+    }
+    if (fs.existsSync(path.join(HOME, ".zcode"))) {
+      installZCode();
+      installed++;
+    }
+    if (fs.existsSync(path.join(HOME, ".workbuddy")) || fs.existsSync(path.join(HOME, ".codebuddy"))) {
+      installWorkBuddy();
+      installed++;
+    }
+    if (fs.existsSync(path.join(HOME, ".qoder"))) {
+      installQoder();
+      installed++;
+    }
+    if (fs.existsSync(path.join(HOME, ".qwen"))) {
+      installQwenCode();
+      installed++;
+    }
+    if (fs.existsSync(path.join(HOME, ".trae")) || fs.existsSync(path.join(HOME, ".trae-cn"))) {
+      installTrae();
+      installed++;
+    }
+    installSharedAgentsSkill();
     if (installed === 0) {
-      console.log("No supported agent config directories detected yet. Specify one explicitly, e.g.:");
-      console.log("  node integrations/install.mjs --agent claude-code");
+      console.log("No specific agent config directories detected yet (installed universal ~/.agents/skills/veil/SKILL.md).");
+      console.log("To wire a specific agent explicitly, run e.g.:");
+      console.log("  node integrations/install.mjs --agent claude-code | kimi-code | zcode | workbuddy | qoder | qwen-code | trae");
     }
   } else if (installers[agent]) {
     installers[agent]();
   } else {
-    console.error(`Unknown agent "${agent}". Supported: claude-code, gemini-cli, cursor, opencode, codex-cli, antigravity, all`);
+    console.error(
+      `Unknown agent "${agent}". Supported: claude-code, gemini-cli, cursor, opencode, codex-cli, kimi-code, zcode, workbuddy, qoder, qwen-code, trae, antigravity, all`,
+    );
     process.exit(1);
   }
 

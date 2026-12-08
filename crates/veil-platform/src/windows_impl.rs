@@ -3,7 +3,7 @@
 //! multi-monitor enumeration, and Secure Desktop (`Ctrl+Alt+Del`) detection.
 
 use crate::traits::{
-    InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
+    AppWindowTheme, InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
     SurfaceWindowPolicy, format_launch_at_startup_command,
 };
 use raw_window_handle::RawWindowHandle;
@@ -17,15 +17,15 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
-use veil_protocol::{LockMode, PlatformCapabilitiesDto, SurfaceKind};
+use veil_protocol::{LockMode, PanelZOrder, PlatformCapabilitiesDto, SurfaceKind};
 use windows_sys::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, POINT,
     RECT, TRUE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_DISALLOW_PEEK, DWMWA_EXCLUDED_FROM_PEEK,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+    DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC,
@@ -166,8 +166,8 @@ impl PlatformBackend for WindowsBackend {
             secure_desktop_detection: true,
             system_hard_lock_fallback: true,
             dual_process_watchdog: true,
-            hud_surface: true,
-            desktop_bottom_surface: true,
+            panel_surfaces: true,
+            panel_bottom_layer: true,
             notes: vec![
                 "Ghost mode uses WDA_EXCLUDEFROMCAPTURE + WS_EX_TRANSPARENT + WH_*_LL INJECTED split."
                     .into(),
@@ -281,8 +281,12 @@ impl PlatformBackend for WindowsBackend {
                         ex_style &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
                     }
                 }
-                SurfaceKind::Hud => {
-                    ex_style |= WS_EX_TOPMOST;
+                SurfaceKind::Panel => {
+                    if policy.z_order == PanelZOrder::Topmost {
+                        ex_style |= WS_EX_TOPMOST;
+                    } else {
+                        ex_style &= !WS_EX_TOPMOST;
+                    }
                     if !uses_direct_comp {
                         ex_style |= WS_EX_LAYERED;
                     }
@@ -297,19 +301,6 @@ impl PlatformBackend for WindowsBackend {
                         } else {
                             ex_style &= !WS_EX_TRANSPARENT;
                         }
-                    }
-                }
-                SurfaceKind::Desktop => {
-                    ex_style &= !WS_EX_TOPMOST;
-                    if !uses_direct_comp {
-                        ex_style |= WS_EX_LAYERED;
-                    }
-                    if policy.editable {
-                        style |= WS_THICKFRAME;
-                        ex_style &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
-                    } else {
-                        style &= !WS_THICKFRAME;
-                        ex_style |= WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
                     }
                 }
             }
@@ -330,10 +321,11 @@ impl PlatformBackend for WindowsBackend {
                 SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
             }
 
-            let z_after = match (policy.surface, policy.editable) {
-                (SurfaceKind::Lock | SurfaceKind::Hud, _) => HWND_TOPMOST,
-                (SurfaceKind::Desktop, true) => HWND_TOP,
-                (SurfaceKind::Desktop, false) => HWND_BOTTOM,
+            let z_after = match (policy.surface, policy.z_order, policy.editable) {
+                (SurfaceKind::Lock, _, _) | (_, PanelZOrder::Topmost, _) => HWND_TOPMOST,
+                (_, PanelZOrder::Normal, _) => HWND_TOP,
+                (_, PanelZOrder::Bottom, true) => HWND_TOP,
+                (_, PanelZOrder::Bottom, false) => HWND_BOTTOM,
             };
 
             let dark: i32 = 1;
@@ -344,7 +336,7 @@ impl PlatformBackend for WindowsBackend {
                 size_of::<i32>() as u32,
             );
             let corner_pref = match policy.surface {
-                SurfaceKind::Hud | SurfaceKind::Desktop => DWMWCP_ROUND,
+                SurfaceKind::Panel => DWMWCP_ROUND,
                 SurfaceKind::Lock => DWMWCP_DONOTROUND,
             };
             let _ = DwmSetWindowAttribute(
@@ -370,7 +362,7 @@ impl PlatformBackend for WindowsBackend {
                     size_of::<i32>() as u32,
                 );
             }
-            if matches!(policy.surface, SurfaceKind::Hud | SurfaceKind::Desktop) {
+            if policy.surface == SurfaceKind::Panel {
                 // Bright accent border (#60A5FA) while unlocked for drag/resize; subtle slate (#3B5278) when pinned.
                 let border_rgb: u32 = if policy.editable {
                     0x00FA_A560
@@ -390,8 +382,8 @@ impl PlatformBackend for WindowsBackend {
             } else {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_SHOWWINDOW
             };
-            if policy.surface == SurfaceKind::Desktop {
-                // Explicitly clear WS_EX_TOPMOST first; Win32 ignores HWND_BOTTOM demotion from the topmost band.
+            if policy.surface != SurfaceKind::Lock && policy.z_order != PanelZOrder::Topmost {
+                // Explicitly clear WS_EX_TOPMOST first; Win32 ignores HWND_BOTTOM / HWND_TOP demotion from the topmost band.
                 SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, swp_flags);
             }
             SetWindowPos(hwnd, z_after, 0, 0, 0, 0, swp_flags);
@@ -447,22 +439,34 @@ impl PlatformBackend for WindowsBackend {
         Ok(())
     }
 
-    fn style_app_window(&self, handle: RawWindowHandle) -> Result<(), PlatformError> {
+    fn style_app_window(
+        &self,
+        handle: RawWindowHandle,
+        theme: AppWindowTheme,
+    ) -> Result<(), PlatformError> {
         let hwnd = extract_hwnd(handle)?;
         unsafe {
-            let dark: i32 = 1;
+            let dark: i32 = if theme.is_light { 0 } else { 1 };
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
                 &dark as *const _ as *const c_void,
                 size_of::<i32>() as u32,
             );
-            // Match obsidian dark caption bar (#0C101B -> COLORREF 0x001B100C).
-            let caption_rgb: u32 = 0x001B_100C;
+            let (cr, cg, cb) = theme.caption_rgb;
+            let caption_rgb: u32 = (cr as u32) | ((cg as u32) << 8) | ((cb as u32) << 16);
             let _ = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_CAPTION_COLOR as u32,
                 &caption_rgb as *const _ as *const c_void,
+                size_of::<u32>() as u32,
+            );
+            let (tr, tg, tb) = theme.text_rgb;
+            let text_rgb: u32 = (tr as u32) | ((tg as u32) << 8) | ((tb as u32) << 16);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_TEXT_COLOR as u32,
+                &text_rgb as *const _ as *const c_void,
                 size_of::<u32>() as u32,
             );
             let corner_pref = DWMWCP_ROUND;
@@ -573,26 +577,27 @@ impl PlatformBackend for WindowsBackend {
         Ok(())
     }
 
-    fn reassert_surface_z_order(
+    fn reassert_panel_z_order(
         &self,
         handle: RawWindowHandle,
-        surface: SurfaceKind,
+        z_order: PanelZOrder,
     ) -> Result<(), PlatformError> {
         let hwnd = extract_hwnd(handle)?;
-        let z_after = match surface {
-            SurfaceKind::Lock | SurfaceKind::Hud => HWND_TOPMOST,
-            SurfaceKind::Desktop => HWND_BOTTOM,
-        };
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
         unsafe {
-            SetWindowPos(
-                hwnd,
-                z_after,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            );
+            match z_order {
+                PanelZOrder::Topmost => {
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                }
+                PanelZOrder::Normal => {
+                    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flags);
+                }
+                PanelZOrder::Bottom => {
+                    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                    SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
+                }
+            }
         }
         Ok(())
     }

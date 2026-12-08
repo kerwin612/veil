@@ -4,25 +4,105 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Which OS surface layer a layout targets.
+/// Fine-grained per-module routing & filtering scope usable on ANY Lock or Panel module slot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModuleScope {
+    /// Optional header title override (e.g. `"CLAUDE LIVE"` when mounting `builtin:stage` twice).
+    pub title: Option<String>,
+    /// Optional Bus namespace override for channel/stage/feed/terminal/ticker slots.
+    pub namespace: Option<String>,
+    /// Optional key pattern (`"claude-*"`, `"*prod*"`, `"owner"`, or comma-separated OR list).
+    pub key_filter: Option<String>,
+    /// Optional `source` filter for `SlotAgentList` / `SlotLogStream`.
+    pub agent_source: Option<String>,
+    /// Optional agent `id` prefix/wildcard filter for `SlotAgentList`.
+    pub agent_id_prefix: Option<String>,
+    /// Optional agent tag matcher for `SlotAgentList`.
+    pub agent_tag: Option<String>,
+    /// Optional widget `id` prefix/wildcard filter for `SlotWidgetGrid`.
+    pub widget_id_prefix: Option<String>,
+}
+
+impl ModuleScope {
+    pub fn is_empty(&self) -> bool {
+        self.title.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self
+                .namespace
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && self
+                .key_filter
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && self
+                .agent_source
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && self
+                .agent_id_prefix
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && self
+                .agent_tag
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && self
+                .widget_id_prefix
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+    }
+}
+
+/// Case-insensitive lightweight matcher supporting exact, `prefix*`, `*suffix`, `*contains*`,
+/// and comma-separated OR lists (e.g. `"claude-*,codex-*"`).
+pub fn matches_pattern(value: &str, pattern: &str) -> bool {
+    let val = value.trim().to_ascii_lowercase();
+    let mut any_non_empty = false;
+    for raw_part in pattern.split(',') {
+        let pat = raw_part.trim().to_ascii_lowercase();
+        if pat.is_empty() {
+            continue;
+        }
+        any_non_empty = true;
+        if pat == "*" {
+            return true;
+        }
+        let starts_star = pat.starts_with('*');
+        let ends_star = pat.ends_with('*');
+        let inner = pat.trim_matches('*');
+        if inner.is_empty() {
+            return true;
+        }
+        let matched = match (starts_star, ends_star) {
+            (true, true) => val.contains(inner),
+            (true, false) => val.ends_with(inner),
+            (false, true) => val.starts_with(inner),
+            (false, false) => val == pat,
+        };
+        if matched {
+            return true;
+        }
+    }
+    !any_non_empty
+}
+
+/// Which OS surface primitive a layout or module targets.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SurfaceKind {
     /// Fullscreen multi-monitor privacy veil with InputGate + Watchdog armed.
     #[default]
     Lock,
-    /// Compact always-on-top floating Ghost HUD visible while unlocked.
-    Hud,
-    /// Bottom-most desktop ambient telemetry board pinned behind normal windows while unlocked.
-    Desktop,
+    /// Unlocked multi-instance Panel surface with dynamic Topmost / Normal / Bottom Z-order.
+    Panel,
 }
 
 impl SurfaceKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Lock => "lock",
-            Self::Hud => "hud",
-            Self::Desktop => "desktop",
+            Self::Panel => "panel",
         }
     }
 }
@@ -222,6 +302,10 @@ pub enum LayoutNode {
         #[serde(default)]
         filter_source: Option<String>,
         #[serde(default)]
+        filter_id_prefix: Option<String>,
+        #[serde(default)]
+        filter_tag: Option<String>,
+        #[serde(default)]
         only_active: bool,
         #[serde(default = "default_true")]
         show_empty_hint: bool,
@@ -232,6 +316,8 @@ pub enum LayoutNode {
         max_items: Option<usize>,
         #[serde(default)]
         compact: bool,
+        #[serde(default)]
+        filter_id_prefix: Option<String>,
     },
     /// Live `std/logs` activity log stream.
     SlotLogStream {
@@ -248,6 +334,8 @@ pub enum LayoutNode {
     SlotChannelView {
         namespace: String,
         #[serde(default)]
+        key_filter: Option<String>,
+        #[serde(default)]
         title: Option<String>,
         #[serde(default = "default_channel_limit")]
         max_items: usize,
@@ -257,6 +345,8 @@ pub enum LayoutNode {
     /// followed by unpinned entries sorted by `updated_at` descending (never overwriting each other).
     SlotChannelFeed {
         namespace: String,
+        #[serde(default)]
+        key_filter: Option<String>,
         #[serde(default)]
         title: Option<String>,
         #[serde(default)]
@@ -343,6 +433,8 @@ pub enum LayoutNode {
         #[serde(default)]
         namespace: Option<String>,
         #[serde(default)]
+        key_filter: Option<String>,
+        #[serde(default)]
         text: Option<String>,
         #[serde(default)]
         prefix: Option<String>,
@@ -355,6 +447,8 @@ pub enum LayoutNode {
     /// `custom/<namespace>/*` with colored prefixes and a pulsing cursor.
     TerminalFeed {
         namespace: String,
+        #[serde(default)]
+        key_filter: Option<String>,
         #[serde(default)]
         title: Option<String>,
         #[serde(default = "default_terminal_lines")]
@@ -371,6 +465,8 @@ pub enum LayoutNode {
     SlotStage {
         #[serde(default = "default_stage_namespace")]
         namespace: String,
+        #[serde(default)]
+        key_filter: Option<String>,
         #[serde(default)]
         title: Option<String>,
         #[serde(default = "default_carousel_interval")]

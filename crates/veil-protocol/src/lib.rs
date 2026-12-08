@@ -2,6 +2,7 @@
 //! declarative GPU layouts, and plugin JSON-RPC communication.
 
 pub mod layout;
+pub mod panel;
 pub mod plugin;
 
 use chrono::{DateTime, Utc};
@@ -10,9 +11,13 @@ use std::collections::BTreeMap;
 
 pub use layout::{
     ActorEventRule, AnchorAlign, AnchorRect, ColorSpec, LayoutAlign, LayoutDocument, LayoutLength,
-    LayoutNode, LayoutRegistration, ModuleRegistration, ModuleSummaryDto, MonitorRole,
+    LayoutNode, LayoutRegistration, ModuleRegistration, ModuleScope, ModuleSummaryDto, MonitorRole,
     OverlayRegistration, OverlaySpec, OverlaySummaryDto, PixelFrame, SpatialActorCommand,
-    SurfaceGeometryDto, SurfaceKind,
+    SurfaceGeometryDto, SurfaceKind, matches_pattern,
+};
+pub use panel::{
+    PanelAnchor, PanelControlPatch, PanelModuleSpec, PanelPromoteTrigger, PanelRuntimeDto,
+    PanelSpec, PanelVisibility, PanelZOrder,
 };
 pub use plugin::{
     HostToPluginMessage, PluginActionKind, PluginControlDecl, PluginFieldDecl, PluginFieldKind,
@@ -194,19 +199,17 @@ pub struct PlatformCapabilitiesDto {
     pub secure_desktop_detection: bool,
     pub system_hard_lock_fallback: bool,
     pub dual_process_watchdog: bool,
-    pub hud_surface: bool,
-    pub desktop_bottom_surface: bool,
+    pub panel_surfaces: bool,
+    pub panel_bottom_layer: bool,
     #[serde(default)]
     pub notes: Vec<String>,
 }
 
-/// Active layout summary per surface.
+/// Active Lock layout summary.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveLayoutsDto {
     pub lock_primary: String,
     pub lock_secondary: String,
-    pub hud: String,
-    pub desktop: String,
 }
 
 /// Summary status returned by `veil status` and `/api/v1/status`.
@@ -218,8 +221,8 @@ pub struct DaemonStatus {
     pub lock_mode: LockMode,
     pub keep_awake: bool,
     pub watchdog_armed: bool,
-    pub hud_enabled: bool,
-    pub desktop_enabled: bool,
+    pub panels_visible: usize,
+    pub panels_total: usize,
     pub locked_since: Option<DateTime<Utc>>,
     pub active_agents: usize,
     pub attention_count: usize,
@@ -275,12 +278,12 @@ pub struct HotkeyStatusDto {
     pub lock_registered: bool,
     #[serde(default)]
     pub lock_error: Option<String>,
-    pub hud_registered: bool,
+    pub panels_registered: bool,
     #[serde(default)]
-    pub hud_error: Option<String>,
-    pub desktop_registered: bool,
+    pub panels_error: Option<String>,
+    /// Per-panel hotkey registration errors keyed by panel ID.
     #[serde(default)]
-    pub desktop_error: Option<String>,
+    pub panel_errors: BTreeMap<String, String>,
 }
 
 /// Requests accepted by the Veil daemon.
@@ -307,11 +310,6 @@ pub enum IpcRequest {
         duration_secs: Option<u64>,
         #[serde(default)]
         reason: Option<String>,
-    },
-    /// Enable or disable an unlocked surface (`hud` or `desktop`).
-    SetSurfaceEnabled {
-        surface: SurfaceKind,
-        enabled: bool,
     },
     UpsertAgent {
         agent: AgentReport,
@@ -350,6 +348,22 @@ pub enum IpcRequest {
     ListModules,
     ListOverlays,
     GetGeometry,
+    /// List all configured & ephemeral unlocked Panels along with live visibility, Z-order, and module scopes.
+    ListPanels,
+    /// Create or update an unlocked Panel instance (local IPC or user-granted `panel.manage`).
+    UpsertPanel {
+        panel: PanelSpec,
+    },
+    /// Remove an unlocked Panel instance by ID (local IPC or user-granted `panel.manage`).
+    RemovePanel {
+        id: String,
+    },
+    /// Dynamically show/hide, re-layer (`topmost`/`normal`/`bottom`), or move/resize an existing Panel
+    /// (local IPC or user-granted `panel.control` on plugin-controllable panels).
+    ControlPanel {
+        id: String,
+        patch: PanelControlPatch,
+    },
     /// Explicit user arbitration: bind a surface slot to a registered layout ID.
     SetActiveLayout {
         surface: SurfaceKind,
@@ -362,12 +376,21 @@ pub enum IpcRequest {
         id: String,
         action: PluginActionKind,
     },
+    /// Explicitly grant or revoke a high-capability `PluginPermission` for a plugin (local IPC only).
+    SetPluginGrant {
+        plugin_id: String,
+        permission: PluginPermission,
+        granted: bool,
+    },
     ReloadConfig,
-    /// Capture a GPU screenshot of `lock`, `hud`, or `desktop` (saved to Pictures/Veil & optionally clipboard).
+    /// Capture a GPU screenshot of `lock` or a specific unlocked `panel` (`instance_id`).
     CaptureSurface {
         surface: SurfaceKind,
         #[serde(default)]
         secondary: bool,
+        /// Optional specific unlocked Panel instance ID (e.g. `"panel-1"`, `"notice"`).
+        #[serde(default)]
+        instance_id: Option<String>,
         #[serde(default = "default_true_ipc")]
         card_style: bool,
         #[serde(default = "default_true_ipc")]
@@ -422,6 +445,9 @@ pub enum IpcResponse {
     },
     Geometry {
         surfaces: Vec<SurfaceGeometryDto>,
+    },
+    Panels {
+        panels: Vec<PanelRuntimeDto>,
     },
     Plugins {
         plugins: Vec<PluginStatusDto>,
@@ -548,5 +574,35 @@ mod tests {
         let node_json = serde_json::to_string(&node).expect("serialize node");
         let node_parsed: LayoutNode = serde_json::from_str(&node_json).expect("deserialize node");
         assert_eq!(node_parsed, node);
+    }
+
+    #[test]
+    fn matches_pattern_supports_exact_wildcards_and_or_lists() {
+        assert!(matches_pattern("claude-472b", "claude-*"));
+        assert!(!matches_pattern("codex-99", "claude-*"));
+        assert!(matches_pattern("codex-99", "claude-*, codex-*"));
+        assert!(matches_pattern("owner", "OWNER"));
+        assert!(matches_pattern("deploy-prod-us", "*prod*"));
+        assert!(matches_pattern("anything", "*"));
+        assert!(matches_pattern("anything", "   "));
+    }
+
+    #[test]
+    fn panel_spec_normalization_and_permissions_enforce_user_grant_rules() {
+        let mut p = PanelSpec::new("Panel Claude!!", "Claude Spotlight");
+        p.visibility = PanelVisibility::OnActivity;
+        assert_eq!(p.id, "panelclaude");
+        assert_eq!(p.visibility, PanelVisibility::OnActivity);
+        assert!(PluginPermission::PanelControl.requires_user_grant());
+        assert!(PluginPermission::PanelManage.requires_user_grant());
+        assert!(!PluginPermission::BusPublish.requires_user_grant());
+        assert_eq!(
+            PluginPermission::parse("panel.control"),
+            Some(PluginPermission::PanelControl)
+        );
+        assert_eq!(
+            PluginPermission::parse("panel.manage"),
+            Some(PluginPermission::PanelManage)
+        );
     }
 }

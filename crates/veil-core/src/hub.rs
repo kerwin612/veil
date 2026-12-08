@@ -5,13 +5,13 @@
 //! - Live plugin status registry & pub/sub event broadcast
 
 use crate::builtin_layouts::{
-    BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_CLOCK, BUILTIN_LOCK_DEFAULT,
-    builtin_layouts, builtin_modules, compose_desktop_document, compose_hud_document,
-    compose_lock_document,
+    BUILTIN_LOCK_CLOCK, BUILTIN_LOCK_DEFAULT, BUILTIN_MOD_AGENTS, BUILTIN_MOD_STAGE,
+    BUILTIN_MOD_WIDGETS, BUILTIN_PANEL_DEFAULT, builtin_layouts, builtin_modules,
+    compose_lock_document, compose_panel_document,
 };
 use crate::config::{
-    MonitorLockConfig, SurfaceModuleConfig, default_desktop_modules, default_hud_modules,
-    default_lock_modules, default_lock_secondary_modules,
+    MonitorLockConfig, SurfaceModuleConfig, default_lock_modules, default_lock_secondary_modules,
+    default_panel_modules,
 };
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -20,10 +20,12 @@ use std::time::Instant;
 use tokio::sync::{broadcast, oneshot};
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DaemonStatus, DashboardSnapshot,
-    HotkeyStatusDto, LayoutDocument, LayoutRegistration, LayoutSummaryDto, LockMode, LogEntry,
-    ModuleRegistration, ModuleSummaryDto, MonitorRole, OverlayRegistration, OverlaySummaryDto,
-    PROTOCOL_VERSION, PlatformCapabilitiesDto, PluginActionKind, PluginState, PluginStatusDto,
-    SurfaceGeometryDto, SurfaceKind, WidgetItem,
+    HotkeyStatusDto, LayoutDocument, LayoutNode, LayoutRegistration, LayoutSummaryDto, LockMode,
+    LogEntry, ModuleRegistration, ModuleScope, ModuleSummaryDto, MonitorRole, OverlayRegistration,
+    OverlaySummaryDto, PROTOCOL_VERSION, PanelControlPatch, PanelPromoteTrigger, PanelRuntimeDto,
+    PanelSpec, PanelVisibility, PanelZOrder, PlatformCapabilitiesDto, PluginActionKind,
+    PluginPermission, PluginState, PluginStatusDto, SurfaceGeometryDto, SurfaceKind, WidgetItem,
+    matches_pattern,
 };
 
 /// Post-unlock action requested when prompting for a password while the workspace is locked
@@ -65,10 +67,6 @@ pub enum HubEvent {
     KeepAwakeChanged {
         enabled: bool,
     },
-    SurfaceToggled {
-        surface: SurfaceKind,
-        enabled: bool,
-    },
     PluginActionRequested {
         id: String,
         action: PluginActionKind,
@@ -80,19 +78,25 @@ pub enum HubEvent {
     },
     OpenManagerRequested,
     PreviewLockRequested,
-    SurfaceEditToggled {
-        surface: SurfaceKind,
+    PanelsChanged,
+    PanelEditToggled {
+        id: String,
+    },
+    PluginGrantChanged {
+        plugin_id: String,
+        permission: PluginPermission,
+        granted: bool,
     },
     HotkeysUpdated {
         lock_hotkey: String,
-        hud_hotkey: String,
-        desktop_hotkey: String,
+        panels_hotkey: String,
     },
     ConfigReloadRequested,
     CaptureSurfaceRequested {
         capture_id: Option<u64>,
         surface: SurfaceKind,
         secondary: bool,
+        instance_id: Option<String>,
         card_style: bool,
         watermark: bool,
         copy_to_clipboard: bool,
@@ -120,6 +124,36 @@ pub struct CaptureOutput {
     pub copied_to_clipboard: bool,
 }
 
+#[derive(Debug, Clone)]
+struct PanelRuntimeEntry {
+    spec: PanelSpec,
+    manual_visible_override: Option<bool>,
+    temporary_z: Option<PanelZOrder>,
+    temporary_z_until: Option<DateTime<Utc>>,
+    last_activity_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+    editable: bool,
+}
+
+impl PanelRuntimeEntry {
+    fn from_spec(spec: PanelSpec, now: DateTime<Utc>) -> Self {
+        let spec = spec.normalized();
+        let expires_at = spec
+            .ttl_secs
+            .filter(|&s| s > 0)
+            .map(|s| now + Duration::seconds(s as i64));
+        Self {
+            spec,
+            manual_visible_override: None,
+            temporary_z: None,
+            temporary_z_until: None,
+            last_activity_at: None,
+            expires_at,
+            editable: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct HubInner {
     version: String,
@@ -127,8 +161,6 @@ struct HubInner {
     lock_mode: LockMode,
     keep_awake: bool,
     watchdog_armed: bool,
-    hud_enabled: bool,
-    desktop_enabled: bool,
     locked_since: Option<DateTime<Utc>>,
     monitors: usize,
     capabilities: PlatformCapabilitiesDto,
@@ -144,11 +176,12 @@ struct HubInner {
     lock_modules: Vec<SurfaceModuleConfig>,
     lock_secondary_modules: Vec<SurfaceModuleConfig>,
     lock_monitors: BTreeMap<String, MonitorLockConfig>,
-    hud_modules: Vec<SurfaceModuleConfig>,
-    desktop_modules: Vec<SurfaceModuleConfig>,
+    panels: Vec<PanelRuntimeEntry>,
+    max_panels: usize,
     active_layouts: ActiveLayoutsDto,
     hotkey_status: HotkeyStatusDto,
     plugins: BTreeMap<String, PluginStatusDto>,
+    plugin_grants: BTreeMap<String, Vec<PluginPermission>>,
     max_logs: usize,
     default_agent_ttl_secs: u64,
     revision: u64,
@@ -194,8 +227,6 @@ impl StateHub {
             lock_mode: default_lock_mode,
             keep_awake,
             watchdog_armed: false,
-            hud_enabled: false,
-            desktop_enabled: false,
             locked_since: None,
             monitors: 1,
             capabilities,
@@ -211,16 +242,23 @@ impl StateHub {
             lock_modules: default_lock_modules(),
             lock_secondary_modules: default_lock_secondary_modules(),
             lock_monitors: BTreeMap::new(),
-            hud_modules: default_hud_modules(),
-            desktop_modules: default_desktop_modules(),
+            panels: vec![PanelRuntimeEntry::from_spec(
+                {
+                    let mut p = PanelSpec::new("panel-1", "Panel 1");
+                    p.enabled = false;
+                    p.modules = default_panel_modules();
+                    p
+                },
+                Utc::now(),
+            )],
+            max_panels: 8,
             active_layouts: ActiveLayoutsDto {
                 lock_primary: BUILTIN_LOCK_DEFAULT.into(),
                 lock_secondary: BUILTIN_LOCK_CLOCK.into(),
-                hud: BUILTIN_HUD_DEFAULT.into(),
-                desktop: BUILTIN_DESKTOP_DEFAULT.into(),
             },
             hotkey_status: HotkeyStatusDto::default(),
             plugins: BTreeMap::new(),
+            plugin_grants: BTreeMap::new(),
             max_logs: max_logs.max(10),
             default_agent_ttl_secs,
             revision: 1,
@@ -293,31 +331,9 @@ impl StateHub {
         self.emit(HubEvent::SnapshotChanged { revision: rev });
     }
 
-    pub fn set_surface_enabled(&self, surface: SurfaceKind, enabled: bool) {
+    pub fn apply_active_layouts(&self, active_layouts: ActiveLayoutsDto) {
         let rev = {
             let mut g = self.inner.write().expect("hub lock");
-            match surface {
-                SurfaceKind::Hud => g.hud_enabled = enabled,
-                SurfaceKind::Desktop => g.desktop_enabled = enabled,
-                SurfaceKind::Lock => {}
-            }
-            g.revision += 1;
-            g.revision
-        };
-        self.emit(HubEvent::SurfaceToggled { surface, enabled });
-        self.emit(HubEvent::SnapshotChanged { revision: rev });
-    }
-
-    pub fn apply_surface_config(
-        &self,
-        hud_enabled: bool,
-        desktop_enabled: bool,
-        active_layouts: ActiveLayoutsDto,
-    ) {
-        let rev = {
-            let mut g = self.inner.write().expect("hub lock");
-            g.hud_enabled = hud_enabled;
-            g.desktop_enabled = desktop_enabled;
             g.active_layouts = active_layouts;
             g.revision += 1;
             g.revision
@@ -675,11 +691,10 @@ impl StateHub {
                     g.active_layouts.lock_primary = layout_id.clone();
                     g.active_layouts.lock_secondary = layout_id;
                 }
-                (SurfaceKind::Hud, _) => {
-                    g.active_layouts.hud = layout_id;
-                }
-                (SurfaceKind::Desktop, _) => {
-                    g.active_layouts.desktop = layout_id;
+                (SurfaceKind::Panel, _) => {
+                    return Err(
+                        "use `UpsertPanel` / `veil panel set-layout` to bind a layout to a specific Panel instance".into(),
+                    );
                 }
             }
             g.revision += 1;
@@ -689,34 +704,28 @@ impl StateHub {
         Ok(())
     }
 
-    /// Resolve the active `LayoutDocument` for a surface, dynamically composing built-in
+    /// Resolve the active `LayoutDocument` for a Lock surface, dynamically composing built-in
     /// surfaces from the user's module order/visibility list, and falling back safely to
     /// built-in defaults if a third-party layout plugin crashed or was unloaded.
     pub fn resolve_layout(&self, surface: SurfaceKind, is_primary: bool) -> LayoutDocument {
-        if surface == SurfaceKind::Lock {
-            return self.resolve_lock_layout_for_monitor(None, is_primary);
-        }
-        let g = self.inner.read().expect("hub lock");
-        let (preferred_id, fallback_id) = match surface {
-            SurfaceKind::Hud => (g.active_layouts.hud.as_str(), BUILTIN_HUD_DEFAULT),
-            SurfaceKind::Desktop => (g.active_layouts.desktop.as_str(), BUILTIN_DESKTOP_DEFAULT),
-            SurfaceKind::Lock => unreachable!(),
-        };
-
-        let effective_id = if g.layouts.contains_key(preferred_id) {
-            preferred_id
-        } else {
-            fallback_id
-        };
-
-        match effective_id {
-            BUILTIN_HUD_DEFAULT => compose_hud_document(&g.hud_modules, &g.modules),
-            BUILTIN_DESKTOP_DEFAULT => compose_desktop_document(&g.desktop_modules, &g.modules),
-            other => g
-                .layouts
-                .get(other)
-                .map(|r| r.document.clone())
-                .unwrap_or_else(|| compose_hud_document(&g.hud_modules, &g.modules)),
+        match surface {
+            SurfaceKind::Lock => self.resolve_lock_layout_for_monitor(None, is_primary),
+            SurfaceKind::Panel => {
+                let first_id = self
+                    .inner
+                    .read()
+                    .expect("hub lock")
+                    .panels
+                    .first()
+                    .map(|p| p.spec.id.clone());
+                if let Some(id) = first_id
+                    && let Some(doc) = self.resolve_panel_layout(&id)
+                {
+                    return doc;
+                }
+                let g = self.inner.read().expect("hub lock");
+                compose_panel_document(&PanelSpec::default(), &g.modules)
+            }
         }
     }
 
@@ -1033,31 +1042,21 @@ impl StateHub {
         g.geometries.values().cloned().collect()
     }
 
-    /// Update the ordered module list for a surface and trigger instant live layout re-composition.
-    pub fn set_surface_modules(&self, surface: SurfaceKind, modules: Vec<SurfaceModuleConfig>) {
+    /// Update the ordered module list for Lock Screen and trigger instant live layout re-composition.
+    pub fn set_lock_modules(&self, modules: Vec<SurfaceModuleConfig>) {
         let rev = {
             let mut g = self.inner.write().expect("hub lock");
-            match surface {
-                SurfaceKind::Lock => g.lock_modules = modules,
-                SurfaceKind::Hud => g.hud_modules = modules,
-                SurfaceKind::Desktop => g.desktop_modules = modules,
-            }
+            g.lock_modules = modules;
             g.revision += 1;
             g.revision
         };
         self.emit(HubEvent::SnapshotChanged { revision: rev });
     }
 
-    /// Return the normalized ordered module list for a surface: preserves user order for all
-    /// currently registered modules and appends any newly discovered plugin modules as disabled.
-    pub fn surface_modules(&self, surface: SurfaceKind) -> Vec<SurfaceModuleConfig> {
+    /// Return the normalized ordered module list for Lock Screen.
+    pub fn lock_modules(&self) -> Vec<SurfaceModuleConfig> {
         let g = self.inner.read().expect("hub lock");
-        let saved = match surface {
-            SurfaceKind::Lock => &g.lock_modules,
-            SurfaceKind::Hud => &g.hud_modules,
-            SurfaceKind::Desktop => &g.desktop_modules,
-        };
-        normalize_module_list(saved, &g.modules)
+        normalize_module_list(&g.lock_modules, &g.modules)
     }
 
     pub fn list_layouts(&self) -> (Vec<LayoutSummaryDto>, ActiveLayoutsDto) {
@@ -1092,6 +1091,471 @@ impl StateHub {
     pub fn list_plugins(&self) -> Vec<PluginStatusDto> {
         let g = self.inner.read().expect("hub lock");
         g.plugins.values().cloned().collect()
+    }
+
+    // ---- User-Granted High-Capability Plugin Permissions ----
+
+    pub fn set_plugin_grants(&self, grants: BTreeMap<String, Vec<PluginPermission>>) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.plugin_grants = grants;
+            let grants_copy = g.plugin_grants.clone();
+            for (pid, status) in g.plugins.iter_mut() {
+                status.granted_permissions = grants_copy.get(pid).cloned().unwrap_or_default();
+            }
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn plugin_grants(&self, plugin_id: &str) -> Vec<PluginPermission> {
+        self.inner
+            .read()
+            .expect("hub lock")
+            .plugin_grants
+            .get(plugin_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_plugin_grant(&self, plugin_id: &str, perm: PluginPermission, granted: bool) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            let entry = g.plugin_grants.entry(plugin_id.to_string()).or_default();
+            if granted {
+                if !entry.contains(&perm) {
+                    entry.push(perm);
+                }
+            } else {
+                entry.retain(|&p| p != perm);
+                if entry.is_empty() {
+                    g.plugin_grants.remove(plugin_id);
+                }
+            }
+            let updated = g.plugin_grants.get(plugin_id).cloned().unwrap_or_default();
+            if let Some(status) = g.plugins.get_mut(plugin_id) {
+                status.granted_permissions = updated;
+            }
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::PluginGrantChanged {
+            plugin_id: plugin_id.to_string(),
+            permission: perm,
+            granted,
+        });
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    // ---- Unified Unlocked Multi-Instance Panels & Declarative Routing ----
+
+    /// Load/synchronize persisted Panels from config while retaining live ephemeral panels and
+    /// active runtime promotion/activity timers for matching panel IDs.
+    pub fn sync_panels_from_config(&self, specs: Vec<PanelSpec>, max_panels: usize) {
+        let now = Utc::now();
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            g.max_panels = max_panels.clamp(1, 32);
+            let mut existing_by_id: HashMap<String, PanelRuntimeEntry> =
+                g.panels.drain(..).map(|e| (e.spec.id.clone(), e)).collect();
+
+            let mut next = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for raw in specs {
+                let norm = raw.normalized();
+                if !seen.insert(norm.id.clone()) {
+                    continue;
+                }
+                let mut entry = if let Some(mut prev) = existing_by_id.remove(&norm.id) {
+                    prev.spec = norm;
+                    prev.manual_visible_override = None;
+                    prev
+                } else {
+                    PanelRuntimeEntry::from_spec(norm, now)
+                };
+                if entry.spec.ephemeral {
+                    entry.spec.ephemeral = false;
+                }
+                next.push(entry);
+            }
+            // Keep still-valid ephemeral panels alive across config reloads.
+            for (_, leftover) in existing_by_id {
+                if leftover.spec.ephemeral && leftover.expires_at.is_none_or(|exp| exp > now) {
+                    next.push(leftover);
+                }
+            }
+            g.panels = next;
+            publish_panels_topology_locked(&mut g, now);
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::PanelsChanged);
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    /// Return all non-ephemeral panel specs suitable for persisting into `config.toml`.
+    pub fn persisted_panels(&self) -> Vec<PanelSpec> {
+        let g = self.inner.read().expect("hub lock");
+        g.panels
+            .iter()
+            .filter(|p| !p.spec.ephemeral)
+            .map(|p| p.spec.clone())
+            .collect()
+    }
+
+    /// Return the live evaluated topology of all unlocked Panels.
+    pub fn list_panels(&self) -> Vec<PanelRuntimeDto> {
+        let now = Utc::now();
+        let g = self.inner.read().expect("hub lock");
+        g.panels
+            .iter()
+            .map(|e| panel_entry_to_dto(e, &g, now))
+            .collect()
+    }
+
+    pub fn get_panel(&self, id: &str) -> Option<PanelRuntimeDto> {
+        self.get_panel_at(id, Utc::now())
+    }
+
+    pub fn get_panel_at(&self, id: &str, now: DateTime<Utc>) -> Option<PanelRuntimeDto> {
+        let g = self.inner.read().expect("hub lock");
+        let target = id.trim().to_ascii_lowercase();
+        g.panels
+            .iter()
+            .find(|e| e.spec.id == target)
+            .map(|e| panel_entry_to_dto(e, &g, now))
+    }
+
+    /// Resolve the GPU `LayoutDocument` for a specific unlocked Panel instance.
+    pub fn resolve_panel_layout(&self, id: &str) -> Option<LayoutDocument> {
+        let g = self.inner.read().expect("hub lock");
+        let target = id.trim().to_ascii_lowercase();
+        let entry = g.panels.iter().find(|e| e.spec.id == target)?;
+        match entry.spec.layout.as_str() {
+            BUILTIN_PANEL_DEFAULT => Some(compose_panel_document(&entry.spec, &g.modules)),
+            other => Some(
+                g.layouts
+                    .get(other)
+                    .map(|r| r.document.clone())
+                    .unwrap_or_else(|| compose_panel_document(&entry.spec, &g.modules)),
+            ),
+        }
+    }
+
+    /// Create or update an unlocked Panel instance.
+    /// When `from_plugin` is true, protects panels that disallow plugin control and enforces `max_panels`.
+    pub fn upsert_panel(
+        &self,
+        spec: PanelSpec,
+        from_plugin: bool,
+    ) -> Result<PanelRuntimeDto, String> {
+        let now = Utc::now();
+        let (dto, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let mut norm = spec.normalized();
+            if let Some(pos) = g.panels.iter().position(|e| e.spec.id == norm.id) {
+                if from_plugin && !g.panels[pos].spec.allow_plugin_control {
+                    return Err(format!(
+                        "panel `{}` does not allow plugin control (`allow_plugin_control = false`)",
+                        norm.id
+                    ));
+                }
+                g.panels[pos].spec = norm.clone();
+                g.panels[pos].manual_visible_override = None;
+                g.panels[pos].expires_at = norm
+                    .ttl_secs
+                    .filter(|&s| s > 0)
+                    .map(|s| now + Duration::seconds(s as i64));
+                let dto = panel_entry_to_dto(&g.panels[pos], &g, now);
+                publish_panels_topology_locked(&mut g, now);
+                g.revision += 1;
+                (dto, g.revision)
+            } else {
+                if g.panels.len() >= g.max_panels {
+                    return Err(format!(
+                        "panel limit reached ({}); raise `surfaces.max_panels` in config.toml or remove an existing panel",
+                        g.max_panels
+                    ));
+                }
+                if from_plugin {
+                    // Plugin-created panels default to ephemeral unless explicitly persisted by the user.
+                    norm.ephemeral = true;
+                }
+                let entry = PanelRuntimeEntry::from_spec(norm, now);
+                let dto = panel_entry_to_dto(&entry, &g, now);
+                g.panels.push(entry);
+                publish_panels_topology_locked(&mut g, now);
+                g.revision += 1;
+                (dto, g.revision)
+            }
+        };
+        self.emit(HubEvent::PanelsChanged);
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+        Ok(dto)
+    }
+
+    /// Remove an unlocked Panel instance by ID.
+    pub fn remove_panel(&self, id: &str, from_plugin: bool) -> Result<(), String> {
+        let now = Utc::now();
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            let target = id.trim().to_ascii_lowercase();
+            let Some(pos) = g.panels.iter().position(|e| e.spec.id == target) else {
+                return Err(format!("panel `{target}` not found"));
+            };
+            if from_plugin && !g.panels[pos].spec.allow_plugin_control {
+                return Err(format!(
+                    "panel `{target}` does not allow plugin control (`allow_plugin_control = false`)"
+                ));
+            }
+            g.panels.remove(pos);
+            publish_panels_topology_locked(&mut g, now);
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::PanelsChanged);
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+        Ok(())
+    }
+
+    /// Apply an imperative `PanelControlPatch` (show/hide, Z-order promotion/demotion, move/resize).
+    pub fn control_panel(
+        &self,
+        id: &str,
+        patch: PanelControlPatch,
+        from_plugin: bool,
+    ) -> Result<PanelRuntimeDto, String> {
+        let now = Utc::now();
+        let (dto, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let target = id.trim().to_ascii_lowercase();
+            let Some(idx) = g.panels.iter().position(|e| e.spec.id == target) else {
+                return Err(format!("panel `{target}` not found"));
+            };
+            if from_plugin && !g.panels[idx].spec.allow_plugin_control {
+                return Err(format!(
+                    "panel `{target}` does not allow plugin control (`allow_plugin_control = false`)"
+                ));
+            }
+            let entry = &mut g.panels[idx];
+            if let Some(enabled) = patch.enabled {
+                entry.spec.enabled = enabled;
+                entry.manual_visible_override = None;
+            }
+            if let Some(visible) = patch.visible {
+                if entry.spec.visibility == PanelVisibility::Manual {
+                    entry.spec.enabled = visible;
+                    entry.manual_visible_override = None;
+                } else {
+                    entry.manual_visible_override = Some(visible);
+                }
+                if visible {
+                    entry.last_activity_at = Some(now);
+                }
+            }
+            if let Some(z) = patch.z_order {
+                if let Some(dur) = patch.duration_secs.filter(|&d| d > 0) {
+                    entry.temporary_z = Some(z);
+                    entry.temporary_z_until = Some(now + Duration::seconds(dur.min(3600) as i64));
+                } else {
+                    entry.spec.base_z = z;
+                    entry.temporary_z = None;
+                    entry.temporary_z_until = None;
+                }
+            }
+            if let Some(x) = patch.x {
+                entry.spec.x = Some(x);
+            }
+            if let Some(y) = patch.y {
+                entry.spec.y = Some(y);
+            }
+            if let Some(w) = patch.width {
+                entry.spec.width = w.clamp(220, 2400);
+            }
+            if let Some(h) = patch.height {
+                entry.spec.height = h.clamp(120, 1600);
+            }
+            if let Some(op) = patch.opacity {
+                entry.spec.opacity = op.clamp(0.4, 1.0);
+            }
+            if let Some(ct) = patch.click_through {
+                entry.spec.click_through = ct;
+            }
+            if let Some(ce) = patch.capture_excluded {
+                entry.spec.capture_excluded = ce;
+            }
+            if let Some(title) = patch.title
+                && !title.trim().is_empty()
+            {
+                entry.spec.title = title.trim().to_string();
+            }
+            let dto = panel_entry_to_dto(&g.panels[idx], &g, now);
+            publish_panels_topology_locked(&mut g, now);
+            g.revision += 1;
+            (dto, g.revision)
+        };
+        self.emit(HubEvent::PanelsChanged);
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+        Ok(dto)
+    }
+
+    pub fn set_panel_editable(&self, id: &str, editable: bool) -> bool {
+        let now = Utc::now();
+        let changed = {
+            let mut g = self.inner.write().expect("hub lock");
+            let target = id.trim().to_ascii_lowercase();
+            let Some(entry) = g.panels.iter_mut().find(|e| e.spec.id == target) else {
+                return false;
+            };
+            if entry.editable == editable {
+                return false;
+            }
+            entry.editable = editable;
+            publish_panels_topology_locked(&mut g, now);
+            g.revision += 1;
+            true
+        };
+        if changed {
+            self.emit(HubEvent::PanelsChanged);
+        }
+        changed
+    }
+
+    /// Toggle a single panel visible/hidden by ID (used by tray menu and per-panel hotkeys).
+    /// Returns the new target visibility (`Some(true)` = shown, `Some(false)` = hidden).
+    pub fn toggle_panel(&self, id: &str) -> Option<bool> {
+        let now = Utc::now();
+        let (target_on, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let idx = g.panels.iter().position(|e| e.spec.id == id)?;
+            let currently_visible = compute_panel_visible(&g.panels[idx], &g, now);
+            let target_on = !currently_visible;
+            g.panels[idx].spec.enabled = target_on;
+            g.panels[idx].manual_visible_override = None;
+            publish_panels_topology_locked(&mut g, now);
+            g.revision += 1;
+            (target_on, g.revision)
+        };
+        self.emit(HubEvent::PanelsChanged);
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+        Some(target_on)
+    }
+
+    /// Toggle all panels visible/hidden together (`panels_hotkey`, default `Ctrl+Alt+P`).
+    /// Returns the new target visibility (`true` = shown, `false` = hidden).
+    pub fn toggle_all_panels(&self) -> bool {
+        let now = Utc::now();
+        let (target_on, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let any_visible = g.panels.iter().any(|e| compute_panel_visible(e, &g, now));
+            let target_on = !any_visible;
+            for e in g.panels.iter_mut() {
+                e.spec.enabled = target_on;
+                e.manual_visible_override = None;
+            }
+            publish_panels_topology_locked(&mut g, now);
+            g.revision += 1;
+            (target_on, g.revision)
+        };
+        self.emit(HubEvent::PanelsChanged);
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+        target_on
+    }
+
+    /// Evaluate declarative `OnActivity` visibility, `promote_on` Z-order elevation,
+    /// temporary Z-order decay, and ephemeral panel TTL expiration.
+    /// Returns `true` if any panel state changed.
+    pub fn tick_panels(&self) -> bool {
+        self.tick_panels_at(Utc::now())
+    }
+
+    /// Deterministic timestamped variant of [`Self::tick_panels`] (ideal for unit tests).
+    pub fn tick_panels_at(&self, now: DateTime<Utc>) -> bool {
+        let (changed, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let mut changed = false;
+
+            // 1. Expire TTL ephemeral panels.
+            let before_len = g.panels.len();
+            g.panels
+                .retain(|e| !e.spec.ephemeral || e.expires_at.is_none_or(|exp| exp > now));
+            if g.panels.len() != before_len {
+                changed = true;
+            }
+
+            // 2. Evaluate declarative Bus/agent signals and temporary Z-order decay.
+            let prev_states: Vec<(String, bool, PanelZOrder)> = g
+                .panels
+                .iter()
+                .map(|e| {
+                    (
+                        e.spec.id.clone(),
+                        compute_panel_visible(e, &g, now),
+                        compute_panel_z(e, now),
+                    )
+                })
+                .collect();
+
+            let signals: Vec<PanelSignals> = g
+                .panels
+                .iter()
+                .map(|e| evaluate_panel_signals(&e.spec, &g))
+                .collect();
+
+            for (entry, sig) in g.panels.iter_mut().zip(signals.into_iter()) {
+                // Expire finished temporary Z-order overrides.
+                if let Some(until) = entry.temporary_z_until
+                    && now >= until
+                {
+                    entry.temporary_z = None;
+                    entry.temporary_z_until = None;
+                    changed = true;
+                }
+                if sig.has_activity {
+                    entry.last_activity_at = Some(now);
+                    // Clear an old manual hide override once fresh activity arrives on OnActivity panels?
+                    // Respect manual_visible_override until cleared or until idle passes.
+                }
+                let should_promote = entry.spec.promote_on.iter().any(|trig| match trig {
+                    PanelPromoteTrigger::Attention => sig.has_attention,
+                    PanelPromoteTrigger::Failed => sig.has_failed,
+                    PanelPromoteTrigger::Spotlight => sig.has_spotlight,
+                    PanelPromoteTrigger::AnyActivity => sig.has_activity,
+                });
+                if should_promote && entry.spec.base_z != PanelZOrder::Topmost {
+                    let hold = entry.spec.demote_after_secs.max(5) as i64;
+                    entry.temporary_z = Some(PanelZOrder::Topmost);
+                    entry.temporary_z_until = Some(now + Duration::seconds(hold));
+                }
+            }
+
+            let next_states: Vec<(String, bool, PanelZOrder)> = g
+                .panels
+                .iter()
+                .map(|e| {
+                    (
+                        e.spec.id.clone(),
+                        compute_panel_visible(e, &g, now),
+                        compute_panel_z(e, now),
+                    )
+                })
+                .collect();
+            if prev_states != next_states {
+                changed = true;
+            }
+
+            if changed {
+                publish_panels_topology_locked(&mut g, now);
+                g.revision += 1;
+            }
+            (changed, g.revision)
+        };
+        if changed {
+            self.emit(HubEvent::PanelsChanged);
+            self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+        changed
     }
 
     pub fn set_hotkey_status(&self, status: HotkeyStatusDto) {
@@ -1216,6 +1680,14 @@ impl StateHub {
             .filter(|p| matches!(p.state, PluginState::Running | PluginState::StaticLoaded))
             .count();
 
+        let now = Utc::now();
+        let panels_total = g.panels.len();
+        let panels_visible = g
+            .panels
+            .iter()
+            .filter(|p| compute_panel_visible(p, g, now))
+            .count();
+
         DaemonStatus {
             version: g.version.clone(),
             protocol_version: PROTOCOL_VERSION,
@@ -1223,8 +1695,8 @@ impl StateHub {
             lock_mode: g.lock_mode,
             keep_awake: g.keep_awake,
             watchdog_armed: g.watchdog_armed,
-            hud_enabled: g.hud_enabled,
-            desktop_enabled: g.desktop_enabled,
+            panels_visible,
+            panels_total,
             locked_since: g.locked_since,
             active_agents,
             attention_count,
@@ -1250,20 +1722,285 @@ fn status_rank(status: AgentStatus) -> u8 {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct PanelSignals {
+    has_activity: bool,
+    has_attention: bool,
+    has_failed: bool,
+    has_spotlight: bool,
+}
+
+fn scope_matches_agent(agent: &AgentReport, scope: &ModuleScope) -> bool {
+    if let Some(src) = scope
+        .agent_source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !matches_pattern(agent.source.as_deref().unwrap_or(""), src)
+    {
+        return false;
+    }
+    if let Some(prefix) = scope
+        .agent_id_prefix
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let pat = if prefix.contains('*') || prefix.contains(',') {
+            prefix.to_string()
+        } else {
+            format!("{prefix}*")
+        };
+        if !matches_pattern(&agent.id, &pat) {
+            return false;
+        }
+    }
+    if let Some(tag) = scope
+        .agent_tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && !agent.tags.iter().any(|t| matches_pattern(t, tag))
+    {
+        return false;
+    }
+    true
+}
+
+fn default_channel_ns_for_node(node: &LayoutNode) -> Option<&str> {
+    match node {
+        LayoutNode::SlotStage { namespace, .. }
+        | LayoutNode::SlotChannelFeed { namespace, .. }
+        | LayoutNode::SlotChannelView { namespace, .. }
+        | LayoutNode::TerminalFeed { namespace, .. } => Some(namespace.as_str()),
+        LayoutNode::Ticker { namespace, .. } => namespace.as_deref(),
+        LayoutNode::Column { children, .. }
+        | LayoutNode::Row { children, .. }
+        | LayoutNode::BentoGrid { children, .. }
+        | LayoutNode::Carousel { children, .. } => {
+            children.iter().find_map(default_channel_ns_for_node)
+        }
+        LayoutNode::Card { child, .. }
+        | LayoutNode::Scroll { child, .. }
+        | LayoutNode::Anchor { child, .. } => default_channel_ns_for_node(child),
+        _ => None,
+    }
+}
+
+fn evaluate_panel_signals(spec: &PanelSpec, g: &HubInner) -> PanelSignals {
+    let mut sig = PanelSignals::default();
+    for m in spec.modules.iter().filter(|m| m.enabled) {
+        match m.id.as_str() {
+            BUILTIN_MOD_AGENTS => {
+                for a in g
+                    .agents
+                    .values()
+                    .filter(|a| scope_matches_agent(a, &m.scope))
+                {
+                    if matches!(
+                        a.status,
+                        AgentStatus::Pending
+                            | AgentStatus::Running
+                            | AgentStatus::WaitingAttention
+                            | AgentStatus::Failed
+                    ) {
+                        sig.has_activity = true;
+                    }
+                    if a.status == AgentStatus::WaitingAttention {
+                        sig.has_attention = true;
+                    }
+                    if a.status == AgentStatus::Failed {
+                        sig.has_failed = true;
+                    }
+                }
+            }
+            BUILTIN_MOD_WIDGETS => {
+                let prefix = m
+                    .scope
+                    .widget_id_prefix
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if g.widgets.values().any(|w| {
+                    prefix.is_none_or(|p| {
+                        let pat = if p.contains('*') || p.contains(',') {
+                            p.to_string()
+                        } else {
+                            format!("{p}*")
+                        };
+                        matches_pattern(&w.id, &pat)
+                    })
+                }) {
+                    sig.has_activity = true;
+                }
+            }
+            other => {
+                let ns_opt = m
+                    .scope
+                    .namespace
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        if other == BUILTIN_MOD_STAGE {
+                            Some("stage")
+                        } else {
+                            g.modules
+                                .get(other)
+                                .and_then(|reg| default_channel_ns_for_node(&reg.node))
+                        }
+                    });
+                if let Some(ns) = ns_opt
+                    && let Some(entries) = g.channels.get(ns)
+                {
+                    let key_filter = m
+                        .scope
+                        .key_filter
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    for (key, entry) in entries {
+                        if let Some(pat) = key_filter
+                            && !matches_pattern(key, pat)
+                        {
+                            continue;
+                        }
+                        sig.has_activity = true;
+                        if let Some(obj) = entry.value.as_object() {
+                            if obj
+                                .get("spotlight")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                                || obj.get("pinned").and_then(|v| v.as_bool()).unwrap_or(false)
+                            {
+                                sig.has_spotlight = true;
+                            }
+                            let tone = obj.get("tone").and_then(|v| v.as_str()).unwrap_or("");
+                            let badge = obj.get("badge").and_then(|v| v.as_str()).unwrap_or("");
+                            if tone.eq_ignore_ascii_case("warn")
+                                || badge.to_ascii_uppercase().contains("ATTENTION")
+                            {
+                                sig.has_attention = true;
+                            }
+                            if tone.eq_ignore_ascii_case("danger")
+                                || badge.to_ascii_uppercase().contains("FAIL")
+                            {
+                                sig.has_failed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    sig
+}
+
+fn compute_panel_z(entry: &PanelRuntimeEntry, now: DateTime<Utc>) -> PanelZOrder {
+    if let (Some(z), Some(until)) = (entry.temporary_z, entry.temporary_z_until)
+        && now < until
+    {
+        return z;
+    }
+    entry.spec.base_z
+}
+
+fn compute_panel_visible(entry: &PanelRuntimeEntry, g: &HubInner, now: DateTime<Utc>) -> bool {
+    if let Some(ov) = entry.manual_visible_override {
+        return ov;
+    }
+    match entry.spec.visibility {
+        PanelVisibility::Always => true,
+        PanelVisibility::Manual => entry.spec.enabled,
+        PanelVisibility::OnActivity => {
+            if !entry.spec.enabled {
+                return false;
+            }
+            let sig = evaluate_panel_signals(&entry.spec, g);
+            if sig.has_activity {
+                return true;
+            }
+            if let Some(last) = entry.last_activity_at {
+                let hold = entry.spec.demote_after_secs as i64;
+                if hold > 0 && (now - last).num_seconds() < hold {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
+fn panel_entry_to_dto(
+    entry: &PanelRuntimeEntry,
+    g: &HubInner,
+    now: DateTime<Utc>,
+) -> PanelRuntimeDto {
+    let sig = evaluate_panel_signals(&entry.spec, g);
+    let visible = compute_panel_visible(entry, g, now);
+    let effective_z = compute_panel_z(entry, now);
+    let temporary_z_remaining_secs = entry
+        .temporary_z_until
+        .filter(|&until| until > now)
+        .map(|until| (until - now).num_seconds().max(0) as u64);
+    let ttl_remaining_secs = entry
+        .expires_at
+        .filter(|&exp| exp > now)
+        .map(|exp| (exp - now).num_seconds().max(0) as u64);
+    PanelRuntimeDto {
+        spec: entry.spec.clone(),
+        visible,
+        effective_z,
+        temporary_z_remaining_secs,
+        ttl_remaining_secs,
+        has_matching_activity: sig.has_activity,
+        editable: entry.editable,
+    }
+}
+
+fn publish_panels_topology_locked(g: &mut HubInner, now: DateTime<Utc>) {
+    let dtos: Vec<PanelRuntimeDto> = g
+        .panels
+        .iter()
+        .map(|e| panel_entry_to_dto(e, g, now))
+        .collect();
+    if let Ok(value) = serde_json::to_value(&dtos) {
+        g.channels.entry("veil".to_string()).or_default().insert(
+            "panels".to_string(),
+            ChannelEntry {
+                namespace: "veil".into(),
+                key: "panels".into(),
+                value,
+                ttl_secs: None,
+                updated_at: now,
+            },
+        );
+    }
+}
+
 fn normalize_module_list(
     saved: &[SurfaceModuleConfig],
     registry: &HashMap<String, ModuleRegistration>,
 ) -> Vec<SurfaceModuleConfig> {
     let mut out: Vec<SurfaceModuleConfig> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut seen_slots = std::collections::HashSet::new();
+    let mut ordinals: HashMap<&str, usize> = HashMap::new();
     for entry in saved {
-        if registry.contains_key(&entry.id) && seen.insert(entry.id.clone()) {
+        if !registry.contains_key(&entry.id) {
+            continue;
+        }
+        let ord = ordinals.entry(entry.id.as_str()).or_insert(0);
+        let slot = entry.effective_slot_id(*ord);
+        *ord += 1;
+        if seen_slots.insert(slot) {
+            seen_ids.insert(entry.id.clone());
             out.push(entry.clone());
         }
     }
     let mut extras: Vec<&ModuleRegistration> = registry
         .values()
-        .filter(|m| !seen.contains(&m.id))
+        .filter(|m| !seen_ids.contains(&m.id))
         .collect();
     extras.sort_by(|a, b| {
         let a_bi = a.provider == "builtin";
@@ -1271,10 +2008,9 @@ fn normalize_module_list(
         b_bi.cmp(&a_bi).then_with(|| a.id.cmp(&b.id))
     });
     for m in extras {
-        out.push(SurfaceModuleConfig {
-            id: m.id.clone(),
-            enabled: false,
-        });
+        let mut entry = SurfaceModuleConfig::new(&m.id);
+        entry.enabled = false;
+        out.push(entry);
     }
     out
 }
@@ -1302,10 +2038,7 @@ mod tests {
             r"\\.\DISPLAY2".into(),
             MonitorLockConfig {
                 layout: BUILTIN_LOCK_DEFAULT.into(),
-                modules: vec![SurfaceModuleConfig {
-                    id: crate::BUILTIN_MOD_WIDGETS.into(),
-                    enabled: true,
-                }],
+                modules: vec![SurfaceModuleConfig::new(crate::BUILTIN_MOD_WIDGETS)],
             },
         );
         overrides.insert(
@@ -1490,30 +2223,22 @@ mod tests {
             },
         });
 
-        // Newly registered plugin module appears as disabled at the end of surface_modules.
-        let hud_mods = hub.surface_modules(SurfaceKind::Hud);
-        assert!(hud_mods.iter().any(|m| m.id == "pet:stage" && !m.enabled));
+        // Newly registered plugin module appears as disabled at the end of lock_modules.
+        let lock_mods = hub.lock_modules();
+        assert!(lock_mods.iter().any(|m| m.id == "pet:stage" && !m.enabled));
 
         // User enables and promotes `pet:stage` to #1, above `builtin:widgets` and hiding `builtin:agents`.
-        hub.set_surface_modules(
-            SurfaceKind::Hud,
-            vec![
-                SurfaceModuleConfig {
-                    id: "pet:stage".into(),
-                    enabled: true,
-                },
-                SurfaceModuleConfig {
-                    id: "builtin:widgets".into(),
-                    enabled: true,
-                },
-                SurfaceModuleConfig {
-                    id: "builtin:agents".into(),
-                    enabled: false,
-                },
-            ],
-        );
+        hub.set_lock_modules(vec![
+            SurfaceModuleConfig::new("pet:stage"),
+            SurfaceModuleConfig::new("builtin:widgets"),
+            {
+                let mut m = SurfaceModuleConfig::new("builtin:agents");
+                m.enabled = false;
+                m
+            },
+        ]);
 
-        let doc = hub.resolve_layout(SurfaceKind::Hud, true);
+        let doc = hub.resolve_layout(SurfaceKind::Lock, true);
         let serialized = serde_json::to_string(&doc).expect("serialize");
         assert!(serialized.contains("PET_FRAGMENT"));
         assert!(serialized.contains("slot_widget_grid"));
@@ -1625,5 +2350,188 @@ mod tests {
         // Closing the window removes both geometry:* and hover:*.
         hub.remove_surface_geometry("lock", "DISPLAY1");
         assert!(!hub.snapshot().channels.contains_key("veil"));
+    }
+
+    #[test]
+    fn panel_on_activity_promote_demote_and_ttl_lifecycle() {
+        let hub = StateHub::new(
+            "0.2.11",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        let t0 = Utc::now();
+
+        // 1. Auto-pop panel scoped ONLY to `claude-*` stage keys.
+        let mut pop = PanelSpec::new("panel-claude", "Claude Spotlight");
+        pop.visibility = PanelVisibility::OnActivity;
+        pop.promote_on = vec![
+            PanelPromoteTrigger::Attention,
+            PanelPromoteTrigger::Failed,
+            PanelPromoteTrigger::Spotlight,
+            PanelPromoteTrigger::AnyActivity,
+        ];
+        pop.demote_after_secs = 10;
+        pop.modules = vec![SurfaceModuleConfig {
+            id: BUILTIN_MOD_STAGE.into(),
+            enabled: true,
+            slot_id: Some("stage-claude".into()),
+            scope: ModuleScope {
+                key_filter: Some("claude-*".into()),
+                ..Default::default()
+            },
+        }];
+
+        // 2. Bottom panel that promotes to Topmost on Attention for `codex-*` agents.
+        let mut desk = PanelSpec::new("panel-codex", "Codex Board");
+        desk.base_z = PanelZOrder::Bottom;
+        desk.promote_on = vec![PanelPromoteTrigger::Attention, PanelPromoteTrigger::Failed];
+        desk.demote_after_secs = 15;
+        desk.modules = vec![SurfaceModuleConfig {
+            id: BUILTIN_MOD_AGENTS.into(),
+            enabled: true,
+            slot_id: None,
+            scope: ModuleScope {
+                agent_id_prefix: Some("codex".into()),
+                ..Default::default()
+            },
+        }];
+
+        hub.sync_panels_from_config(vec![pop, desk], 8);
+
+        // Initially: pop is hidden (no claude-* activity), desk is visible at Bottom.
+        assert!(!hub.get_panel("panel-claude").unwrap().visible);
+        let d0 = hub.get_panel("panel-codex").unwrap();
+        assert!(d0.visible);
+        assert_eq!(d0.effective_z, PanelZOrder::Bottom);
+
+        // Publish an UNRELATED stage key (`codex-1`) -> must NOT wake `panel-claude`.
+        hub.publish_channel(ChannelEntry {
+            namespace: "stage".into(),
+            key: "codex-1".into(),
+            value: serde_json::json!({"title": "Codex", "text": "Building", "spotlight": true}),
+            ttl_secs: Some(60),
+            updated_at: t0,
+        });
+        hub.tick_panels_at(t0);
+        assert!(!hub.get_panel("panel-claude").unwrap().visible);
+
+        // Publish matching `claude-abc` stage key -> `panel-claude` pops visible!
+        hub.publish_channel(ChannelEntry {
+            namespace: "stage".into(),
+            key: "claude-abc".into(),
+            value: serde_json::json!({"title": "Claude", "text": "Needs approval", "spotlight": true}),
+            ttl_secs: Some(60),
+            updated_at: t0,
+        });
+        hub.tick_panels_at(t0);
+        assert!(hub.get_panel("panel-claude").unwrap().visible);
+
+        // Remove stage key; within demote_after_secs (5s) still visible; after 12s hides cleanly.
+        hub.remove_channel("stage", "claude-abc");
+        let t5 = t0 + Duration::seconds(5);
+        hub.tick_panels_at(t5);
+        assert!(hub.get_panel_at("panel-claude", t5).unwrap().visible);
+        let t12 = t0 + Duration::seconds(12);
+        hub.tick_panels_at(t12);
+        assert!(!hub.get_panel_at("panel-claude", t12).unwrap().visible);
+
+        // Trigger WaitingAttention on `codex-worker-1` -> `panel-codex` dynamically promotes to Topmost!
+        hub.upsert_agent(AgentReport {
+            id: "codex-worker-1".into(),
+            source: Some("codex".into()),
+            title: "Codex".into(),
+            status: AgentStatus::WaitingAttention,
+            progress: None,
+            step: None,
+            tags: vec![],
+            ttl_secs: Some(120),
+            pinned: false,
+            started_at: t0,
+            updated_at: t0,
+        });
+        let t13 = t0 + Duration::seconds(13);
+        hub.tick_panels_at(t13);
+        assert_eq!(
+            hub.get_panel_at("panel-codex", t13).unwrap().effective_z,
+            PanelZOrder::Topmost
+        );
+
+        // Mark agent Done -> after demote_after_secs (15s), `panel-codex` sinks back to Bottom!
+        hub.remove_agent("codex-worker-1");
+        let t30 = t0 + Duration::seconds(30);
+        hub.tick_panels_at(t30);
+        assert_eq!(
+            hub.get_panel_at("panel-codex", t30).unwrap().effective_z,
+            PanelZOrder::Bottom
+        );
+
+        // Ephemeral TTL panel auto-expires cleanly.
+        let mut eph = PanelSpec::new("dyn-temp", "Temp Agent");
+        eph.ttl_secs = Some(20);
+        let created = hub.upsert_panel(eph, true).expect("plugin upsert");
+        assert!(created.spec.ephemeral);
+        assert!(hub.get_panel("dyn-temp").is_some());
+        hub.tick_panels_at(Utc::now() + Duration::seconds(30));
+        assert!(hub.get_panel("dyn-temp").is_none());
+    }
+
+    #[test]
+    fn panel_plugin_control_respects_allow_flag_and_duplicate_module_slots() {
+        let hub = StateHub::new(
+            "0.3.0",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        let mut locked_panel = PanelSpec::new("owner-only", "Owner Board");
+        locked_panel.allow_plugin_control = false;
+        locked_panel.modules = vec![
+            SurfaceModuleConfig {
+                id: BUILTIN_MOD_STAGE.into(),
+                enabled: true,
+                slot_id: Some("stage-a".into()),
+                scope: ModuleScope {
+                    title: Some("Agent A".into()),
+                    key_filter: Some("agent-a*".into()),
+                    ..Default::default()
+                },
+            },
+            SurfaceModuleConfig {
+                id: BUILTIN_MOD_STAGE.into(),
+                enabled: true,
+                slot_id: Some("stage-b".into()),
+                scope: ModuleScope {
+                    title: Some("Agent B".into()),
+                    key_filter: Some("agent-b*".into()),
+                    ..Default::default()
+                },
+            },
+        ];
+        hub.sync_panels_from_config(vec![locked_panel], 2);
+
+        // Plugin cannot control or remove a protected panel, while local IPC still can.
+        let patch = PanelControlPatch {
+            visible: Some(false),
+            ..Default::default()
+        };
+        assert!(
+            hub.control_panel("owner-only", patch.clone(), true)
+                .is_err()
+        );
+        assert!(hub.remove_panel("owner-only", true).is_err());
+        assert!(hub.control_panel("owner-only", patch, false).is_ok());
+
+        // Duplicate `builtin:stage` mounts both render as distinct Anchor slots in the resolved doc.
+        let doc = hub.resolve_panel_layout("owner-only").expect("panel doc");
+        let serialized = serde_json::to_string(&doc).expect("json");
+        assert!(serialized.contains("\"stage-a\""));
+        assert!(serialized.contains("\"stage-b\""));
+        assert!(serialized.contains("\"agent-a*\""));
+        assert!(serialized.contains("\"agent-b*\""));
     }
 }

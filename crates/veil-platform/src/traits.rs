@@ -4,7 +4,7 @@ use raw_window_handle::RawWindowHandle;
 use std::path::Path;
 use thiserror::Error;
 use tokio::sync::mpsc;
-use veil_protocol::{LockMode, PlatformCapabilitiesDto, SurfaceKind};
+use veil_protocol::{LockMode, PanelZOrder, PlatformCapabilitiesDto, SurfaceKind};
 
 #[derive(Debug, Error)]
 pub enum PlatformError {
@@ -49,11 +49,13 @@ pub trait InputGateGuard: Send + Sync {
     fn is_active(&self) -> bool;
 }
 
-/// Declarative window configuration policy for `Lock`, `Hud`, or `Desktop` surfaces.
+/// Declarative window configuration policy for `Lock` or unlocked `Panel` surfaces.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceWindowPolicy {
     pub surface: SurfaceKind,
     pub lock_mode: LockMode,
+    /// Dynamic OS Z-order layer (`Topmost`, `Normal`, `Bottom`). Always `Topmost` for `Lock`.
+    pub z_order: PanelZOrder,
     pub capture_excluded: bool,
     pub click_through: bool,
     /// Translucent window opacity in `[0.35, 1.0]` applied via OS layered alpha.
@@ -67,6 +69,7 @@ impl SurfaceWindowPolicy {
         Self {
             surface: SurfaceKind::Lock,
             lock_mode: mode,
+            z_order: PanelZOrder::Topmost,
             capture_excluded: mode == LockMode::Ghost,
             click_through: mode == LockMode::Ghost,
             opacity: 1.0,
@@ -74,10 +77,12 @@ impl SurfaceWindowPolicy {
         }
     }
 
-    pub fn hud(capture_excluded: bool, click_through: bool) -> Self {
+    /// Unified unlocked Panel policy supporting dynamic `Topmost` / `Normal` / `Bottom` Z-order.
+    pub fn panel(z_order: PanelZOrder, capture_excluded: bool, click_through: bool) -> Self {
         Self {
-            surface: SurfaceKind::Hud,
+            surface: SurfaceKind::Panel,
             lock_mode: LockMode::Ghost,
+            z_order,
             capture_excluded,
             click_through,
             opacity: 0.94,
@@ -85,15 +90,11 @@ impl SurfaceWindowPolicy {
         }
     }
 
-    pub fn desktop(capture_excluded: bool) -> Self {
-        Self {
-            surface: SurfaceKind::Desktop,
-            lock_mode: LockMode::Ghost,
-            capture_excluded,
-            click_through: true,
-            opacity: 0.88,
-            editable: false,
+    pub fn with_z_order(mut self, z_order: PanelZOrder) -> Self {
+        if self.surface == SurfaceKind::Panel {
+            self.z_order = z_order;
         }
+        self
     }
 
     pub fn with_opacity(mut self, opacity: f32) -> Self {
@@ -104,6 +105,26 @@ impl SurfaceWindowPolicy {
     pub fn with_editable(mut self, editable: bool) -> Self {
         self.editable = editable;
         self
+    }
+}
+
+/// Theme hints for native OS decorated windows (Control Center, Preview, Remote Unlock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AppWindowTheme {
+    pub is_light: bool,
+    /// RGB caption bar color `(r, g, b)`.
+    pub caption_rgb: (u8, u8, u8),
+    /// RGB titlebar text color `(r, g, b)`.
+    pub text_rgb: (u8, u8, u8),
+}
+
+impl Default for AppWindowTheme {
+    fn default() -> Self {
+        Self {
+            is_light: false,
+            caption_rgb: (0x0C, 0x10, 0x1B),
+            text_rgb: (0xE6, 0xED, 0xF7),
+        }
     }
 }
 
@@ -160,15 +181,19 @@ pub trait PlatformBackend: Send + Sync {
         Ok(())
     }
 
-    /// Configure an overlay window for `Lock`, `Hud`, or `Desktop` surface policy.
+    /// Configure an overlay window for `Lock` or unlocked `Panel` surface policy.
     fn configure_surface_window(
         &self,
         handle: RawWindowHandle,
         policy: SurfaceWindowPolicy,
     ) -> Result<(), PlatformError>;
 
-    /// Apply native dark titlebar & rounded window chrome to standard decorated app windows.
-    fn style_app_window(&self, _handle: RawWindowHandle) -> Result<(), PlatformError> {
+    /// Apply theme-matched native titlebar chrome & rounded corners to decorated app windows.
+    fn style_app_window(
+        &self,
+        _handle: RawWindowHandle,
+        _theme: AppWindowTheme,
+    ) -> Result<(), PlatformError> {
         Ok(())
     }
 
@@ -217,16 +242,16 @@ pub trait PlatformBackend: Send + Sync {
         self.configure_surface_window(handle, SurfaceWindowPolicy::lock(mode))
     }
 
-    /// Re-assert Z-order (`HWND_TOPMOST` for Lock/Hud, `HWND_BOTTOM` for Desktop) without activating.
-    fn reassert_surface_z_order(
+    /// Re-assert an arbitrary Panel/Lock Z-order (`Topmost`, `Normal`, `Bottom`) without stealing focus.
+    fn reassert_panel_z_order(
         &self,
         handle: RawWindowHandle,
-        surface: SurfaceKind,
+        z_order: PanelZOrder,
     ) -> Result<(), PlatformError>;
 
     /// Re-assert topmost Z-order without activating or stealing OS focus.
     fn reassert_topmost(&self, handle: RawWindowHandle) -> Result<(), PlatformError> {
-        self.reassert_surface_z_order(handle, SurfaceKind::Lock)
+        self.reassert_panel_z_order(handle, PanelZOrder::Topmost)
     }
 
     /// Install low-level input interception.

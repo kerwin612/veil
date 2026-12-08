@@ -12,7 +12,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 use veil_sdk::veil_protocol::{
-    AgentReport, ChannelEntry, DEFAULT_HTTP_ADDR, IpcRequest, IpcResponse, LogEntry, WidgetItem,
+    AgentReport, ChannelEntry, DEFAULT_HTTP_ADDR, IpcRequest, IpcResponse, LogEntry,
+    PanelControlPatch, PanelSpec, WidgetItem,
 };
 use veil_sdk::{PluginEvent, VeilPluginClient};
 
@@ -182,6 +183,52 @@ fn handle_connection(mut stream: TcpStream, client: &VeilPluginClient, auth_toke
         ("GET", "/api/v1/modules") => forward_rpc(&mut stream, client, IpcRequest::ListModules),
         ("GET", "/api/v1/overlays") => forward_rpc(&mut stream, client, IpcRequest::ListOverlays),
         ("GET", "/api/v1/geometry") => forward_rpc(&mut stream, client, IpcRequest::GetGeometry),
+        ("GET", "/api/v1/panels") => forward_rpc(&mut stream, client, IpcRequest::ListPanels),
+        ("POST", "/api/v1/panels") => match serde_json::from_slice::<PanelSpec>(&body) {
+            Ok(panel) => forward_rpc(&mut stream, client, IpcRequest::UpsertPanel { panel }),
+            Err(err) => write_json(
+                &mut stream,
+                400,
+                "Bad Request",
+                &serde_json::json!({ "error": format!("invalid panel spec: {err}") }),
+            ),
+        },
+        ("PATCH", p) if p.starts_with("/api/v1/panels/") => {
+            let id = p.trim_start_matches("/api/v1/panels/").trim().to_string();
+            if id.is_empty() {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &serde_json::json!({ "error": "missing panel id in path" }),
+                );
+            } else {
+                match serde_json::from_slice::<PanelControlPatch>(&body) {
+                    Ok(patch) => {
+                        forward_rpc(&mut stream, client, IpcRequest::ControlPanel { id, patch })
+                    }
+                    Err(err) => write_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &serde_json::json!({ "error": format!("invalid panel patch: {err}") }),
+                    ),
+                }
+            }
+        }
+        ("DELETE", p) if p.starts_with("/api/v1/panels/") => {
+            let id = p.trim_start_matches("/api/v1/panels/").trim().to_string();
+            if id.is_empty() {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &serde_json::json!({ "error": "missing panel id in path" }),
+                );
+            } else {
+                forward_rpc(&mut stream, client, IpcRequest::RemovePanel { id });
+            }
+        }
         ("GET", "/api/v1/plugins") => forward_rpc(&mut stream, client, IpcRequest::ListPlugins),
         ("POST", "/api/v1/agents") => match serde_json::from_slice::<AgentReport>(&body) {
             Ok(agent) => forward_rpc(&mut stream, client, IpcRequest::UpsertAgent { agent }),
@@ -221,6 +268,13 @@ fn handle_connection(mut stream: TcpStream, client: &VeilPluginClient, auth_toke
         },
         ("POST", "/api/v1/stage") => match serde_json::from_slice::<serde_json::Value>(&body) {
             Ok(mut val) => {
+                let namespace = val
+                    .get("namespace")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("stage")
+                    .to_string();
                 let key = val
                     .get("key")
                     .and_then(|v| v.as_str())
@@ -233,11 +287,12 @@ fn handle_connection(mut stream: TcpStream, client: &VeilPluginClient, auth_toke
                     .and_then(|v| v.as_u64())
                     .filter(|&s| s > 0);
                 if let Some(obj) = val.as_object_mut() {
+                    obj.remove("namespace");
                     obj.remove("key");
                     obj.remove("ttl_secs");
                 }
                 match serde_json::from_value::<ChannelEntry>(serde_json::json!({
-                    "namespace": "stage",
+                    "namespace": namespace,
                     "key": key,
                     "value": val,
                     "ttl_secs": ttl_secs,
@@ -350,7 +405,11 @@ fn build_agent_guide() -> serde_json::Value {
             "GET /api/v1/modules": "Registered composable surface modules envelope: { type: 'modules', modules: [{ id, name, description, provider }] }",
             "GET /api/v1/overlays": "Registered full-screen spatial Lock Screen overlays envelope: { type: 'overlays', overlays: [...], active_lock: [...] }",
             "GET /api/v1/geometry": "Live rendered card & module anchor bounding boxes (x, y, width, height) for every open surface: { type: 'geometry', surfaces: [...] }",
-            "GET /api/v1/plugins": "Discovered plugins envelope: { type: 'plugins', plugins: [...] } (includes declarative GUI controls)",
+            "GET /api/v1/panels": "Live unlocked Panel topology (multi-instance Panels, Z-order, visibility, and per-module ModuleScope routing filters): { type: 'panels', panels: [...] }",
+            "POST /api/v1/panels": "Create/update a PanelSpec (including optional ttl_secs for ephemeral boards); requires explicit user grant `panel.manage` on http-gateway (403 by default)",
+            "PATCH /api/v1/panels/:id": "Dynamically show/hide, promote/demote z_order (topmost|normal|bottom, optional duration_secs), or move/resize an existing Panel; requires user grant `panel.control` on http-gateway (403 by default)",
+            "DELETE /api/v1/panels/:id": "Remove an unlocked Panel by id; requires user grant `panel.manage` on http-gateway (403 by default)",
+            "GET /api/v1/plugins": "Discovered plugins envelope: { type: 'plugins', plugins: [...] } (includes declarative GUI controls & optional_permissions/granted_permissions)",
             "POST /api/v1/agents": "Upsert an AI agent card on std/agents (status: pending|running|waiting_attention|done|failed|stale)",
             "POST /api/v1/widgets": "Upsert a KPI/progress metric card on std/widgets",
             "POST /api/v1/logs": "Append a line to std/logs",
@@ -363,7 +422,7 @@ fn build_agent_guide() -> serde_json::Value {
             "terminal": "Live Agent Console (TerminalFeed): `{ prefix, text, tone }` lines streamed onto the dark monospace console.",
             "notice": "Multi-Source Away Notice Board (SlotChannelFeed): `{ text, tag, meta, pinned, tone }`. Use your own key (e.g. `claude`, `codex`) — NEVER overwrite `owner` (humans can post `notice/owner` directly in Control Center -> Plugins -> Away Notice Board -> Configure, or Surfaces -> Input).",
             "ticker": "Scrolling Cyberpunk Marquee (Ticker): plain strings or `{ text }` streamed horizontally with zero vertical overflow.",
-            "veil": "Read-only kernel telemetry: `geometry:<surface>:<monitor>` (live AnchorBox bounds) and `hover:<surface>:<monitor>` (privacy-preserving semantic hovered anchor_id/pressed change events, never raw cursor x/y).",
+            "veil": "Read-only kernel telemetry: `geometry:<surface>:<monitor>` (live AnchorBox bounds), `panels` (live unlocked Panel topology & module scopes), and `hover:<surface>:<monitor>` (privacy-preserving semantic hovered anchor_id/pressed change events, never raw cursor x/y).",
             "system-metrics": "Host telemetry (`host_cpu`, `host_memory`, `disks_summary`, `cpu_history`, `mem_history`)."
         },
         "layout_primitives": [
@@ -386,7 +445,7 @@ fn build_agent_guide() -> serde_json::Value {
             "security_red_lines": "Plugins & HTTP clients can NEVER unlock, lock, shut down, modify passwords, capture raw keystrokes, spoof builtin/foreign asset IDs, write to `custom/veil/*` or `custom/notice/owner`, declare `reserved` anchor zones, exceed 64x64 overlay sprite bounds, or spoof SlotUnlockHud/ActionButton inside SlotStage."
         },
         "layout_rules": {
-            "modular_vs_preset": "[[surfaces.lock_modules]] / hud_modules / desktop_modules apply ONLY when the surface uses a Modular built-in layout (builtin:lock-default, builtin:hud-default, builtin:desktop-default). Standalone plugin presets (e.g. busy-coder:lock, cyber-stage:lock) render their own full-canvas layout and ignore surface module lists.",
+            "modular_vs_preset": "[[surfaces.lock_modules]] and each Panel's [[surfaces.panels.modules]] apply ONLY when using a composable built-in layout (builtin:lock-default or builtin:panel-default). Standalone plugin presets (e.g. busy-coder:lock, busy-coder:panel, cyber-stage:lock) render their own full-canvas layout and ignore module lists.",
             "bento_grid_packing": {
                 "portrait_or_1_col": "All modules stacked in 1 column: [0, 1, 2, ...]",
                 "2_modules": "2 columns (60/40): Col1=[0] | Col2=[1]",
@@ -400,9 +459,9 @@ fn build_agent_guide() -> serde_json::Value {
             "stage": "veil stage push|card|clear",
             "channel": "veil channel publish <ns> <key> --file <json_path> --ttl <secs>",
             "config": "veil config path|show|set <section.key> <val>|reload|export-theme",
-            "surfaces": "veil surface hud|desktop on|off · veil layout list|use · veil module list · veil overlay list|enable|disable · veil geometry [--json] · veil display wake [--duration <secs>] · veil capture lock|hud|desktop [--no-clipboard] [--raw] [--out <path>]",
+            "surfaces": "veil panel list|add|remove|show|hide|z-order|move · veil layout list|use lock <id> · veil module list · veil overlay list|enable|disable · veil geometry [--json] · veil display wake [--duration <secs>] · veil capture lock|panel [--id <panel_id>] [--no-clipboard] [--raw] [--out <path>]",
             "demo_and_agents": "veil demo [--clear] · veil agent clear [--all] · veil agent remove <id>",
-            "plugins": "veil plugin list|enable|disable|restart|dir"
+            "plugins": "veil plugin list|enable|disable|restart|grant|revoke|dir"
         },
         "examples": {
             "post_stage_spotlight": {

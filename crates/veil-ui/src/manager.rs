@@ -1,12 +1,12 @@
-//! Interactive Veil Control Center (Main Window GUI) with cleanly separated
-//! Surface sub-tabs (`Lock Screen` | `Floating HUD` | `Desktop Board`), dedicated
-//! `Appearance` theme gallery, Plugin manager, Startup/Security, and live hotkey conflict indicators.
+//! Interactive Veil Control Center (Main Window GUI) built on the two core
+//! Veil surface primitives (`Lock Screen` | `Panels`), dedicated `Appearance`
+//! theme gallery, Plugin & permission grant manager, Security & Hotkeys, and Activity Log.
 
 use crate::design::{
     ButtonTone, FONT_BOLD, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette, badge, card,
-    chip, close_icon, hairline, hotkey_keycaps, lighten, permission_chip, setting_row, status_dot,
-    styled_button, styled_input, styled_scrollable, styled_slider, styled_toggler, to_color,
-    veil_logo, with_alpha,
+    card_shadow, chip, close_icon, hairline, hotkey_keycaps, lighten, mix, permission_chip,
+    setting_row, status_dot, styled_button, styled_input, styled_scrollable, styled_slider,
+    styled_toggler, to_color, veil_logo, with_alpha,
 };
 use chrono::Local;
 use iced::widget::{
@@ -15,14 +15,15 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
 use std::collections::HashMap;
 use veil_core::{
-    BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_DEFAULT, ScreenCareMode,
-    SurfaceModuleConfig, VeilConfig, VeilTheme,
+    BUILTIN_LOCK_DEFAULT, BUILTIN_PANEL_DEFAULT, ScreenCareMode, SurfaceModuleConfig, VeilConfig,
+    VeilTheme,
 };
 use veil_platform::MonitorRect;
 use veil_protocol::{
     ActiveLayoutsDto, AgentStatus, DashboardSnapshot, HotkeyStatusDto, LayoutSummaryDto, LockMode,
-    LogLevel, ModuleSummaryDto, MonitorRole, OverlaySummaryDto, PluginActionKind,
-    PluginControlDecl, PluginFieldKind, PluginState, PluginStatusDto, SurfaceKind,
+    LogLevel, ModuleSummaryDto, MonitorRole, OverlaySummaryDto, PanelPromoteTrigger,
+    PanelRuntimeDto, PanelVisibility, PanelZOrder, PluginActionKind, PluginControlDecl,
+    PluginFieldKind, PluginPermission, PluginState, PluginStatusDto, SurfaceKind,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -40,8 +41,18 @@ pub enum ManagerTab {
 pub enum SurfaceSubTab {
     #[default]
     Lock,
-    Hud,
-    Desktop,
+    Panels,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeField {
+    Title,
+    Namespace,
+    KeyFilter,
+    AgentSource,
+    AgentIdPrefix,
+    AgentTag,
+    WidgetIdPrefix,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,16 +67,7 @@ pub enum LockMonitorTarget {
 pub enum ManagerAction {
     SelectTab(ManagerTab),
     SelectSurfaceSubTab(SurfaceSubTab),
-    ToggleHud(bool),
-    ToggleDesktop(bool),
-    ToggleSurfaceEdit(SurfaceKind),
-    ResetSurfaceBounds(SurfaceKind),
-    SetHudOpacity(f32),
-    SetDesktopOpacity(f32),
     SetLockOpacity(f32),
-    ToggleHudCaptureExcluded(bool),
-    ToggleHudClickThrough(bool),
-    ToggleDesktopCaptureExcluded(bool),
     HeadlineChanged(String),
     IdleMinsChanged(String),
     SetIdleAutoLockMins(u64),
@@ -102,6 +104,61 @@ pub enum ManagerAction {
         id: String,
         action: PluginActionKind,
     },
+    SetPluginGrant {
+        plugin_id: String,
+        permission: PluginPermission,
+        granted: bool,
+    },
+    SelectPanel(String),
+    OpenPanelSettings(Option<String>),
+    CreatePanel,
+    DeletePanel(String),
+    PanelTitleChanged(String),
+    SavePanelTitle(String),
+    TogglePanelEnabled(String, bool),
+    TogglePanelEdit(String),
+    ResetPanelBounds(String),
+    CapturePanel(String),
+    SetPanelZOrder(String, PanelZOrder),
+    SetPanelVisibility(String, PanelVisibility),
+    TogglePanelPromoteTrigger(String, PanelPromoteTrigger),
+    SetPanelDemoteSecs(String, u64),
+    PanelHotkeyChanged(String),
+    SavePanelHotkey(String),
+    SetPanelOpacity(String, f32),
+    TogglePanelClickThrough(String, bool),
+    TogglePanelCaptureExcluded(String, bool),
+    TogglePanelAllowPluginControl(String, bool),
+    SetPanelLayout(String, String),
+    TogglePanelModule {
+        panel_id: String,
+        index: usize,
+        enabled: bool,
+    },
+    MovePanelModule {
+        panel_id: String,
+        index: usize,
+        delta: i32,
+    },
+    DuplicatePanelModule {
+        panel_id: String,
+        index: usize,
+    },
+    RemovePanelModule {
+        panel_id: String,
+        index: usize,
+    },
+    AddPanelModule {
+        panel_id: String,
+        module_id: String,
+    },
+    TogglePanelModuleScopeEditor(usize),
+    UpdatePanelModuleScope {
+        panel_id: String,
+        index: usize,
+        field: ScopeField,
+        value: String,
+    },
     OpenPluginControls(String),
     ClosePluginControls,
     PluginControlFieldChanged {
@@ -130,8 +187,7 @@ pub enum ManagerAction {
     PasswordConfirmChanged(String),
     SavePassword,
     LockHotkeyChanged(String),
-    HudHotkeyChanged(String),
-    DesktopHotkeyChanged(String),
+    PanelsHotkeyChanged(String),
     SaveHotkeys,
     SelectLockMonitorTarget(LockMonitorTarget),
     SetLockMonitorLayout {
@@ -171,11 +227,14 @@ pub struct ManagerFormState {
     pub tab: ManagerTab,
     pub surface_sub: SurfaceSubTab,
     pub lock_monitor_target: LockMonitorTarget,
+    pub selected_panel_id: String,
+    pub panel_title_input: String,
+    pub panel_hotkey_input: String,
+    pub expanded_panel_module_scope: Option<usize>,
     pub password_input: String,
     pub password_confirm: String,
     pub lock_hotkey_input: String,
-    pub hud_hotkey_input: String,
-    pub desktop_hotkey_input: String,
+    pub panels_hotkey_input: String,
     pub headline_input: String,
     pub idle_mins_input: String,
     pub blackout_mins_input: String,
@@ -195,11 +254,29 @@ impl ManagerFormState {
             tab: ManagerTab::Overview,
             surface_sub: SurfaceSubTab::Lock,
             lock_monitor_target: LockMonitorTarget::Primary,
+            selected_panel_id: cfg
+                .surfaces
+                .normalized_panels()
+                .first()
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| "panel-1".into()),
+            panel_title_input: cfg
+                .surfaces
+                .normalized_panels()
+                .first()
+                .map(|p| p.title.clone())
+                .unwrap_or_else(|| "Panel 1".into()),
+            panel_hotkey_input: cfg
+                .surfaces
+                .normalized_panels()
+                .first()
+                .and_then(|p| p.hotkey.clone())
+                .unwrap_or_default(),
+            expanded_panel_module_scope: None,
             password_input: String::new(),
             password_confirm: String::new(),
             lock_hotkey_input: cfg.general.lock_hotkey.clone(),
-            hud_hotkey_input: cfg.general.hud_hotkey.clone(),
-            desktop_hotkey_input: cfg.general.desktop_hotkey.clone(),
+            panels_hotkey_input: cfg.general.panels_hotkey.clone(),
             headline_input: cfg.general.headline.clone(),
             idle_mins_input: (cfg.general.idle_auto_lock_secs / 60).to_string(),
             blackout_mins_input: cfg.display.blackout_after_mins.to_string(),
@@ -219,8 +296,7 @@ impl ManagerFormState {
     /// the active tab, monitor selection, or toast state.
     pub fn sync_from_config(&mut self, cfg: &VeilConfig) {
         self.lock_hotkey_input = cfg.general.lock_hotkey.clone();
-        self.hud_hotkey_input = cfg.general.hud_hotkey.clone();
-        self.desktop_hotkey_input = cfg.general.desktop_hotkey.clone();
+        self.panels_hotkey_input = cfg.general.panels_hotkey.clone();
         self.headline_input = cfg.general.headline.clone();
         self.idle_mins_input = (cfg.general.idle_auto_lock_secs / 60).to_string();
         self.blackout_mins_input = cfg.display.blackout_after_mins.to_string();
@@ -242,12 +318,9 @@ pub struct ManagerViewData<'a> {
     pub selected_lock_layout: &'a str,
     pub selected_lock_modules: &'a [SurfaceModuleConfig],
     pub selected_lock_has_override: bool,
-    pub hud_modules: &'a [SurfaceModuleConfig],
-    pub desktop_modules: &'a [SurfaceModuleConfig],
+    pub panels: &'a [PanelRuntimeDto],
     pub plugins: &'a [PluginStatusDto],
     pub hotkey_status: &'a HotkeyStatusDto,
-    pub hud_editing: bool,
-    pub desktop_editing: bool,
     pub has_demo_data: bool,
     pub config_path: &'a str,
 }
@@ -657,107 +730,169 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         pal,
     );
 
-    let hud_card = surface_hero_card(
-        "Floating HUD",
-        if data.hud_editing {
-            "Editing · Drag / Resize"
-        } else if status.hud_enabled {
-            "Pinned · Always on Top"
-        } else {
-            "Hidden"
-        },
-        if data.hud_editing {
-            pal.warn
-        } else if status.hud_enabled {
-            pal.accent
-        } else {
-            pal.text_muted
-        },
-        &data.active_layouts.hud,
-        &data.config.general.hud_hotkey,
-        row![
-            styled_button(
-                if status.hud_enabled { "Hide" } else { "Show" },
-                if status.hud_enabled {
-                    ButtonTone::Secondary
-                } else {
-                    ButtonTone::Tinted(pal.accent)
-                },
-                pal,
-                ManagerAction::ToggleHud(!status.hud_enabled),
-            ),
-            styled_button(
-                if data.hud_editing { "Pin" } else { "Move/Size" },
-                if data.hud_editing {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Ghost
-                },
-                pal,
-                ManagerAction::ToggleSurfaceEdit(SurfaceKind::Hud),
-            ),
-        ]
-        .spacing(8)
-        .into(),
-        pal,
-    );
+    let visible_panel_count = data.panels.iter().filter(|p| p.visible).count();
+    let panels_status_color = if visible_panel_count > 0 {
+        pal.accent
+    } else {
+        pal.text_muted
+    };
+    let mut panel_rows = Column::new().spacing(8).width(Length::Fill);
+    if data.panels.is_empty() {
+        panel_rows = panel_rows.push(
+            text("No panels configured yet — click `+ New Panel` to create one.")
+                .size(12)
+                .color(pal.text_muted),
+        );
+    } else {
+        for p in data.panels.iter().take(4) {
+            let dot_col = if p.editable || p.temporary_z_remaining_secs.is_some() {
+                pal.warn
+            } else if p.visible {
+                pal.success
+            } else {
+                pal.text_muted
+            };
+            let pid_toggle = p.spec.id.clone();
+            let pid_edit = p.spec.id.clone();
+            let pid_open = p.spec.id.clone();
+            let mut meta_row = Row::new()
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+                .push(status_dot(dot_col, 7.0))
+                .push(
+                    text(p.spec.title.as_str())
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text)
+                        .wrapping(text::Wrapping::None),
+                )
+                .push(chip(p.effective_z.label(), pal));
+            if p.spec.visibility == PanelVisibility::OnActivity {
+                meta_row = meta_row.push(badge("AUTO", pal.info));
+            }
+            if let Some(hk) = p.spec.hotkey.as_deref()
+                && !hk.is_empty()
+            {
+                meta_row = meta_row.push(hotkey_keycaps(hk, pal));
+            }
+            if let Some(rem) = p.temporary_z_remaining_secs {
+                meta_row = meta_row.push(badge(format!("PROMOTED {rem}s"), pal.warn));
+            }
+            meta_row = meta_row
+                .push(space().width(Length::Fill))
+                .push(styled_button(
+                    if p.spec.enabled { "Hide" } else { "Show" },
+                    if p.spec.enabled {
+                        ButtonTone::Secondary
+                    } else {
+                        ButtonTone::Tinted(pal.accent)
+                    },
+                    pal,
+                    ManagerAction::TogglePanelEnabled(pid_toggle, !p.spec.enabled),
+                ))
+                .push(styled_button(
+                    if p.editable { "Pin" } else { "Move/Size" },
+                    if p.editable {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Ghost
+                    },
+                    pal,
+                    ManagerAction::TogglePanelEdit(pid_edit),
+                ))
+                .push(styled_button(
+                    "Edit",
+                    ButtonTone::Ghost,
+                    pal,
+                    ManagerAction::OpenPanelSettings(Some(pid_open)),
+                ));
 
-    let desktop_card = surface_hero_card(
-        "Desktop Board",
-        if data.desktop_editing {
-            "Editing · Drag / Resize"
-        } else if status.desktop_enabled {
-            "Pinned · Behind Windows"
-        } else {
-            "Hidden"
-        },
-        if data.desktop_editing {
-            pal.warn
-        } else if status.desktop_enabled {
-            pal.info
-        } else {
-            pal.text_muted
-        },
-        &data.active_layouts.desktop,
-        &data.config.general.desktop_hotkey,
-        row![
-            styled_button(
-                if status.desktop_enabled {
-                    "Hide"
-                } else {
-                    "Show"
-                },
-                if status.desktop_enabled {
-                    ButtonTone::Secondary
-                } else {
-                    ButtonTone::Tinted(pal.info)
-                },
-                pal,
-                ManagerAction::ToggleDesktop(!status.desktop_enabled),
-            ),
-            styled_button(
-                if data.desktop_editing {
-                    "Pin"
-                } else {
-                    "Move/Size"
-                },
-                if data.desktop_editing {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Ghost
-                },
-                pal,
-                ManagerAction::ToggleSurfaceEdit(SurfaceKind::Desktop),
-            ),
-        ]
-        .spacing(8)
-        .into(),
-        pal,
-    );
+            panel_rows = panel_rows.push(
+                container(meta_row)
+                    .padding(Padding::from([8, 10]))
+                    .width(Length::Fill)
+                    .style(move |_| container::Style {
+                        background: Some(with_alpha(pal.elevated, 0.55).into()),
+                        border: Border {
+                            color: pal.border_subtle,
+                            width: 1.0,
+                            radius: 9.0.into(),
+                        },
+                        ..Default::default()
+                    }),
+            );
+        }
+        if data.panels.len() > 4 {
+            panel_rows = panel_rows.push(
+                text(format!(
+                    "+ {} more panels — open Manage to configure all instances.",
+                    data.panels.len() - 4
+                ))
+                .size(11)
+                .color(pal.text_muted),
+            );
+        }
+    }
 
-    let surfaces_grid = row![lock_card, hud_card, desktop_card]
-        .spacing(14)
-        .width(Length::Fill);
+    let panels_card = container(
+        column![
+            row![
+                status_dot(panels_status_color, 8.0),
+                text("Panels")
+                    .size(15)
+                    .font(FONT_BOLD)
+                    .color(pal.text)
+                    .wrapping(text::Wrapping::None),
+                text(format!(
+                    "{visible_panel_count} visible · {} total",
+                    data.panels.len()
+                ))
+                .size(12)
+                .font(FONT_SEMIBOLD)
+                .color(panels_status_color),
+                space().width(Length::Fill),
+                styled_button(
+                    "Manage",
+                    ButtonTone::Ghost,
+                    pal,
+                    ManagerAction::OpenPanelSettings(None),
+                ),
+                styled_button(
+                    "+ New Panel",
+                    ButtonTone::Tinted(pal.accent),
+                    pal,
+                    ManagerAction::CreatePanel,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+            panel_rows,
+            row![
+                text("Toggle All Panels").size(11).color(pal.text_muted),
+                hotkey_keycaps(&data.config.general.panels_hotkey, pal),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(10)
+        .width(Length::Fill),
+    )
+    .padding(16)
+    .width(Length::FillPortion(2))
+    .style(move |_| container::Style {
+        background: Some(pal.surface.into()),
+        border: Border {
+            color: pal.border_subtle,
+            width: 1.0,
+            radius: pal.radius.into(),
+        },
+        shadow: card_shadow(pal),
+        ..Default::default()
+    });
+
+    let surfaces_grid = row![lock_card, panels_card].spacing(14).width(Length::Fill);
 
     let kpis = row![
         kpi_tile(
@@ -922,11 +1057,10 @@ fn render_surfaces<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     ]
     .spacing(4);
 
-    // 3-Way Segmented Sub-Tab Bar
+    // 2-Way Binary Convergence Bar: Lock Screen + Unified Multi-Instance Panels
     let subtabs = [
         (SurfaceSubTab::Lock, "Lock Screen"),
-        (SurfaceSubTab::Hud, "Floating HUD"),
-        (SurfaceSubTab::Desktop, "Desktop Board"),
+        (SurfaceSubTab::Panels, "Panels"),
     ];
     let mut seg = Row::new().spacing(6);
     for (sub, label) in subtabs {
@@ -983,8 +1117,7 @@ fn render_surfaces<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
 
     let body = match data.form.surface_sub {
         SurfaceSubTab::Lock => render_surface_lock_tab(data, pal),
-        SurfaceSubTab::Hud => render_surface_hud_tab(data, pal),
-        SurfaceSubTab::Desktop => render_surface_desktop_tab(data, pal),
+        SurfaceSubTab::Panels => render_surface_panels_tab(data, pal),
     };
 
     column![header, segmented_bar, body]
@@ -1407,79 +1540,385 @@ fn render_screen_care_card<'a>(
     card(body.into(), pal, 18.0)
 }
 
-fn render_surface_hud_tab<'a>(
+fn render_surface_panels_tab<'a>(
     data: &ManagerViewData<'a>,
     pal: Palette,
 ) -> Element<'a, ManagerAction> {
-    let opacity_pct = (data.config.surfaces.hud_opacity * 100.0).round() as u32;
-    let bounds_label = match (data.config.surfaces.hud_x, data.config.surfaces.hud_y) {
-        (Some(x), Some(y)) => format!(
-            "{} × {} @ ({}, {})",
-            data.config.surfaces.hud_width, data.config.surfaces.hud_height, x, y
+    let mut selector_row = Row::new().spacing(8).align_y(Alignment::Center);
+    for p in data.panels {
+        let active = p.spec.id == data.form.selected_panel_id;
+        let dot_color = if p.temporary_z_remaining_secs.is_some() {
+            pal.warn
+        } else if p.visible {
+            pal.success
+        } else {
+            pal.text_muted
+        };
+        let pid = p.spec.id.clone();
+        selector_row = selector_row.push(
+            button(
+                row![
+                    status_dot(dot_color, 7.0),
+                    text(p.spec.title.as_str())
+                        .size(12)
+                        .font(if active {
+                            FONT_SEMIBOLD
+                        } else {
+                            iced::Font::DEFAULT
+                        })
+                        .color(if active { pal.text } else { pal.text_secondary })
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([7, 12]))
+            .style(move |_t, status| {
+                let bg = if active {
+                    with_alpha(pal.accent, 0.22)
+                } else if matches!(status, button::Status::Hovered) {
+                    pal.elevated
+                } else {
+                    pal.input_bg
+                };
+                button::Style {
+                    background: Some(bg.into()),
+                    text_color: pal.text,
+                    border: Border {
+                        color: if active {
+                            with_alpha(pal.accent, 0.65)
+                        } else {
+                            pal.border_subtle
+                        },
+                        width: 1.0,
+                        radius: 8.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ManagerAction::SelectPanel(pid)),
+        );
+    }
+
+    let create_row = row![
+        text(format!(
+            "PANEL INSTANCES ({} / {})",
+            data.panels.len(),
+            data.config.surfaces.effective_max_panels()
+        ))
+        .size(11)
+        .font(FONT_SEMIBOLD)
+        .color(pal.text_muted),
+        space().width(Length::Fill),
+        styled_button(
+            "+ New Panel",
+            ButtonTone::Primary,
+            pal,
+            ManagerAction::CreatePanel,
         ),
-        _ => format!(
-            "{} × {} (default corner)",
-            data.config.surfaces.hud_width, data.config.surfaces.hud_height
-        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let selector_card = card(
+        column![
+            create_row,
+            styled_scrollable(container(selector_row).padding(Padding::from([2, 0])), pal),
+        ]
+        .spacing(10)
+        .into(),
+        pal,
+        14.0,
+    );
+
+    let Some(panel) = data
+        .panels
+        .iter()
+        .find(|p| p.spec.id == data.form.selected_panel_id)
+        .or_else(|| data.panels.first())
+    else {
+        return column![
+            selector_card,
+            card(
+                text("No panels yet — click `+ New Panel` above to create one.")
+                    .size(13)
+                    .color(pal.text_muted)
+                    .into(),
+                pal,
+                18.0
+            )
+        ]
+        .spacing(16)
+        .width(Length::Fill)
+        .into();
     };
 
-    let controls = card(
+    let spec = &panel.spec;
+    let pid = spec.id.clone();
+    let opacity_pct = (spec.opacity * 100.0).round() as u32;
+    let bounds_label = match (spec.x, spec.y) {
+        (Some(x), Some(y)) => format!("{} × {} @ ({}, {})", spec.width, spec.height, x, y),
+        _ => format!("{} × {} ({:?})", spec.width, spec.height, spec.anchor),
+    };
+
+    let live_badge_text = if let Some(rem) = panel.temporary_z_remaining_secs {
+        format!(
+            "PROMOTED {} · {rem}s",
+            panel.effective_z.label().to_uppercase()
+        )
+    } else if panel.visible {
+        format!("VISIBLE · {}", panel.effective_z.label().to_uppercase())
+    } else if spec.visibility == PanelVisibility::OnActivity && spec.enabled {
+        "ARMED · WAITING FOR ACTIVITY".into()
+    } else {
+        "HIDDEN".into()
+    };
+    let live_badge_col = if panel.temporary_z_remaining_secs.is_some() {
+        pal.warn
+    } else if panel.visible {
+        pal.success
+    } else {
+        pal.text_muted
+    };
+
+    let pid_title_save = pid.clone();
+    let pid_cap = pid.clone();
+    let pid_edit = pid.clone();
+    let pid_reset = pid.clone();
+    let pid_del = pid.clone();
+
+    let mut action_btns = Row::new().spacing(8).align_y(Alignment::Center);
+    action_btns = action_btns
+        .push(styled_button(
+            if panel.editable {
+                "Pin & Save Position"
+            } else {
+                "Unlock to Drag / Resize"
+            },
+            if panel.editable {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Tinted(pal.accent)
+            },
+            pal,
+            ManagerAction::TogglePanelEdit(pid_edit),
+        ))
+        .push(styled_button(
+            "Reset Bounds",
+            ButtonTone::Ghost,
+            pal,
+            ManagerAction::ResetPanelBounds(pid_reset),
+        ))
+        .push(styled_button(
+            "Capture",
+            ButtonTone::Secondary,
+            pal,
+            ManagerAction::CapturePanel(pid_cap),
+        ));
+    if data.panels.len() > 1 {
+        action_btns = action_btns.push(styled_button(
+            "Delete",
+            ButtonTone::Danger,
+            pal,
+            ManagerAction::DeletePanel(pid_del),
+        ));
+    }
+
+    let pid_en = pid.clone();
+    let pid_op = pid.clone();
+    let pid_ct = pid.clone();
+    let pid_ce = pid.clone();
+    let pid_pc = pid.clone();
+
+    // Z-order segmented pills
+    let mut z_row = Row::new().spacing(6).align_y(Alignment::Center);
+    for z in [
+        PanelZOrder::Topmost,
+        PanelZOrder::Normal,
+        PanelZOrder::Bottom,
+    ] {
+        let active = spec.base_z == z;
+        let p_id = pid.clone();
+        z_row = z_row.push(styled_button(
+            z.label(),
+            if active {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Secondary
+            },
+            pal,
+            ManagerAction::SetPanelZOrder(p_id, z),
+        ));
+    }
+
+    // Visibility pills
+    let mut vis_row = Row::new().spacing(6).align_y(Alignment::Center);
+    for vis in [
+        PanelVisibility::Manual,
+        PanelVisibility::Always,
+        PanelVisibility::OnActivity,
+    ] {
+        let active = spec.visibility == vis;
+        let p_id = pid.clone();
+        vis_row = vis_row.push(styled_button(
+            vis.label(),
+            if active {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Secondary
+            },
+            pal,
+            ManagerAction::SetPanelVisibility(p_id, vis),
+        ));
+    }
+
+    // Auto-Promote trigger toggles
+    let mut prom_row = Row::new().spacing(6).align_y(Alignment::Center);
+    for (trig, label) in [
+        (PanelPromoteTrigger::Attention, "Attention"),
+        (PanelPromoteTrigger::Failed, "Failed"),
+        (PanelPromoteTrigger::Spotlight, "Spotlight"),
+        (PanelPromoteTrigger::AnyActivity, "Any Activity"),
+    ] {
+        let active = spec.promote_on.contains(&trig);
+        let p_id = pid.clone();
+        prom_row = prom_row.push(styled_button(
+            label,
+            if active {
+                ButtonTone::Tinted(pal.warn)
+            } else {
+                ButtonTone::Ghost
+            },
+            pal,
+            ManagerAction::TogglePanelPromoteTrigger(p_id, trig),
+        ));
+    }
+
+    // Hold / Demote duration presets
+    let mut hold_row = Row::new().spacing(6).align_y(Alignment::Center);
+    for secs in [10u64, 15, 30, 60] {
+        let active = spec.demote_after_secs == secs;
+        let p_id = pid.clone();
+        hold_row = hold_row.push(styled_button(
+            format!("{secs}s"),
+            if active {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Secondary
+            },
+            pal,
+            ManagerAction::SetPanelDemoteSecs(p_id, secs),
+        ));
+    }
+
+    // Optional per-panel dedicated global hotkey input
+    let pid_hk_save = pid.clone();
+    let panel_hk_err = data.hotkey_status.panel_errors.get(&spec.id);
+    let hk_badge = if let Some(err) = panel_hk_err {
+        badge(err.as_str(), pal.danger)
+    } else if spec.hotkey.is_some() {
+        badge("ACTIVE", pal.success)
+    } else {
+        badge("NONE", pal.text_muted)
+    };
+    let hk_row = row![
+        container(styled_input(
+            "e.g. Ctrl+Alt+1 (optional)",
+            &data.form.panel_hotkey_input,
+            pal,
+            false,
+            ManagerAction::PanelHotkeyChanged,
+        ))
+        .width(Length::Fixed(180.0)),
+        styled_button(
+            "Apply",
+            ButtonTone::Secondary,
+            pal,
+            ManagerAction::SavePanelHotkey(pid_hk_save),
+        ),
+        hk_badge,
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+
+    let mut header_badges = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .push(chip(format!("id: {}", spec.id), pal))
+        .push(badge(live_badge_text, live_badge_col))
+        .push(chip(bounds_label, pal));
+    if spec.ephemeral {
+        header_badges = header_badges.push(badge("EPHEMERAL", pal.info));
+    }
+
+    let panel_controls = card(
         column![
-            setting_row(
-                "Show Floating HUD",
-                "Always-on-top compact telemetry card while unlocked.",
-                styled_toggler(
-                    data.snapshot.status.hud_enabled,
+            row![
+                container(styled_input(
+                    "Panel Title",
+                    &data.form.panel_title_input,
                     pal,
-                    ManagerAction::ToggleHud,
+                    false,
+                    ManagerAction::PanelTitleChanged,
+                ))
+                .width(Length::Fixed(240.0)),
+                styled_button(
+                    "Rename",
+                    ButtonTone::Secondary,
+                    pal,
+                    ManagerAction::SavePanelTitle(pid_title_save),
                 ),
+                space().width(Length::Fill),
+                action_btns,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+            header_badges,
+            hairline(pal),
+            setting_row(
+                "Enable Panel",
+                "Show this panel (or arm it when Visibility is set to Auto on Activity).",
+                styled_toggler(spec.enabled, pal, move |v| {
+                    ManagerAction::TogglePanelEnabled(pid_en.clone(), v)
+                }),
                 pal,
             ),
             hairline(pal),
-            row![
-                column![
-                    text("Free Drag & Resize (Pin Lock)")
-                        .size(13)
-                        .font(FONT_SEMIBOLD)
-                        .color(pal.text),
-                    text(if data.hud_editing {
-                        "UNLOCKED: Drag the top handle bar to move, drag edges/corners to resize, then click Pin."
-                    } else {
-                        "PINNED: Position & size locked; mouse click-through runs normally."
-                    })
-                    .size(12)
-                    .color(if data.hud_editing { pal.warn } else { pal.text_muted }),
-                    row![chip(bounds_label, pal)].spacing(6),
-                ]
-                .spacing(4)
-                .width(Length::Fill),
-                row![
-                    styled_button(
-                        if data.hud_editing {
-                            "Pin & Save Position"
-                        } else {
-                            "Unlock to Drag / Resize"
-                        },
-                        if data.hud_editing {
-                            ButtonTone::Primary
-                        } else {
-                            ButtonTone::Tinted(pal.accent)
-                        },
-                        pal,
-                        ManagerAction::ToggleSurfaceEdit(SurfaceKind::Hud),
-                    ),
-                    styled_button(
-                        "Reset",
-                        ButtonTone::Ghost,
-                        pal,
-                        ManagerAction::ResetSurfaceBounds(SurfaceKind::Hud),
-                    ),
-                ]
-                .spacing(8),
-            ]
-            .spacing(16)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
+            setting_row(
+                "Base Z-Order Layer",
+                "Topmost floats above apps; Bottom sits quietly behind windows; Normal behaves like a regular window.",
+                z_row.into(),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Visibility Lifecycle",
+                "Auto on Activity keeps the panel closed (0 GPU) until matching scoped Bus/agent data arrives.",
+                vis_row.into(),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Auto-Promote to Topmost On",
+                "Temporarily floats a Bottom/Normal panel to Topmost without stealing focus when selected events hit.",
+                prom_row.into(),
+                pal,
+            ),
+            setting_row(
+                "Hold / Demote Timeout",
+                "Seconds to keep a promoted or Auto-on-Activity panel up after events settle.",
+                hold_row.into(),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Dedicated Hotkey",
+                "Optional global shortcut to toggle just this panel (leave blank to use Toggle All Panels).",
+                hk_row.into(),
+                pal,
+            ),
             hairline(pal),
             row![
                 text("Live Glass Opacity")
@@ -1487,13 +1926,9 @@ fn render_surface_hud_tab<'a>(
                     .font(FONT_SEMIBOLD)
                     .color(pal.text)
                     .width(Length::Fixed(150.0)),
-                styled_slider(
-                    0.45..=1.0,
-                    data.config.surfaces.hud_opacity,
-                    0.02,
-                    pal,
-                    ManagerAction::SetHudOpacity,
-                ),
+                styled_slider(0.45..=1.0, spec.opacity, 0.02, pal, move |v| {
+                    ManagerAction::SetPanelOpacity(pid_op.clone(), v)
+                }),
                 text(format!("{opacity_pct}%"))
                     .size(12)
                     .font(FONT_MONO_SEMIBOLD)
@@ -1505,23 +1940,28 @@ fn render_surface_hud_tab<'a>(
             hairline(pal),
             setting_row(
                 "Click-Through When Pinned",
-                "Mouse clicks pass directly through the HUD to underlying windows.",
-                styled_toggler(
-                    data.config.surfaces.hud_click_through,
-                    pal,
-                    ManagerAction::ToggleHudClickThrough,
-                ),
+                "Mouse clicks pass straight through this panel to underlying windows (turn OFF for interactive buttons).",
+                styled_toggler(spec.click_through, pal, move |v| {
+                    ManagerAction::TogglePanelClickThrough(pid_ct.clone(), v)
+                }),
                 pal,
             ),
             hairline(pal),
             setting_row(
-                "Hide HUD from Screen Capture & Sharing",
-                "Excludes HUD from screenshots, OBS, and screen sharing (keep OFF to see it in Remote Desktop).",
-                styled_toggler(
-                    data.config.surfaces.hud_capture_excluded,
-                    pal,
-                    ManagerAction::ToggleHudCaptureExcluded,
-                ),
+                "Hide from Screen Capture & Sharing",
+                "Excludes this panel from screenshots, OBS, and screen sharing (keep OFF to see it in Remote Desktop).",
+                styled_toggler(spec.capture_excluded, pal, move |v| {
+                    ManagerAction::TogglePanelCaptureExcluded(pid_ce.clone(), v)
+                }),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Allow Plugin Orchestration",
+                "Permits plugins that you explicitly granted `panel.control` / `panel.manage` to show, hide, move, or re-layer this panel.",
+                styled_toggler(spec.allow_plugin_control, pal, move |v| {
+                    ManagerAction::TogglePanelAllowPluginControl(pid_pc.clone(), v)
+                }),
                 pal,
             ),
         ]
@@ -1531,157 +1971,300 @@ fn render_surface_hud_tab<'a>(
         18.0,
     );
 
-    let hud_content = render_surface_content_card(
-        "FLOATING HUD CONTENT",
-        SurfaceKind::Hud,
-        &data.active_layouts.hud,
-        BUILTIN_HUD_DEFAULT,
-        data.hud_modules,
-        data.modules,
-        data.layouts,
-        data.plugins,
-        pal,
-    );
+    // Clean Panel Layout Selector (every layout with `surface == SurfaceKind::Panel`)
+    let is_composable = spec.layout == BUILTIN_PANEL_DEFAULT;
+    let mut layout_row = Row::new().spacing(8).align_y(Alignment::Center);
+    for l in data
+        .layouts
+        .iter()
+        .filter(|l| l.surface == SurfaceKind::Panel)
+    {
+        let active = spec.layout == l.id;
+        let p_id = pid.clone();
+        let l_id = l.id.clone();
+        layout_row = layout_row.push(styled_button(
+            l.name.as_str(),
+            if active {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Secondary
+            },
+            pal,
+            ManagerAction::SetPanelLayout(p_id, l_id),
+        ));
+    }
 
-    let action_strip = render_surface_action_strip(SurfaceKind::Hud, data, pal);
+    // Scoped Modules Editor (supports duplicate mounts + fine-grained ModuleScope routing!)
+    let mut mod_list = Column::new().spacing(8).width(Length::Fill);
+    let mod_count = spec.modules.len();
+    for (idx, entry) in spec.modules.iter().enumerate() {
+        let mod_name = data
+            .modules
+            .iter()
+            .find(|m| m.id == entry.id)
+            .map(|m| m.name.as_str())
+            .unwrap_or(entry.id.as_str());
+        let has_scope = !entry.scope.is_empty();
+        let is_expanded = data.form.expanded_panel_module_scope == Some(idx);
 
-    column![action_strip, controls, hud_content]
-        .spacing(16)
-        .width(Length::Fill)
-        .into()
-}
+        let p_tog = pid.clone();
+        let p_up = pid.clone();
+        let p_dn = pid.clone();
+        let p_dup = pid.clone();
+        let p_rm = pid.clone();
 
-fn render_surface_desktop_tab<'a>(
-    data: &ManagerViewData<'a>,
-    pal: Palette,
-) -> Element<'a, ManagerAction> {
-    let opacity_pct = (data.config.surfaces.desktop_opacity * 100.0).round() as u32;
-    let bounds_label = match (
-        data.config.surfaces.desktop_x,
-        data.config.surfaces.desktop_y,
-    ) {
-        (Some(x), Some(y)) => format!(
-            "{} × {} @ ({}, {})",
-            data.config.surfaces.desktop_width, data.config.surfaces.desktop_height, x, y
-        ),
-        _ => format!(
-            "{} × {} (default right)",
-            data.config.surfaces.desktop_width, data.config.surfaces.desktop_height
-        ),
-    };
+        let mut scope_summary = String::new();
+        if let Some(ns) = entry.scope.namespace.as_deref().filter(|s| !s.is_empty()) {
+            scope_summary.push_str(&format!("ns={ns} "));
+        }
+        if let Some(kf) = entry.scope.key_filter.as_deref().filter(|s| !s.is_empty()) {
+            scope_summary.push_str(&format!("key={kf} "));
+        }
+        if let Some(aid) = entry
+            .scope
+            .agent_id_prefix
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            scope_summary.push_str(&format!("agent={aid} "));
+        }
+        if let Some(src) = entry
+            .scope
+            .agent_source
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            scope_summary.push_str(&format!("src={src} "));
+        }
+        if let Some(tag) = entry.scope.agent_tag.as_deref().filter(|s| !s.is_empty()) {
+            scope_summary.push_str(&format!("tag={tag} "));
+        }
+        if let Some(wid) = entry
+            .scope
+            .widget_id_prefix
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            scope_summary.push_str(&format!("widget={wid} "));
+        }
 
-    let controls = card(
-        column![
-            setting_row(
-                "Show Desktop Ambient Board",
-                "Ambient telemetry panel pinned behind normal windows (above your desktop wallpaper).",
-                styled_toggler(
-                    data.snapshot.status.desktop_enabled,
-                    pal,
-                    ManagerAction::ToggleDesktop,
-                ),
-                pal,
-            ),
-            hairline(pal),
-            row![
-                column![
-                    text("Free Drag & Resize (Pin Lock)")
-                        .size(13)
-                        .font(FONT_SEMIBOLD)
-                        .color(pal.text),
-                    text(if data.desktop_editing {
-                        "UNLOCKED: Temporarily brought to front so you can move & resize edges, then click Pin to return behind windows."
-                    } else {
-                        "PINNED: Sits quietly behind normal windows and lets mouse clicks pass through."
-                    })
-                    .size(12)
-                    .color(if data.desktop_editing { pal.warn } else { pal.text_muted }),
-                    row![chip(bounds_label, pal)].spacing(6),
-                ]
-                .spacing(4)
-                .width(Length::Fill),
-                row![
-                    styled_button(
-                        if data.desktop_editing {
-                            "Pin & Save Position"
-                        } else {
-                            "Unlock to Drag / Resize"
-                        },
-                        if data.desktop_editing {
-                            ButtonTone::Primary
-                        } else {
-                            ButtonTone::Tinted(pal.info)
-                        },
-                        pal,
-                        ManagerAction::ToggleSurfaceEdit(SurfaceKind::Desktop),
-                    ),
-                    styled_button(
-                        "Reset",
-                        ButtonTone::Ghost,
-                        pal,
-                        ManagerAction::ResetSurfaceBounds(SurfaceKind::Desktop),
-                    ),
-                ]
-                .spacing(8),
-            ]
-            .spacing(16)
+        let mut header_row = Row::new()
+            .spacing(8)
             .align_y(Alignment::Center)
-            .width(Length::Fill),
-            hairline(pal),
-            row![
-                text("Live Glass Opacity")
-                    .size(13)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text)
-                    .width(Length::Fixed(150.0)),
-                styled_slider(
-                    0.45..=1.0,
-                    data.config.surfaces.desktop_opacity,
-                    0.02,
-                    pal,
-                    ManagerAction::SetDesktopOpacity,
-                ),
-                text(format!("{opacity_pct}%"))
+            .width(Length::Fill)
+            .push(styled_toggler(entry.enabled, pal, move |v| {
+                ManagerAction::TogglePanelModule {
+                    panel_id: p_tog.clone(),
+                    index: idx,
+                    enabled: v,
+                }
+            }))
+            .push(
+                text(
+                    entry
+                        .scope
+                        .title
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(mod_name),
+                )
+                .size(13)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text),
+            )
+            .push(chip(entry.id.as_str(), pal));
+
+        if has_scope && !scope_summary.is_empty() {
+            header_row = header_row.push(badge(scope_summary.trim().to_string(), pal.info));
+        }
+
+        header_row = header_row
+            .push(space().width(Length::Fill))
+            .push(styled_button(
+                if is_expanded { "Close Scope" } else { "Scope" },
+                if has_scope || is_expanded {
+                    ButtonTone::Tinted(pal.info)
+                } else {
+                    ButtonTone::Ghost
+                },
+                pal,
+                ManagerAction::TogglePanelModuleScopeEditor(idx),
+            ))
+            .push(styled_button(
+                "+ Dup",
+                ButtonTone::Ghost,
+                pal,
+                ManagerAction::DuplicatePanelModule {
+                    panel_id: p_dup,
+                    index: idx,
+                },
+            ));
+        if idx > 0 {
+            header_row = header_row.push(styled_button(
+                "Up",
+                ButtonTone::Ghost,
+                pal,
+                ManagerAction::MovePanelModule {
+                    panel_id: p_up,
+                    index: idx,
+                    delta: -1,
+                },
+            ));
+        }
+        if idx + 1 < mod_count {
+            header_row = header_row.push(styled_button(
+                "Down",
+                ButtonTone::Ghost,
+                pal,
+                ManagerAction::MovePanelModule {
+                    panel_id: p_dn,
+                    index: idx,
+                    delta: 1,
+                },
+            ));
+        }
+        header_row = header_row.push(styled_button(
+            "×",
+            ButtonTone::Danger,
+            pal,
+            ManagerAction::RemovePanelModule {
+                panel_id: p_rm,
+                index: idx,
+            },
+        ));
+
+        let mut item_col = Column::new()
+            .spacing(8)
+            .width(Length::Fill)
+            .push(header_row);
+
+        if is_expanded {
+            let make_field = |label: &'static str,
+                              placeholder: &'static str,
+                              current: Option<&str>,
+                              field: ScopeField| {
+                let p_f = pid.clone();
+                row![
+                    text(label)
+                        .size(11)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_secondary)
+                        .width(Length::Fixed(110.0)),
+                    styled_input(placeholder, current.unwrap_or(""), pal, false, move |val| {
+                        ManagerAction::UpdatePanelModuleScope {
+                            panel_id: p_f.clone(),
+                            index: idx,
+                            field,
+                            value: val,
+                        }
+                    },),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill)
+            };
+
+            let scope_box = container(
+                column![
+                    text("MODULE SCOPE ROUTING (EMPTY = GLOBAL · SUPPORTS WILDCARDS LIKE `claude-*` OR `a*,b*`)")
+                        .size(10)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_muted),
+                    make_field("Title Override", "e.g. Claude Code Live", entry.scope.title.as_deref(), ScopeField::Title),
+                    make_field("Namespace", "e.g. stage or notice", entry.scope.namespace.as_deref(), ScopeField::Namespace),
+                    make_field("Key Filter", "e.g. claude-* or owner", entry.scope.key_filter.as_deref(), ScopeField::KeyFilter),
+                    make_field("Agent Source", "e.g. claude-code", entry.scope.agent_source.as_deref(), ScopeField::AgentSource),
+                    make_field("Agent ID Prefix", "e.g. claude- or agent1", entry.scope.agent_id_prefix.as_deref(), ScopeField::AgentIdPrefix),
+                    make_field("Agent Tag", "e.g. prod or backend", entry.scope.agent_tag.as_deref(), ScopeField::AgentTag),
+                    make_field("Widget Prefix", "e.g. cpu,mem or disk-*", entry.scope.widget_id_prefix.as_deref(), ScopeField::WidgetIdPrefix),
+                ]
+                .spacing(6),
+            )
+            .padding(12)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(pal.input_bg.into()),
+                border: Border {
+                    color: with_alpha(pal.info, 0.35),
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            });
+            item_col = item_col.push(scope_box);
+        }
+
+        mod_list = mod_list.push(container(item_col).padding(10).width(Length::Fill).style(
+            move |_| container::Style {
+                background: Some(with_alpha(pal.elevated, 0.55).into()),
+                border: Border {
+                    color: pal.border_subtle,
+                    width: 1.0,
+                    radius: 8.0.into(),
+                },
+                ..Default::default()
+            },
+        ));
+    }
+
+    // Quick "+ Add Module" row from all registered builtin + plugin modules
+    let mut add_mod_row = Row::new().spacing(6).align_y(Alignment::Center);
+    for m in data.modules {
+        let p_id = pid.clone();
+        let m_id = m.id.clone();
+        add_mod_row = add_mod_row.push(styled_button(
+            format!("+ {}", m.name),
+            ButtonTone::Ghost,
+            pal,
+            ManagerAction::AddPanelModule {
+                panel_id: p_id,
+                module_id: m_id,
+            },
+        ));
+    }
+
+    let mut content_col = column![
+        text("LAYOUT & SCOPED MODULES")
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text_muted),
+        styled_scrollable(layout_row, pal),
+        hairline(pal),
+    ]
+    .spacing(12);
+
+    if is_composable {
+        content_col = content_col
+            .push(
+                text("Mounted Modules (you can mount the same module multiple times with independent Scopes)")
                     .size(12)
-                    .font(FONT_MONO_SEMIBOLD)
-                    .color(pal.accent)
-                    .width(Length::Fixed(46.0)),
+                    .color(pal.text_secondary),
+            )
+            .push(mod_list)
+            .push(styled_scrollable(add_mod_row, pal));
+    } else {
+        content_col = content_col.push(
+            row![
+                text("This panel uses a standalone plugin layout. Switch to Composable Panel (Modular) to mount and scope individual modules.")
+                    .size(12)
+                    .color(pal.text_muted)
+                    .width(Length::Fill),
+                styled_button(
+                    "Use Composable Panel",
+                    ButtonTone::Tinted(pal.accent),
+                    pal,
+                    ManagerAction::SetPanelLayout(pid.clone(), BUILTIN_PANEL_DEFAULT.into()),
+                ),
             ]
             .spacing(12)
-            .align_y(Alignment::Center),
-            hairline(pal),
-            setting_row(
-                "Hide Desktop Board from Screen Capture",
-                "Excludes Desktop Board from screenshots and screen sharing (keep OFF for Remote Desktop).",
-                styled_toggler(
-                    data.config.surfaces.desktop_capture_excluded,
-                    pal,
-                    ManagerAction::ToggleDesktopCaptureExcluded,
-                ),
-                pal,
-            ),
-        ]
-        .spacing(12)
-        .into(),
-        pal,
-        18.0,
-    );
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        );
+    }
 
-    let desktop_content = render_surface_content_card(
-        "DESKTOP BOARD CONTENT",
-        SurfaceKind::Desktop,
-        &data.active_layouts.desktop,
-        BUILTIN_DESKTOP_DEFAULT,
-        data.desktop_modules,
-        data.modules,
-        data.layouts,
-        data.plugins,
-        pal,
-    );
+    let content_card = card(content_col.into(), pal, 18.0);
 
-    let action_strip = render_surface_action_strip(SurfaceKind::Desktop, data, pal);
-
-    column![action_strip, controls, desktop_content]
+    column![selector_card, panel_controls, content_card]
         .spacing(16)
         .width(Length::Fill)
         .into()
@@ -1711,36 +2294,7 @@ fn render_surface_action_strip<'a>(
                 ));
             }
         }
-        SurfaceKind::Hud => {
-            let (label, col) = if data.hud_editing {
-                ("Editing · Drag / Resize", pal.warn)
-            } else if data.snapshot.status.hud_enabled {
-                ("Live · Always on Top", pal.accent)
-            } else {
-                ("Hidden", pal.text_muted)
-            };
-            left = left.push(status_dot(col, 7.0)).push(
-                text(label)
-                    .size(12)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text_secondary),
-            );
-        }
-        SurfaceKind::Desktop => {
-            let (label, col) = if data.desktop_editing {
-                ("Editing · Drag / Resize", pal.warn)
-            } else if data.snapshot.status.desktop_enabled {
-                ("Live · Behind Windows", pal.info)
-            } else {
-                ("Hidden", pal.text_muted)
-            };
-            left = left.push(status_dot(col, 7.0)).push(
-                text(label)
-                    .size(12)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text_secondary),
-            );
-        }
+        SurfaceKind::Panel => {}
     }
 
     let options_open = data.form.share_options_open;
@@ -1819,7 +2373,7 @@ fn render_surface_action_strip<'a>(
 fn render_appearance<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
     let header = column![
         text("Appearance").size(24).font(FONT_BOLD).color(pal.text),
-        text("Hot-reload color themes and typography preferences across Control Center, Lock, HUD, and Desktop.")
+        text("Hot-reload color themes and typography preferences across Control Center, Lock Screen, and Panels.")
             .size(13)
             .color(pal.text_muted),
     ]
@@ -1844,74 +2398,90 @@ fn render_appearance<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a
             "High-contrast warm retro phosphor palette",
             VeilTheme::amber(),
         ),
+        (
+            "daylight",
+            "Daylight",
+            "Airy alabaster paper with pure white cards & sapphire cobalt accents",
+            VeilTheme::daylight(),
+        ),
     ];
-    let mut swatch_row = Row::new().spacing(14).width(Length::Fill);
-    for (id, label, desc, preset_theme) in presets {
-        let selected = data.theme.name.eq_ignore_ascii_case(id);
-        let c1 = to_color(preset_theme.bg_primary_rgba());
-        let c2 = to_color(preset_theme.bg_surface_rgba());
-        let c3 = to_color(preset_theme.accent_rgba());
-        let c4 = to_color(preset_theme.success_rgba());
+    let make_tile =
+        |(id, label, desc, preset_theme): (&'static str, &'static str, &'static str, VeilTheme)| {
+            let selected = data.theme.name.eq_ignore_ascii_case(id);
+            let c1 = to_color(preset_theme.bg_primary_rgba());
+            let c2 = to_color(preset_theme.bg_surface_rgba());
+            let c3 = to_color(preset_theme.accent_rgba());
+            let c4 = to_color(preset_theme.success_rgba());
 
-        let swatch_dots = row![
-            color_swatch(c1),
-            color_swatch(c2),
-            color_swatch(c3),
-            color_swatch(c4),
-        ]
-        .spacing(6);
-
-        let tile = button(
-            column![
-                row![
-                    swatch_dots,
-                    space().width(Length::Fill),
-                    if selected {
-                        badge("ACTIVE", pal.accent)
-                    } else {
-                        space().into()
-                    }
-                ]
-                .align_y(Alignment::Center),
-                space().height(10),
-                text(label).size(15).font(FONT_BOLD).color(pal.text),
-                text(desc).size(12).color(pal.text_muted),
+            let swatch_dots = row![
+                color_swatch(c1, pal),
+                color_swatch(c2, pal),
+                color_swatch(c3, pal),
+                color_swatch(c4, pal),
             ]
-            .spacing(4)
-            .width(Length::Fill),
-        )
-        .width(Length::FillPortion(1))
-        .padding(16)
-        .style(move |_t, status| {
-            let border_col = if selected {
-                pal.accent
-            } else if matches!(status, button::Status::Hovered) {
-                pal.border
-            } else {
-                pal.border_subtle
-            };
-            let bg = if selected {
-                with_alpha(pal.accent, 0.10)
-            } else if matches!(status, button::Status::Hovered) {
-                lighten(pal.elevated, 0.03)
-            } else {
-                pal.elevated
-            };
-            button::Style {
-                background: Some(bg.into()),
-                text_color: pal.text,
-                border: Border {
-                    color: border_col,
-                    width: if selected { 1.5 } else { 1.0 },
-                    radius: 12.0.into(),
-                },
-                ..Default::default()
-            }
-        })
-        .on_press(ManagerAction::SetTheme(id.into()));
+            .spacing(6);
 
-        swatch_row = swatch_row.push(tile);
-    }
+            button(
+                column![
+                    row![
+                        swatch_dots,
+                        space().width(Length::Fill),
+                        if selected {
+                            badge("ACTIVE", pal.accent)
+                        } else {
+                            space().into()
+                        }
+                    ]
+                    .align_y(Alignment::Center),
+                    space().height(10),
+                    text(label).size(15).font(FONT_BOLD).color(pal.text),
+                    text(desc).size(12).color(pal.text_muted),
+                ]
+                .spacing(4)
+                .width(Length::Fill),
+            )
+            .width(Length::FillPortion(1))
+            .padding(16)
+            .style(move |_t, status| {
+                let border_col = if selected {
+                    pal.accent
+                } else if matches!(status, button::Status::Hovered) {
+                    pal.border
+                } else {
+                    pal.border_subtle
+                };
+                let bg = if selected {
+                    with_alpha(pal.accent, 0.10)
+                } else if matches!(status, button::Status::Hovered) {
+                    if pal.is_light {
+                        mix(pal.elevated, pal.border, 0.25)
+                    } else {
+                        lighten(pal.elevated, 0.03)
+                    }
+                } else {
+                    pal.elevated
+                };
+                button::Style {
+                    background: Some(bg.into()),
+                    text_color: pal.text,
+                    border: Border {
+                        color: border_col,
+                        width: if selected { 1.5 } else { 1.0 },
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ManagerAction::SetTheme(id.into()))
+        };
+
+    let mut tiles: Vec<_> = presets.into_iter().map(make_tile).collect();
+    let row_b = row![tiles.remove(2), tiles.remove(2)]
+        .spacing(14)
+        .width(Length::Fill);
+    let row_a = row![tiles.remove(0), tiles.remove(0)]
+        .spacing(14)
+        .width(Length::Fill);
 
     let theme_card = card(
         column![
@@ -1920,7 +2490,9 @@ fn render_appearance<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a
                 .font(FONT_SEMIBOLD)
                 .color(pal.text_muted),
             space().height(12),
-            swatch_row,
+            row_a,
+            space().height(14),
+            row_b,
         ]
         .into(),
         pal,
@@ -1936,7 +2508,7 @@ fn render_appearance<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a
             space().height(10),
             setting_row(
                 "Show Live Seconds",
-                "Displays HH:MM:SS on Lock, HUD, and Desktop clocks.",
+                "Displays HH:MM:SS on Lock Screen and Panel clocks.",
                 styled_toggler(
                     data.config.display.show_seconds,
                     pal,
@@ -2070,6 +2642,49 @@ fn render_plugins<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
                 perm_row,
             ]
             .spacing(6);
+
+            if !p.optional_permissions.is_empty() {
+                let mut grant_rows = Column::new().spacing(8).width(Length::Fill);
+                grant_rows = grant_rows.push(
+                    text("OPTIONAL CAPABILITIES (USER-GRANTED · OFF BY DEFAULT)")
+                        .size(10)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_muted),
+                );
+                for &opt_perm in &p.optional_permissions {
+                    let is_granted = p.granted_permissions.contains(&opt_perm);
+                    let pid = p.id.clone();
+                    let desc = match opt_perm {
+                        PluginPermission::PanelControl => {
+                            "Show/hide, move, resize, and dynamically re-layer existing Panels (`panel.control`)."
+                        }
+                        PluginPermission::PanelManage => {
+                            "Create, update, and remove unlocked Panel instances including TTL boards (`panel.manage`)."
+                        }
+                        _ => "Optional capability explicitly granted by the user.",
+                    };
+                    grant_rows = grant_rows.push(
+                        row![
+                            permission_chip(opt_perm, pal),
+                            text(desc)
+                                .size(12)
+                                .color(pal.text_secondary)
+                                .width(Length::Fill),
+                            styled_toggler(is_granted, pal, move |next| {
+                                ManagerAction::SetPluginGrant {
+                                    plugin_id: pid.clone(),
+                                    permission: opt_perm,
+                                    granted: next,
+                                }
+                            }),
+                        ]
+                        .spacing(10)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill),
+                    );
+                }
+                body = body.push(hairline(pal)).push(grant_rows);
+            }
 
             if let Some(err) = &p.last_error {
                 body = body.push(
@@ -2620,22 +3235,13 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 ManagerAction::LockHotkeyChanged,
             ),
             hotkey_row(
-                "Toggle Floating HUD",
-                &data.form.hud_hotkey_input,
-                "Ctrl+Alt+H",
-                hk.hud_registered,
-                hk.hud_error.as_deref(),
+                "Toggle All Panels",
+                &data.form.panels_hotkey_input,
+                "Ctrl+Alt+P",
+                hk.panels_registered,
+                hk.panels_error.as_deref(),
                 pal,
-                ManagerAction::HudHotkeyChanged,
-            ),
-            hotkey_row(
-                "Toggle Desktop Board",
-                &data.form.desktop_hotkey_input,
-                "Ctrl+Alt+D",
-                hk.desktop_registered,
-                hk.desktop_error.as_deref(),
-                pal,
-                ManagerAction::DesktopHotkeyChanged,
+                ManagerAction::PanelsHotkeyChanged,
             ),
             space().height(4),
             row![
@@ -2828,11 +3434,7 @@ fn surface_hero_card<'a>(
                 width: 1.0,
                 radius: pal.radius.into(),
             },
-            shadow: Shadow {
-                color: with_alpha(Color::BLACK, 0.25),
-                offset: Vector::new(0.0, 4.0),
-                blur_radius: 12.0,
-            },
+            shadow: card_shadow(pal),
             ..Default::default()
         })
         .into()
@@ -2880,19 +3482,24 @@ fn kpi_tile<'a>(
         border: Border {
             color: pal.border_subtle,
             width: 1.0,
-            radius: 12.0.into(),
+            radius: pal.radius.into(),
         },
+        shadow: card_shadow(pal),
         ..Default::default()
     })
     .into()
 }
 
-fn color_swatch<'a>(col: Color) -> Element<'a, ManagerAction> {
+fn color_swatch<'a>(col: Color, pal: Palette) -> Element<'a, ManagerAction> {
     container(space().width(16).height(16))
         .style(move |_| container::Style {
             background: Some(col.into()),
             border: Border {
-                color: with_alpha(Color::WHITE, 0.22),
+                color: if pal.is_light {
+                    with_alpha(pal.border, 0.85)
+                } else {
+                    with_alpha(Color::WHITE, 0.22)
+                },
                 width: 1.0,
                 radius: 999.0.into(),
             },
@@ -2905,6 +3512,7 @@ fn color_swatch<'a>(col: Color) -> Element<'a, ManagerAction> {
 /// - `Modular`: freely mix, toggle, and reorder built-in & plugin modules.
 /// - `Standalone Preset`: replace the entire surface with one dedicated layout (hides dead module toggles).
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 fn render_surface_content_card<'a>(
     title: &'a str,
     surface: SurfaceKind,
@@ -3799,8 +4407,7 @@ pulse_duration_secs = 120
 headline = "UPDATED HEADLINE"
 idle_auto_lock_secs = 900
 lock_hotkey = "Ctrl+Shift+L"
-hud_hotkey = "Ctrl+Shift+H"
-desktop_hotkey = "Ctrl+Shift+D"
+panels_hotkey = "Ctrl+Shift+P"
 
 [display]
 screen_care_mode = "soft_blackout"
@@ -3814,8 +4421,7 @@ pulse_duration_secs = 45
         assert_eq!(form.headline_input, "UPDATED HEADLINE");
         assert_eq!(form.idle_mins_input, "15");
         assert_eq!(form.lock_hotkey_input, "Ctrl+Shift+L");
-        assert_eq!(form.hud_hotkey_input, "Ctrl+Shift+H");
-        assert_eq!(form.desktop_hotkey_input, "Ctrl+Shift+D");
+        assert_eq!(form.panels_hotkey_input, "Ctrl+Shift+P");
         assert_eq!(form.blackout_mins_input, "12");
         assert_eq!(form.pulse_interval_mins_input, "15");
         assert_eq!(form.pulse_duration_secs_input, "45");

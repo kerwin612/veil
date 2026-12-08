@@ -252,6 +252,7 @@ auto_restart = false
 name = "Test HTTP Gateway"
 version = "0.1.0"
 permissions = ["bus.publish", "display.wake"]
+optional_permissions = ["panel.control", "panel.manage"]
 entry = "veil-plugin-http-gateway"
 auto_restart = false
 
@@ -321,6 +322,87 @@ VEIL_HTTP_TOKEN = "secret-tok"
     assert!(
         ov_resp.starts_with("HTTP/1.1 200") && ov_resp.contains("\"overlays\""),
         "expected 200 /api/v1/overlays, got: {ov_resp}"
+    );
+
+    // Verify Unified Panels topology & declared-vs-user-granted permission enforcement via http-gateway!
+    let panels_get = http_request(&addr, "GET", "/api/v1/panels", Some("secret-tok"), None).await;
+    assert!(
+        panels_get.starts_with("HTTP/1.1 200") && panels_get.contains("\"panels\""),
+        "expected 200 GET /api/v1/panels, got: {panels_get}"
+    );
+
+    // `optional_permissions = ["panel.control", "panel.manage"]` MUST stay denied (403) until user grants!
+    let denied_patch = http_request(
+        &addr,
+        "PATCH",
+        "/api/v1/panels/panel-1",
+        Some("secret-tok"),
+        Some(r#"{"visible":true,"z_order":"topmost"}"#),
+    )
+    .await;
+    assert!(
+        denied_patch.starts_with("HTTP/1.1 403"),
+        "expected 403 PATCH /api/v1/panels/panel-1 before user grant, got: {denied_patch}"
+    );
+    let denied_post = http_request(
+        &addr,
+        "POST",
+        "/api/v1/panels",
+        Some("secret-tok"),
+        Some(r#"{"id":"dyn-e2e","title":"Dynamic E2E","ttl_secs":120}"#),
+    )
+    .await;
+    assert!(
+        denied_post.starts_with("HTTP/1.1 403"),
+        "expected 403 POST /api/v1/panels before user grant, got: {denied_post}"
+    );
+
+    // Live user grant takes effect immediately without restarting http-gateway!
+    hub.set_plugin_grant(
+        "http-gateway",
+        veil_protocol::PluginPermission::PanelControl,
+        true,
+    );
+    hub.set_plugin_grant(
+        "http-gateway",
+        veil_protocol::PluginPermission::PanelManage,
+        true,
+    );
+    let created_panel = http_request(
+        &addr,
+        "POST",
+        "/api/v1/panels",
+        Some("secret-tok"),
+        Some(r#"{"id":"dyn-e2e","title":"Dynamic E2E","base_z":"bottom","ttl_secs":120}"#),
+    )
+    .await;
+    assert!(
+        created_panel.starts_with("HTTP/1.1 200"),
+        "expected 200 POST /api/v1/panels after panel.manage grant, got: {created_panel}"
+    );
+    let promoted_panel = http_request(
+        &addr,
+        "PATCH",
+        "/api/v1/panels/dyn-e2e",
+        Some("secret-tok"),
+        Some(r#"{"visible":true,"z_order":"topmost","duration_secs":30}"#),
+    )
+    .await;
+    assert!(
+        promoted_panel.starts_with("HTTP/1.1 200") && promoted_panel.contains("z=topmost"),
+        "expected 200 PATCH /api/v1/panels/dyn-e2e after panel.control grant, got: {promoted_panel}"
+    );
+    let deleted_panel = http_request(
+        &addr,
+        "DELETE",
+        "/api/v1/panels/dyn-e2e",
+        Some("secret-tok"),
+        None,
+    )
+    .await;
+    assert!(
+        deleted_panel.starts_with("HTTP/1.1 200"),
+        "expected 200 DELETE /api/v1/panels/dyn-e2e after panel.manage grant, got: {deleted_panel}"
     );
 
     hub.update_surface_geometry(veil_protocol::SurfaceGeometryDto {
@@ -483,7 +565,7 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
     assert!(
         minimal
             .provided_layouts
-            .contains(&"minimal-hud:hud".to_string())
+            .contains(&"minimal-hud:panel".to_string())
     );
 
     let away_notice = plugins
@@ -594,19 +676,16 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
     assert_eq!(active_before.lock_primary, "builtin:lock-default");
     assert!(layouts.iter().any(|l| l.id == "minimal-hud:lock"));
 
-    // User explicitly switches Lock & HUD to `minimal-hud`.
+    // User explicitly switches Lock to `minimal-hud:lock` and binds Panel 1 to `minimal-hud:panel`.
     hub.set_active_layout(
         SurfaceKind::Lock,
         MonitorRole::Primary,
         "minimal-hud:lock".into(),
     )
     .expect("switch lock layout");
-    hub.set_active_layout(
-        SurfaceKind::Hud,
-        MonitorRole::Primary,
-        "minimal-hud:hud".into(),
-    )
-    .expect("switch hud layout");
+    let mut p1 = hub.get_panel("panel-1").expect("default panel-1").spec;
+    p1.layout = "minimal-hud:panel".into();
+    hub.upsert_panel(p1, false).expect("switch panel layout");
 
     let resolved_lock = hub.resolve_layout(SurfaceKind::Lock, true);
     assert!(
@@ -670,14 +749,13 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
     if let Some(pet) = plugins.iter().find(|p| p.id == "busy-coder")
         && pet.state == PluginState::Running
     {
-        assert!(pet.provided_layouts.contains(&"busy-coder:hud".to_string()));
         assert!(
             pet.provided_layouts
-                .contains(&"busy-coder:lock".to_string())
+                .contains(&"busy-coder:panel".to_string())
         );
         assert!(
             pet.provided_layouts
-                .contains(&"busy-coder:desktop".to_string())
+                .contains(&"busy-coder:lock".to_string())
         );
         assert!(
             hub.list_modules()
@@ -848,62 +926,72 @@ fn windows_all_three_surface_policies_configure_hwnd_correctly() {
             );
         }
 
-        // 2. Floating Ghost HUD Mode (pinned vs unlocked editable)
+        // 2. Topmost Panel Mode (pinned vs unlocked editable)
         backend
-            .configure_surface_window(raw, SurfaceWindowPolicy::hud(true, true))
-            .expect("configure hud");
-        let ex_hud = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let st_hud = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-        assert_ne!(ex_hud & WS_EX_TOPMOST, 0);
-        assert_ne!(ex_hud & WS_EX_TRANSPARENT, 0);
-        assert_ne!(ex_hud & WS_EX_NOACTIVATE, 0);
-        assert_eq!(st_hud & WS_THICKFRAME, 0);
+            .configure_surface_window(
+                raw,
+                SurfaceWindowPolicy::panel(veil_protocol::PanelZOrder::Topmost, true, true),
+            )
+            .expect("configure topmost panel");
+        let ex_top = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let st_top = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        assert_ne!(ex_top & WS_EX_TOPMOST, 0);
+        assert_ne!(ex_top & WS_EX_TRANSPARENT, 0);
+        assert_ne!(ex_top & WS_EX_NOACTIVATE, 0);
+        assert_eq!(st_top & WS_THICKFRAME, 0);
 
         backend
             .configure_surface_window(
                 raw,
-                SurfaceWindowPolicy::hud(false, true)
+                SurfaceWindowPolicy::panel(veil_protocol::PanelZOrder::Topmost, false, true)
                     .with_opacity(0.92)
                     .with_editable(true),
             )
-            .expect("configure editable hud");
-        let ex_hud_edit = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let st_hud_edit = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-        assert_ne!(ex_hud_edit & WS_EX_TOPMOST, 0);
+            .expect("configure editable topmost panel");
+        let ex_top_edit = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let st_top_edit = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        assert_ne!(ex_top_edit & WS_EX_TOPMOST, 0);
         assert_eq!(
-            ex_hud_edit & WS_EX_TRANSPARENT,
+            ex_top_edit & WS_EX_TRANSPARENT,
             0,
-            "Editable HUD must disable click-through"
+            "Editable Panel must disable click-through"
         );
         assert_ne!(
-            st_hud_edit & WS_THICKFRAME,
+            st_top_edit & WS_THICKFRAME,
             0,
-            "Editable HUD must enable WS_THICKFRAME for edge resize"
+            "Editable Panel must enable WS_THICKFRAME for edge resize"
         );
 
-        // 3. Desktop Bottom-Most Mode (must NOT have WS_EX_TOPMOST)
+        // 3. Bottom-Layer Panel Mode (must NOT have WS_EX_TOPMOST)
         backend
-            .configure_surface_window(raw, SurfaceWindowPolicy::desktop(false))
-            .expect("configure desktop");
-        let ex_desk = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let st_desk = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            .configure_surface_window(
+                raw,
+                SurfaceWindowPolicy::panel(veil_protocol::PanelZOrder::Bottom, false, true),
+            )
+            .expect("configure bottom panel");
+        let ex_bot = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let st_bot = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         assert_eq!(
-            ex_desk & WS_EX_TOPMOST,
+            ex_bot & WS_EX_TOPMOST,
             0,
-            "Desktop surface must not be TOPMOST"
+            "Bottom Panel must not be TOPMOST"
         );
-        assert_ne!(ex_desk & WS_EX_TRANSPARENT, 0);
-        assert_ne!(ex_desk & WS_EX_NOACTIVATE, 0);
-        assert_eq!(st_desk & WS_THICKFRAME, 0);
+        assert_ne!(ex_bot & WS_EX_TRANSPARENT, 0);
+        assert_ne!(ex_bot & WS_EX_NOACTIVATE, 0);
+        assert_eq!(st_bot & WS_THICKFRAME, 0);
 
         backend
-            .configure_surface_window(raw, SurfaceWindowPolicy::desktop(false).with_editable(true))
-            .expect("configure editable desktop");
-        let ex_desk_edit = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let st_desk_edit = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-        assert_eq!(ex_desk_edit & WS_EX_TOPMOST, 0);
-        assert_eq!(ex_desk_edit & WS_EX_TRANSPARENT, 0);
-        assert_ne!(st_desk_edit & WS_THICKFRAME, 0);
+            .configure_surface_window(
+                raw,
+                SurfaceWindowPolicy::panel(veil_protocol::PanelZOrder::Bottom, false, true)
+                    .with_editable(true),
+            )
+            .expect("configure editable bottom panel");
+        let ex_bot_edit = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let st_bot_edit = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        assert_eq!(ex_bot_edit & WS_EX_TOPMOST, 0);
+        assert_eq!(ex_bot_edit & WS_EX_TRANSPARENT, 0);
+        assert_ne!(st_bot_edit & WS_THICKFRAME, 0);
 
         DestroyWindow(hwnd);
     }

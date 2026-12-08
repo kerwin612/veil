@@ -4,6 +4,36 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+### Added
+- **Unified Multi-Instance Panels Platform (`Lock Screen` + `Panels`)**:
+  - Converged Veil's surface architecture to two orthogonal primitives: **`Lock`** (privacy shield) and multi-instance **`Panel`** (`[[surfaces.panels]]`, `SurfaceKind::Lock | SurfaceKind::Panel`).
+  - Each Panel independently configures `base_z` (`topmost | normal | bottom`), `visibility` (`manual | always | on_activity`), declarative `promote_on` triggers (`attention | failed | spotlight | any_activity`) with `demote_after_secs`, optional per-panel global `hotkey` (e.g. `Ctrl+Alt+1`), `opacity`, `click_through`, `capture_excluded`, `allow_plugin_control`, and optional ephemeral `ttl_secs`.
+  - Added flicker-free, no-focus-stealing OS Z-order hot-switching (`reassert_panel_z_order`) so `Bottom` panels can dynamically promote to `Topmost` when attention triggers fire and sink back to `Bottom` once resolved.
+  - Published live Panel topology (state, Z-order, and module scopes) via `IpcRequest::ListPanels` and read-only kernel Bus channel `custom/veil/panels`.
+- **Fine-Grained Per-Module `ModuleScope` Routing (Lock & Panels)**:
+  - Every mounted module (`SurfaceModuleConfig` / `PanelModuleSpec`) supports optional `slot_id` (allowing the same module such as `builtin:stage` to be mounted multiple times without `AnchorBox` collisions) and `ModuleScope` (`title`, `namespace`, `key_filter`, `agent_source`, `agent_id_prefix`, `agent_tag`, `widget_id_prefix`) with case-insensitive wildcard and comma-separated OR matching (`claude-*`, `a*,b*`, `owner`).
+  - Recursively injected `ModuleScope` into both built-in and plugin `LayoutNode` fragments across `SlotAgentList`, `SlotWidgetGrid`, `SlotLogStream`, `SlotChannelView`, `SlotChannelFeed`, `SlotStage`, `TerminalFeed`, and `Ticker`.
+- **Mechanism-vs-Policy Plugin Capability Model (`optional_permissions` + User Grants)**:
+  - Separated declared high-capability permissions (`optional_permissions` in `plugin.toml`) from explicit user grants (`[plugins.grants]` in `config.toml`), so `panel.control` and `panel.manage` remain **off by default** and activate immediately without restart once granted by the user (via Control Center → Plugins or `veil plugin grant <id> <perm>`).
+  - Updated `plugins/http-gateway` as a pure thin opt-in bridge declaring `optional_permissions = ["panel.control", "panel.manage"]` and exposing `GET/POST/PATCH/DELETE /api/v1/panels` (enforced strictly by Veil's kernel permission gate).
+- **Control Center, Tray & CLI**:
+  - Converged Overview into a clean 2-card **`Lock Screen` + `Panels`** layout with unified card elevation, dynamic per-panel system tray show/hide items (plus `Show/Hide All Panels`), and Surfaces into **`Lock Screen` | `Panels`** with a single `+ New Panel` button, per-panel Move/Resize pin mode, optional per-panel hotkey, inline `ModuleScope` editor, duplicate module mounting (`+ Dup`), and per-plugin capability grant toggles.
+  - Added `veil panel list|add|remove|show|hide|z-order|move`, `veil plugin grant|revoke`, `veil stage push --namespace`, and `veil capture panel --id <panel_id>`.
+- **New `Daylight` Light Theme (Non-Dark Editorial Palette)**:
+  - Added built-in **`Daylight`** theme (`display.theme = "daylight"` / Control Center → Appearance 2×2 gallery) featuring an alabaster canvas, pure white cards, sapphire cobalt accents, theme-synced Windows native titlebar chrome (`DWMWA_USE_IMMERSIVE_DARK_MODE` / `DWMWA_CAPTION_COLOR` / `DWMWA_TEXT_COLOR` updated live on switch), and full luminance-aware contrast adaptation across Control Center, Lock Screen, Panels (`compose_panel_document` now uses semantic `BgSurface`/`Border` tokens), buttons, inputs, toggles, and Share Cards.
+- **Expanded Domestic & Global AI Coding Agent Support (fixes #7)**:
+  - Expanded `plugins/agent-radar` (native Windows + WSL2) to passively discover **Kimi Code (CLI & Desktop)**, **Zhipu ZCode**, **Tencent WorkBuddy / CodeBuddy**, **Alibaba Qoder**, **Qwen Code**, **ByteDance Trae**, **Tongyi Lingma**, **Baidu Comate**, **Windsurf**, **Kiro**, and **Aider** (all yielding cleanly to active push hooks with zero duplicate cards).
+  - Added universal zero-dependency push hook reporter `integrations/shared/veil-agent-hook.mjs` and expanded `integrations/install.mjs` to support `--agent kimi-code` (installing `SKILL.md` to `~/.agents/skills/veil/SKILL.md` & `~/.kimi-code/skills/veil/SKILL.md`, with opt-in `--with-hooks` for newer Kimi Code TOML hooks), `zcode`, `workbuddy`/`codebuddy`, `qoder`, `qwen-code`, and `trae`.
+
+### Changed (0.x Architecture Cleanup)
+- Removed legacy `Hud` / `Desktop` split across protocol, platform, config, UI, CLI, and official plugins:
+  - `SurfaceKind` now has only `Lock` and `Panel`.
+  - Replaced legacy `hud_*` / `desktop_*` keys in `config.toml` with `general.panels_hotkey` (default `Ctrl+Alt+P`) and `[[surfaces.panels]]` (with optional per-panel `hotkey`).
+  - Replaced `builtin:hud-default` / `builtin:desktop-default` with `builtin:panel-default`, `busy-coder:hud` / `busy-coder:desktop` with `busy-coder:panel`, and `minimal-hud:hud` with `minimal-hud:panel`.
+  - Removed `veil surface hud|desktop` and `IpcRequest::SetSurfaceEnabled` in favor of `veil panel ...` and `ControlPanel` / `UpsertPanel`.
+
 ## [0.2.10] - 2026-12-07
 
 ### Fixed

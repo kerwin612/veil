@@ -33,6 +33,52 @@ pub enum PluginPermission {
     /// Wake the lock/display surface on demand (rate-limited; never unlocks).
     #[serde(alias = "display.wake")]
     DisplayWake,
+    /// Control existing unlocked Panels (show/hide/Z-order/move/resize) when explicitly user-granted.
+    #[serde(alias = "panel.control")]
+    PanelControl,
+    /// Full unlocked Panel lifecycle orchestration (create/update/delete Panels, including TTL panels)
+    /// when explicitly user-granted. Never grants Lock unlock or Watchdog access.
+    #[serde(alias = "panel.manage")]
+    PanelManage,
+}
+
+impl PluginPermission {
+    /// Canonical dot-separated permission identifier used in `plugin.toml`, CLI, and `config.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BusPublish => "bus.publish",
+            Self::BusSubscribe => "bus.subscribe",
+            Self::LayoutProvide => "layout.provide",
+            Self::ThemeProvide => "theme.provide",
+            Self::SessionLock => "session.lock",
+            Self::KeepAwake => "session.keep_awake",
+            Self::DisplayWake => "display.wake",
+            Self::PanelControl => "panel.control",
+            Self::PanelManage => "panel.manage",
+        }
+    }
+
+    /// Parse either dot-separated (`panel.control`) or snake_case (`panel_control`) permission names.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "bus.publish" | "bus_publish" => Some(Self::BusPublish),
+            "bus.subscribe" | "bus_subscribe" => Some(Self::BusSubscribe),
+            "layout.provide" | "layout_provide" => Some(Self::LayoutProvide),
+            "theme.provide" | "theme_provide" => Some(Self::ThemeProvide),
+            "session.lock" | "session_lock" => Some(Self::SessionLock),
+            "session.keep_awake" | "keep_awake" => Some(Self::KeepAwake),
+            "display.wake" | "display_wake" => Some(Self::DisplayWake),
+            "panel.control" | "panel_control" => Some(Self::PanelControl),
+            "panel.manage" | "panel_manage" => Some(Self::PanelManage),
+            _ => None,
+        }
+    }
+
+    /// High-capability permissions that NEVER activate automatically from `plugin.toml`;
+    /// they require an explicit user grant in `config.toml` (`[plugins.grants]`) or Control Center.
+    pub fn requires_user_grant(self) -> bool {
+        matches!(self, Self::PanelControl | Self::PanelManage)
+    }
 }
 
 /// Runtime state of a managed or declarative plugin.
@@ -101,6 +147,12 @@ pub struct PluginStatusDto {
     pub description: String,
     pub state: PluginState,
     pub permissions: Vec<PluginPermission>,
+    /// High-capability optional permissions declared by this plugin (inactive until user-granted).
+    #[serde(default)]
+    pub optional_permissions: Vec<PluginPermission>,
+    /// Effective user-granted high-capability permissions currently active for this plugin.
+    #[serde(default)]
+    pub granted_permissions: Vec<PluginPermission>,
     pub provided_layouts: Vec<String>,
     #[serde(default)]
     pub controls: Vec<PluginControlDecl>,

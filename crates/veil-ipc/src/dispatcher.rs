@@ -32,6 +32,7 @@ pub async fn dispatch_envelope_async(
     if let IpcRequest::CaptureSurface {
         surface,
         secondary,
+        instance_id,
         card_style,
         watermark,
         copy_to_clipboard,
@@ -42,6 +43,7 @@ pub async fn dispatch_envelope_async(
             capture_id: Some(capture_id),
             surface,
             secondary,
+            instance_id,
             card_style,
             watermark,
             copy_to_clipboard,
@@ -58,7 +60,7 @@ pub async fn dispatch_envelope_async(
             Ok(Err(_)) | Err(_) => IpcResponse::error(
                 "capture_timeout",
                 format!(
-                    "timed out waiting for GPU capture ({}); ensure HUD/Desktop is enabled before capturing",
+                    "timed out waiting for GPU capture ({}); ensure the target surface or panel is visible before capturing",
                     surface.as_str()
                 ),
             ),
@@ -143,14 +145,6 @@ pub fn dispatch_request(
                 format!("display wake cooldown active (retry in {retry_after}s)"),
             ),
         },
-        IpcRequest::SetSurfaceEnabled { surface, enabled } => {
-            hub.set_surface_enabled(surface, enabled);
-            IpcResponse::ok(format!(
-                "surface `{}` {}",
-                surface.as_str(),
-                if enabled { "enabled" } else { "disabled" }
-            ))
-        }
         IpcRequest::UpsertAgent { agent } => {
             let id = agent.id.clone();
             hub.upsert_agent(agent);
@@ -236,6 +230,26 @@ pub fn dispatch_request(
         IpcRequest::GetGeometry => IpcResponse::Geometry {
             surfaces: hub.list_geometries(),
         },
+        IpcRequest::ListPanels => IpcResponse::Panels {
+            panels: hub.list_panels(),
+        },
+        IpcRequest::UpsertPanel { panel } => match hub.upsert_panel(panel, false) {
+            Ok(dto) => IpcResponse::ok(format!("panel `{}` upserted", dto.spec.id)),
+            Err(msg) => IpcResponse::error("panel_error", msg),
+        },
+        IpcRequest::RemovePanel { id } => match hub.remove_panel(&id, false) {
+            Ok(()) => IpcResponse::ok(format!("panel `{id}` removed")),
+            Err(msg) => IpcResponse::error("panel_error", msg),
+        },
+        IpcRequest::ControlPanel { id, patch } => match hub.control_panel(&id, patch, false) {
+            Ok(dto) => IpcResponse::ok(format!(
+                "panel `{}` updated (visible={}, z={})",
+                dto.spec.id,
+                dto.visible,
+                dto.effective_z.as_str()
+            )),
+            Err(msg) => IpcResponse::error("panel_error", msg),
+        },
         IpcRequest::SetActiveLayout {
             surface,
             monitor_role,
@@ -257,6 +271,18 @@ pub fn dispatch_request(
             });
             IpcResponse::ok(format!("plugin `{id}` action `{action:?}` queued"))
         }
+        IpcRequest::SetPluginGrant {
+            plugin_id,
+            permission,
+            granted,
+        } => {
+            hub.set_plugin_grant(&plugin_id, permission, granted);
+            IpcResponse::ok(format!(
+                "{} `{}` for plugin `{plugin_id}`",
+                if granted { "granted" } else { "revoked" },
+                permission.as_str()
+            ))
+        }
         IpcRequest::ReloadConfig => {
             hub.emit(HubEvent::ConfigReloadRequested);
             IpcResponse::ok("config reload requested")
@@ -264,6 +290,7 @@ pub fn dispatch_request(
         IpcRequest::CaptureSurface {
             surface,
             secondary,
+            instance_id,
             card_style,
             watermark,
             copy_to_clipboard,
@@ -272,6 +299,7 @@ pub fn dispatch_request(
                 capture_id: None,
                 surface,
                 secondary,
+                instance_id,
                 card_style,
                 watermark,
                 copy_to_clipboard,

@@ -88,6 +88,154 @@ const SIGNATURES: &[AgentSignature] = &[
         cmd_keywords: &[],
     },
     AgentSignature {
+        key: "kimi-code",
+        title: "Kimi Code",
+        source: "agent-radar",
+        push_sources: &["kimi-code", "kimi"],
+        tags: &["coding-agent", "moonshot"],
+        process_names: &[
+            "kimi",
+            "kimi.exe",
+            "kimi-code",
+            "kimi-code.exe",
+            "kimi-cli",
+            "kimi-cli.exe",
+            "kimi-code-desktop",
+            "kimi-code-desktop.exe",
+            "kimi code",
+            "kimi code.exe",
+        ],
+        cmd_keywords: &[
+            "@moonshot-ai/kimi-code",
+            "kimi-code",
+            "kimi_cli",
+            "kimi-cli",
+            "kimi-code-desktop",
+            "/.kimi-code/",
+            "\\.kimi-code\\",
+        ],
+    },
+    AgentSignature {
+        key: "zcode",
+        title: "ZCode",
+        source: "agent-radar",
+        push_sources: &["zcode"],
+        tags: &["coding-agent", "zhipu"],
+        process_names: &["zcode", "zcode.exe", "zcode-cli", "zcode-cli.exe"],
+        cmd_keywords: &[
+            "@zhipuai/zcode",
+            "zcode-cli",
+            "zhipu-code",
+            "/.zcode/",
+            "\\.zcode\\",
+        ],
+    },
+    AgentSignature {
+        key: "workbuddy",
+        title: "WorkBuddy",
+        source: "agent-radar",
+        push_sources: &["workbuddy", "codebuddy"],
+        tags: &["coding-agent", "tencent"],
+        process_names: &[
+            "workbuddy",
+            "workbuddy.exe",
+            "workbuddy-cli",
+            "workbuddy-cli.exe",
+            "codebuddy",
+            "codebuddy.exe",
+            "codebuddy-cli",
+            "codebuddy-cli.exe",
+        ],
+        cmd_keywords: &[
+            "@tencent-ai/codebuddy",
+            "codebuddy",
+            "workbuddy",
+            "/.codebuddy/",
+            "\\.codebuddy\\",
+            "/.workbuddy/",
+            "\\.workbuddy\\",
+        ],
+    },
+    AgentSignature {
+        key: "qoder",
+        title: "Qoder",
+        source: "agent-radar",
+        push_sources: &["qoder"],
+        tags: &["ide", "coding-agent", "alibaba"],
+        process_names: &[
+            "qoder",
+            "qoder.exe",
+            "qodercli",
+            "qodercli.exe",
+            "qoder-cli",
+            "qoder-cli.exe",
+        ],
+        cmd_keywords: &["qodercli", "@qoder/", "/.qoder/", "\\.qoder\\"],
+    },
+    AgentSignature {
+        key: "qwen-code",
+        title: "Qwen Code",
+        source: "agent-radar",
+        push_sources: &["qwen-code", "qwen"],
+        tags: &["cli", "coding-agent", "alibaba"],
+        process_names: &["qwen", "qwen.exe", "qwen-code", "qwen-code.exe"],
+        cmd_keywords: &["@qwen-code/qwen-code", "qwen-code", "/.qwen/", "\\.qwen\\"],
+    },
+    AgentSignature {
+        key: "trae",
+        title: "Trae IDE",
+        source: "agent-radar",
+        push_sources: &["trae"],
+        tags: &["ide", "coding-agent", "bytedance"],
+        process_names: &["trae", "trae.exe", "trae-cn", "trae-cn.exe"],
+        cmd_keywords: &["/.trae/", "/.trae-cn/", "\\.trae\\", "\\.trae-cn\\"],
+    },
+    AgentSignature {
+        key: "lingma",
+        title: "Tongyi Lingma",
+        source: "agent-radar",
+        push_sources: &["lingma"],
+        tags: &["coding-agent", "alibaba"],
+        process_names: &["lingma", "lingma.exe"],
+        cmd_keywords: &["tongyi-lingma", "lingma-agent", "/.lingma/", "\\.lingma\\"],
+    },
+    AgentSignature {
+        key: "comate",
+        title: "Baidu Comate",
+        source: "agent-radar",
+        push_sources: &["comate"],
+        tags: &["coding-agent", "baidu"],
+        process_names: &["comate", "comate.exe", "comate-cli", "comate-cli.exe"],
+        cmd_keywords: &["baidu-comate", "comate-zulu", "/.comate/", "\\.comate\\"],
+    },
+    AgentSignature {
+        key: "windsurf",
+        title: "Windsurf IDE",
+        source: "agent-radar",
+        push_sources: &["windsurf"],
+        tags: &["ide", "coding-agent"],
+        process_names: &["windsurf", "windsurf.exe"],
+        cmd_keywords: &[],
+    },
+    AgentSignature {
+        key: "kiro",
+        title: "Kiro",
+        source: "agent-radar",
+        push_sources: &["kiro"],
+        tags: &["ide", "coding-agent"],
+        process_names: &["kiro", "kiro.exe", "kiro-cli", "kiro-cli.exe"],
+        cmd_keywords: &["kiro-cli", "/.kiro/", "\\.kiro\\"],
+    },
+    AgentSignature {
+        key: "aider",
+        title: "Aider",
+        source: "agent-radar",
+        push_sources: &["aider"],
+        tags: &["cli", "coding-agent"],
+        process_names: &["aider", "aider.exe"],
+        cmd_keywords: &["aider_chat", "aider-chat", "aider/__main__.py"],
+    },
+    AgentSignature {
         key: "cua-worker",
         title: "Computer-Use Worker",
         source: "agent-radar",
@@ -779,5 +927,110 @@ mod tests {
         let yielded = scan_linux_rows_for_distro("Ubuntu", &rows, &push);
         assert!(!yielded.contains_key("radar:wsl:ubuntu:claude-code"));
         assert!(yielded.contains_key("radar:wsl:ubuntu:codex"));
+    }
+
+    #[test]
+    fn matches_kimi_zcode_workbuddy_qoder_and_domestic_agents_without_false_positives() {
+        let empty = HashSet::new();
+
+        // Kimi Code CLI (native binary, npm-wrapped, Python/uv kimi-cli, and Windows desktop client)
+        assert_eq!(
+            match_signature("kimi-code", &["/usr/local/bin/kimi-code".into()], &empty)
+                .map(|s| s.key),
+            Some("kimi-code")
+        );
+        assert_eq!(
+            match_signature(
+                "kimi",
+                &["kimi".into(), "--work-dir".into(), ".".into()],
+                &empty
+            )
+            .map(|s| s.key),
+            Some("kimi-code")
+        );
+        assert_eq!(
+            match_signature(
+                "kimi-code-desktop.exe",
+                &["C:\\Program Files\\Kimi Code\\kimi-code-desktop.exe".into()],
+                &empty
+            )
+            .map(|s| s.key),
+            Some("kimi-code")
+        );
+        assert_eq!(
+            match_signature(
+                "node",
+                &[
+                    "node".into(),
+                    "/usr/lib/node_modules/@moonshot-ai/kimi-code/bin/kimi.js".into()
+                ],
+                &empty
+            )
+            .map(|s| s.key),
+            Some("kimi-code")
+        );
+
+        // ZCode (Zhipu), WorkBuddy / CodeBuddy (Tencent), Qoder & Qwen Code (Alibaba), Trae, Lingma, Comate, Windsurf, Kiro, Aider
+        assert_eq!(
+            match_signature("ZCode.exe", &["ZCode.exe".into()], &empty).map(|s| s.key),
+            Some("zcode")
+        );
+        assert_eq!(
+            match_signature("WorkBuddy.exe", &["WorkBuddy.exe".into()], &empty).map(|s| s.key),
+            Some("workbuddy")
+        );
+        assert_eq!(
+            match_signature("codebuddy.exe", &["codebuddy.exe".into()], &empty).map(|s| s.key),
+            Some("workbuddy")
+        );
+        assert_eq!(
+            match_signature("Qoder.exe", &["Qoder.exe".into()], &empty).map(|s| s.key),
+            Some("qoder")
+        );
+        assert_eq!(
+            match_signature("qodercli", &["qodercli".into()], &empty).map(|s| s.key),
+            Some("qoder")
+        );
+        assert_eq!(
+            match_signature(
+                "node",
+                &["node".into(), "/opt/node/bin/qwen".into()],
+                &empty
+            )
+            .map(|s| s.key),
+            Some("qwen-code")
+        );
+        assert_eq!(
+            match_signature("Trae.exe", &["Trae.exe".into()], &empty).map(|s| s.key),
+            Some("trae")
+        );
+        assert_eq!(
+            match_signature("Windsurf.exe", &["Windsurf.exe".into()], &empty).map(|s| s.key),
+            Some("windsurf")
+        );
+        assert_eq!(
+            match_signature("Kiro.exe", &["Kiro.exe".into()], &empty).map(|s| s.key),
+            Some("kiro")
+        );
+        assert_eq!(
+            match_signature(
+                "python3",
+                &["python3".into(), "-m".into(), "aider_chat".into()],
+                &empty
+            )
+            .map(|s| s.key),
+            Some("aider")
+        );
+
+        // WSL ps output with kimi-code must be discovered & yield when push hook reports `kimi-code`.
+        let ps = "  512 180000 2.4 /home/dev/.local/bin/kimi-code\n  520 2048 0.0 grep kimi-code\n";
+        let rows = parse_ps_output(ps);
+        let found = scan_linux_rows_for_distro("Ubuntu", &rows, &empty);
+        assert!(found.contains_key("radar:wsl:ubuntu:kimi-code"));
+        assert_eq!(found.len(), 1);
+
+        let mut push = HashSet::new();
+        push.insert("kimi-code".to_string());
+        assert!(scan_linux_rows_for_distro("Ubuntu", &rows, &push).is_empty());
     }
 }

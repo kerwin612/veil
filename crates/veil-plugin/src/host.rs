@@ -438,13 +438,10 @@ impl PluginHost {
                                 correlation_id,
                                 request,
                             }) => {
-                                let resp = self
-                                    .execute_plugin_request(
-                                        &id,
-                                        &plugin.manifest.permissions,
-                                        *request,
-                                    )
-                                    .await;
+                                let effective =
+                                    plugin.effective_permissions(&self.hub.plugin_grants(&id));
+                                let resp =
+                                    self.execute_plugin_request(&id, &effective, *request).await;
                                 let reply = HostToPluginMessage::Response {
                                     correlation_id,
                                     response: Box::new(resp),
@@ -538,6 +535,7 @@ impl PluginHost {
             let Some(p) = guard.get(id) else {
                 return;
             };
+            let granted = self.hub.plugin_grants(id);
             PluginStatusDto {
                 id: p.discovered.manifest.id.clone(),
                 name: p.discovered.manifest.name.clone(),
@@ -545,6 +543,8 @@ impl PluginHost {
                 description: p.discovered.manifest.description.clone(),
                 state,
                 permissions: p.discovered.manifest.permissions.clone(),
+                optional_permissions: p.discovered.manifest.optional_permissions.clone(),
+                granted_permissions: granted,
                 provided_layouts: p.provided_layouts.clone(),
                 controls: p.discovered.manifest.controls.clone(),
                 restarts,
@@ -658,6 +658,26 @@ fn apply_authorized_request(
         }
         IpcRequest::GetGeometry => IpcResponse::Geometry {
             surfaces: hub.list_geometries(),
+        },
+        IpcRequest::ListPanels => IpcResponse::Panels {
+            panels: hub.list_panels(),
+        },
+        IpcRequest::UpsertPanel { panel } => match hub.upsert_panel(panel, true) {
+            Ok(dto) => IpcResponse::ok(format!("panel `{}` upserted", dto.spec.id)),
+            Err(msg) => IpcResponse::error("panel_error", msg),
+        },
+        IpcRequest::RemovePanel { id } => match hub.remove_panel(&id, true) {
+            Ok(()) => IpcResponse::ok(format!("panel `{id}` removed")),
+            Err(msg) => IpcResponse::error("panel_error", msg),
+        },
+        IpcRequest::ControlPanel { id, patch } => match hub.control_panel(&id, patch, true) {
+            Ok(dto) => IpcResponse::ok(format!(
+                "panel `{}` updated (visible={}, z={})",
+                dto.spec.id,
+                dto.visible,
+                dto.effective_z.as_str()
+            )),
+            Err(msg) => IpcResponse::error("panel_error", msg),
         },
         IpcRequest::ListPlugins => IpcResponse::Plugins {
             plugins: hub.list_plugins(),

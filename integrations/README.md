@@ -6,7 +6,8 @@
 
 Why use Agent-side integrations instead of passive process sniffing alone?
 - Passive sniffing (`agent-radar`) only knows that a `claude` or `cursor` process is alive.
-- **Agent-side integrations** push the **exact tool call**, **current prompt/step**, **instant `WaitingAttention` alerts** when your agent pauses for permission/approval (lighting up Veil Lock/HUD and making `busy-coder` jump with a red `!`), and **`Done` completions** the moment a turn finishes.
+- **Agent-side integrations** push the **exact tool call**, **current prompt/step**, **instant `WaitingAttention` alerts** when your agent pauses for permission/approval (lighting up Veil Lock Screen & auto-promoting Panels, and making `busy-coder` jump with a red `!`), and **`Done` completions** the moment a turn finishes.
+- Installing via `integrations/install.mjs` also installs the up-to-date **`veil` Skill (`SKILL.md`)**, giving your coding agent full instructions for Live Stage broadcasts, multi-instance Panels & `ModuleScope` routing, opt-in `http-gateway` Panel grants, and plugin authoring.
 
 ---
 
@@ -19,6 +20,12 @@ Why use Agent-side integrations instead of passive process sniffing alone?
 | **Cursor** | [`cursor/`](cursor/) | `~/.cursor/hooks.json` Agent Hooks | `beforeSubmitPrompt`, `preToolUse`, `postToolUse`, `beforeShellExecution`, `stop` |
 | **OpenCode** | [`opencode/`](opencode/) | `~/.config/opencode/plugins/` Plugin | `session.status`, `session.idle`, `session.error`, `permission.updated`, `tool.execute.before/after` |
 | **Codex CLI** | [`codex-cli/`](codex-cli/) | `~/.codex/config.toml` `notify` | `agent-turn-complete`, approval/error notifications |
+| **Kimi Code (CLI & Desktop)** | [`shared/`](shared/) + Skill | `~/.agents/skills/veil/SKILL.md` + optional `--with-hooks` (`~/.kimi-code/config.toml` `[[hooks]]`) | Native Skill self-reporting + optional lifecycle hooks (plus automatic Windows/WSL2 passive discovery in `agent-radar`) |
+| **ZCode (Zhipu AI)** | [`shared/`](shared/) | `~/.zcode/cli/config.json` Hooks + Skill | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd` |
+| **WorkBuddy / CodeBuddy (Tencent)** | [`shared/`](shared/) | `~/.codebuddy/settings.json` / `~/.workbuddy/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
+| **Qoder (Alibaba)** | [`shared/`](shared/) | `~/.qoder/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
+| **Qwen Code (Alibaba)** | [`shared/`](shared/) | `~/.qwen/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
+| **Trae (ByteDance)** | [`shared/`](shared/) | `~/.trae-cn/hooks.json` / `~/.trae/hooks.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
 
 ---
 
@@ -41,8 +48,14 @@ node integrations/install.mjs --agent gemini-cli
 node integrations/install.mjs --agent cursor
 node integrations/install.mjs --agent opencode
 node integrations/install.mjs --agent codex-cli
+node integrations/install.mjs --agent kimi-code        # Skill + passive radar (add --with-hooks for TOML [[hooks]])
+node integrations/install.mjs --agent zcode
+node integrations/install.mjs --agent workbuddy        # or --agent codebuddy
+node integrations/install.mjs --agent qoder
+node integrations/install.mjs --agent qwen-code
+node integrations/install.mjs --agent trae
 
-# Or auto-detect and install for every supported agent on this machine:
+# Or auto-detect and install for every supported agent on this machine (+ ~/.agents/skills/veil/SKILL.md):
 node integrations/install.mjs --agent all
 ```
 

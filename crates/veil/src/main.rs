@@ -19,7 +19,9 @@ use veil_platform::default_backend;
 use veil_plugin::PluginHost;
 use veil_protocol::{
     AgentReport, AgentStatus, ChannelEntry, IpcRequest, IpcResponse, LockMode, LogEntry, LogLevel,
-    MonitorRole, PluginActionKind, SurfaceKind, WidgetItem, WidgetTone,
+    ModuleScope, MonitorRole, PanelControlPatch, PanelModuleSpec, PanelPromoteTrigger, PanelSpec,
+    PanelVisibility, PanelZOrder, PluginActionKind, PluginPermission, SurfaceKind, WidgetItem,
+    WidgetTone,
 };
 use veil_ui::{DaemonRuntime, run_daemon};
 use veil_watchdog::{ArmedWatchdog, run_watchdog_process};
@@ -86,14 +88,7 @@ enum Commands {
         #[command(subcommand)]
         action: DisplayAction,
     },
-    /// Enable or disable unlocked desktop surfaces (`hud` floating ghost overlay, `desktop` bottom-most board).
-    Surface {
-        #[arg(value_enum)]
-        surface: CliUnlockedSurface,
-        #[arg(value_enum)]
-        state: OnOff,
-    },
-    /// Inspect and explicitly arbitrate active layouts per surface (`list`, `use`).
+    /// Inspect and explicitly arbitrate active layouts (`list`, `use`).
     Layout {
         #[command(subcommand)]
         action: LayoutAction,
@@ -179,13 +174,16 @@ enum Commands {
         #[arg(long)]
         verify_watchdog: bool,
     },
-    /// Capture a GPU screenshot of `lock`, `hud`, or `desktop` (saved to Pictures/Veil & optionally clipboard).
+    /// Capture a GPU screenshot of `lock` or an unlocked `panel` (optionally by `--id`).
     Capture {
         #[arg(value_enum, default_value_t = CliSurfaceKind::Lock)]
         surface: CliSurfaceKind,
         /// Capture the secondary monitor layout (for `lock`).
         #[arg(long)]
         secondary: bool,
+        /// Optional specific unlocked Panel instance ID (e.g. `panel-1`, `claude-live`).
+        #[arg(long)]
+        id: Option<String>,
         /// Save 1:1 raw PNG instead of Raycast-style Share Card.
         #[arg(long)]
         raw: bool,
@@ -198,6 +196,11 @@ enum Commands {
         /// Optional path to also copy the captured PNG file.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Manage unlocked multi-instance Panels (Z-order, visibility, auto-promote, and module scopes).
+    Panel {
+        #[command(subcommand)]
+        action: PanelAction,
     },
     /// Gracefully shut down the unlocked Veil daemon.
     Quit,
@@ -272,12 +275,129 @@ enum OverlayAction {
     Disable { id: String },
 }
 
+#[derive(Args, Debug)]
+struct PanelAddArgs {
+    /// Unique Panel ID (e.g. `panel-claude`, `notice`, `ops-board`).
+    id: String,
+    #[arg(long)]
+    title: Option<String>,
+    /// Base OS Z-order (`topmost`, `normal`, `bottom`).
+    #[arg(long)]
+    z_order: Option<String>,
+    /// Visibility mode (`manual`, `always`, `on_activity`).
+    #[arg(long)]
+    visibility: Option<String>,
+    /// Comma-separated auto-promote triggers (`attention,failed,spotlight,any_activity`).
+    #[arg(long)]
+    promote: Option<String>,
+    /// Hold / demote timeout in seconds.
+    #[arg(long)]
+    demote_after: Option<u64>,
+    /// Optional dedicated global shortcut for this panel (e.g. `Ctrl+Alt+1`; pass `""` or `none` to clear).
+    #[arg(long)]
+    hotkey: Option<String>,
+    /// Layout ID (defaults to `builtin:panel-default`).
+    #[arg(long)]
+    layout: Option<String>,
+    /// Module ID(s) to mount (repeat `--module`).
+    #[arg(long = "module")]
+    modules: Vec<String>,
+    /// Optional Bus namespace override applied to mounted module(s).
+    #[arg(long)]
+    scope_namespace: Option<String>,
+    /// Optional key filter applied to mounted module(s) (e.g. `claude-*`, `owner`).
+    #[arg(long)]
+    scope_key: Option<String>,
+    /// Optional agent ID prefix/wildcard filter applied to mounted module(s).
+    #[arg(long)]
+    scope_agent_id: Option<String>,
+    /// Optional agent source filter applied to mounted module(s).
+    #[arg(long)]
+    scope_agent_source: Option<String>,
+    /// Optional agent tag filter applied to mounted module(s).
+    #[arg(long)]
+    scope_agent_tag: Option<String>,
+    /// Optional widget ID prefix filter applied to mounted module(s).
+    #[arg(long)]
+    scope_widget: Option<String>,
+    #[arg(long)]
+    x: Option<i32>,
+    #[arg(long)]
+    y: Option<i32>,
+    #[arg(long)]
+    width: Option<u32>,
+    #[arg(long)]
+    height: Option<u32>,
+    #[arg(long)]
+    click_through: Option<bool>,
+    /// Mark panel ephemeral (runtime-only, not saved to config.toml).
+    #[arg(long)]
+    ephemeral: bool,
+    /// Optional auto-expiry lifetime in seconds for ephemeral panels.
+    #[arg(long)]
+    ttl: Option<u64>,
+}
+
+#[derive(Subcommand, Debug)]
+enum PanelAction {
+    /// List all configured & ephemeral Panels with live visibility, Z-order, and module scopes.
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create or update an unlocked Panel instance.
+    Add(Box<PanelAddArgs>),
+    /// Remove a Panel instance by ID.
+    Remove { id: String },
+    /// Show / enable a Panel instance.
+    Show { id: String },
+    /// Hide / disable a Panel instance.
+    Hide { id: String },
+    /// Dynamically change a Panel's OS Z-order (`topmost`, `normal`, `bottom`), optionally for `--duration <secs>`.
+    ZOrder {
+        id: String,
+        /// Target Z-order (`topmost`, `normal`, `bottom`).
+        z_order: String,
+        /// Optional temporary duration in seconds before reverting to `base_z`.
+        #[arg(long)]
+        duration: Option<u64>,
+    },
+    /// Move and/or resize a Panel instance.
+    Move {
+        id: String,
+        #[arg(long)]
+        x: Option<i32>,
+        #[arg(long)]
+        y: Option<i32>,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+    },
+}
+
 #[derive(Subcommand, Debug)]
 enum PluginAction {
     List,
-    Enable { id: String },
-    Disable { id: String },
-    Restart { id: String },
+    Enable {
+        id: String,
+    },
+    Disable {
+        id: String,
+    },
+    Restart {
+        id: String,
+    },
+    /// Explicitly grant an optional high-capability permission (e.g. `panel.control`, `panel.manage`) to a plugin.
+    Grant {
+        id: String,
+        permission: String,
+    },
+    /// Revoke a previously user-granted permission from a plugin.
+    Revoke {
+        id: String,
+        permission: String,
+    },
     Dir,
 }
 
@@ -306,6 +426,9 @@ enum StageAction {
     Push {
         /// Unique broadcast key (e.g. `claude`, `codex`, `ci-build`).
         key: String,
+        /// Optional Bus namespace (defaults to `stage`; override for dedicated scoped panels).
+        #[arg(long, default_value = "stage")]
+        namespace: String,
         #[arg(long)]
         title: String,
         #[arg(long)]
@@ -435,33 +558,16 @@ impl From<CliLockMode> for LockMode {
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
-enum CliUnlockedSurface {
-    Hud,
-    Desktop,
-}
-
-impl From<CliUnlockedSurface> for SurfaceKind {
-    fn from(v: CliUnlockedSurface) -> Self {
-        match v {
-            CliUnlockedSurface::Hud => SurfaceKind::Hud,
-            CliUnlockedSurface::Desktop => SurfaceKind::Desktop,
-        }
-    }
-}
-
-#[derive(ValueEnum, Clone, Copy, Debug)]
 enum CliSurfaceKind {
     Lock,
-    Hud,
-    Desktop,
+    Panel,
 }
 
 impl From<CliSurfaceKind> for SurfaceKind {
     fn from(v: CliSurfaceKind) -> Self {
         match v {
             CliSurfaceKind::Lock => SurfaceKind::Lock,
-            CliSurfaceKind::Hud => SurfaceKind::Hud,
-            CliSurfaceKind::Desktop => SurfaceKind::Desktop,
+            CliSurfaceKind::Panel => SurfaceKind::Panel,
         }
     }
 }
@@ -839,41 +945,13 @@ async fn run_cli_command(
                 print_response(resp)?;
             }
         },
-        Commands::Surface { surface, state } => {
-            let surface: SurfaceKind = surface.into();
-            let enabled = matches!(state, OnOff::On);
-            match surface {
-                SurfaceKind::Hud => cfg.surfaces.hud_enabled = enabled,
-                SurfaceKind::Desktop => cfg.surfaces.desktop_enabled = enabled,
-                SurfaceKind::Lock => {}
-            }
-            cfg.save(config_path)?;
-            if let Ok(resp) = send_request(
-                &pipe,
-                IpcRequest::SetSurfaceEnabled { surface, enabled },
-                token,
-            )
-            .await
-            {
-                print_response(resp)?;
-            } else {
-                println!(
-                    "Saved surface `{}` = {} in {}",
-                    surface.as_str(),
-                    enabled,
-                    config_path.display()
-                );
-            }
-        }
         Commands::Layout { action } => match action {
             LayoutAction::List => {
                 let resp = send_request(&pipe, IpcRequest::ListLayouts, token).await?;
                 if let IpcResponse::Layouts { layouts, active } = resp {
-                    println!("Active Layout Bindings:");
+                    println!("Active Lock Layout Bindings:");
                     println!("  lock (primary):   {}", active.lock_primary);
                     println!("  lock (secondary): {}", active.lock_secondary);
-                    println!("  hud:              {}", active.hud);
-                    println!("  desktop:          {}", active.desktop);
                     println!("\nRegistered Layouts ({}):", layouts.len());
                     for l in layouts {
                         println!(
@@ -907,8 +985,11 @@ async fn run_cli_command(
                         cfg.surfaces.lock_primary_layout = layout_id.clone();
                         cfg.surfaces.lock_secondary_layout = layout_id.clone();
                     }
-                    (SurfaceKind::Hud, _) => cfg.surfaces.hud_layout = layout_id.clone(),
-                    (SurfaceKind::Desktop, _) => cfg.surfaces.desktop_layout = layout_id.clone(),
+                    (SurfaceKind::Panel, _) => {
+                        bail!(
+                            "use `veil panel add <id> --layout <layout_id>` to assign a layout to a specific Panel"
+                        );
+                    }
                 }
                 cfg.save(config_path)?;
                 if let Ok(resp) = send_request(
@@ -1013,7 +1094,7 @@ async fn run_cli_command(
             } else if let IpcResponse::Geometry { surfaces } = resp {
                 if surfaces.is_empty() {
                     println!(
-                        "No live surface geometry reported yet (open Lock/Preview, HUD, or Desktop first)."
+                        "No live surface geometry reported yet (open Lock/Preview or a Panel first)."
                     );
                 } else {
                     for s in surfaces {
@@ -1059,13 +1140,33 @@ async fn run_cli_command(
                                     .collect();
                                 format!(" · controls=[{}]", names.join(", "))
                             };
+                            let opt_summary = if p.optional_permissions.is_empty() {
+                                String::new()
+                            } else {
+                                let opts: Vec<&str> = p
+                                    .optional_permissions
+                                    .iter()
+                                    .map(|perm| perm.as_str())
+                                    .collect();
+                                let grants: Vec<&str> = p
+                                    .granted_permissions
+                                    .iter()
+                                    .map(|perm| perm.as_str())
+                                    .collect();
+                                format!(
+                                    " · optional=[{}] · granted=[{}]",
+                                    opts.join(","),
+                                    grants.join(",")
+                                )
+                            };
                             println!(
-                                "{:<18} [{:?}] v{} · perms={:?} · layouts={:?}{}",
+                                "{:<18} [{:?}] v{} · perms={:?} · layouts={:?}{}{}",
                                 p.id,
                                 p.state,
                                 p.version,
                                 p.permissions,
                                 p.provided_layouts,
+                                opt_summary,
                                 controls_summary
                             );
                             if let Some(err) = p.last_error {
@@ -1119,6 +1220,57 @@ async fn run_cli_command(
                 .await?;
                 print_response(resp)?;
             }
+            PluginAction::Grant { id, permission } => {
+                let perm = PluginPermission::parse(&permission).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown permission `{permission}` (valid: panel.control, panel.manage, bus.publish, bus.subscribe, layout.provide, theme.provide, session.lock, session.keep_awake, display.wake)"
+                    )
+                })?;
+                cfg.plugins.set_grant(&id, perm, true);
+                cfg.save(config_path)?;
+                match send_request(
+                    &pipe,
+                    IpcRequest::SetPluginGrant {
+                        plugin_id: id.clone(),
+                        permission: perm,
+                        granted: true,
+                    },
+                    token,
+                )
+                .await
+                {
+                    Ok(resp) => print_response(resp)?,
+                    Err(_) => println!(
+                        "OK: saved grant `{}` for plugin `{id}` in {}",
+                        perm.as_str(),
+                        config_path.display()
+                    ),
+                }
+            }
+            PluginAction::Revoke { id, permission } => {
+                let perm = PluginPermission::parse(&permission)
+                    .ok_or_else(|| anyhow::anyhow!("unknown permission `{permission}`"))?;
+                cfg.plugins.set_grant(&id, perm, false);
+                cfg.save(config_path)?;
+                match send_request(
+                    &pipe,
+                    IpcRequest::SetPluginGrant {
+                        plugin_id: id.clone(),
+                        permission: perm,
+                        granted: false,
+                    },
+                    token,
+                )
+                .await
+                {
+                    Ok(resp) => print_response(resp)?,
+                    Err(_) => println!(
+                        "OK: revoked `{}` for plugin `{id}` in {}",
+                        perm.as_str(),
+                        config_path.display()
+                    ),
+                }
+            }
         },
         Commands::Channel { action } => match action {
             ChannelAction::Publish {
@@ -1163,6 +1315,7 @@ async fn run_cli_command(
         Commands::Stage { action } => match action {
             StageAction::Push {
                 key,
+                namespace,
                 title,
                 text,
                 subtitle,
@@ -1199,11 +1352,16 @@ async fn run_cli_command(
                     payload.insert("lines".into(), serde_json::json!(lines));
                 }
                 let ttl_secs = ttl.filter(|&s| s > 0);
+                let ns = if namespace.trim().is_empty() {
+                    "stage".to_string()
+                } else {
+                    namespace.trim().to_string()
+                };
                 let resp = send_request(
                     &pipe,
                     IpcRequest::PublishChannel {
                         entry: ChannelEntry {
-                            namespace: "stage".into(),
+                            namespace: ns,
                             key,
                             value: serde_json::Value::Object(payload),
                             ttl_secs,
@@ -1281,8 +1439,8 @@ async fn run_cli_command(
                 println!("  Keep-Awake:       {}", status.keep_awake);
                 println!("  Watchdog Armed:   {}", status.watchdog_armed);
                 println!(
-                    "  Unlocked Surface: HUD={} · Desktop={}",
-                    status.hud_enabled, status.desktop_enabled
+                    "  Panels:           {} visible · {} total",
+                    status.panels_visible, status.panels_total
                 );
                 println!("  Monitors:         {}", status.monitors);
                 println!(
@@ -1297,18 +1455,16 @@ async fn run_cli_command(
                     status.active_plugins, status.registered_layouts
                 );
                 println!(
-                    "  Active Layouts:   lock={} | hud={} | desktop={}",
-                    status.active_layouts.lock_primary,
-                    status.active_layouts.hud,
-                    status.active_layouts.desktop
+                    "  Lock Layouts:     primary={} | secondary={}",
+                    status.active_layouts.lock_primary, status.active_layouts.lock_secondary
                 );
                 println!(
-                    "  Capabilities:     {} (ghost_capture={}, cua_split={}, hud={}, desktop={})",
+                    "  Capabilities:     {} (ghost_capture={}, cua_split={}, panels={}, bottom_layer={})",
                     status.capabilities.platform,
                     status.capabilities.ghost_capture_exclusion,
                     status.capabilities.human_vs_agent_input_split,
-                    status.capabilities.hud_surface,
-                    status.capabilities.desktop_bottom_surface
+                    status.capabilities.panel_surfaces,
+                    status.capabilities.panel_bottom_layer
                 );
             } else {
                 print_response(resp)?;
@@ -1451,6 +1607,7 @@ async fn run_cli_command(
         Commands::Capture {
             surface,
             secondary,
+            id,
             raw,
             no_watermark,
             no_clipboard,
@@ -1461,6 +1618,7 @@ async fn run_cli_command(
                 IpcRequest::CaptureSurface {
                     surface: surface.into(),
                     secondary,
+                    instance_id: id,
                     card_style: !raw,
                     watermark: !no_watermark,
                     copy_to_clipboard: !no_clipboard,
@@ -1507,6 +1665,274 @@ async fn run_cli_command(
                 other => print_response(other)?,
             }
         }
+        Commands::Panel { action } => match action {
+            PanelAction::List { json } => {
+                let resp = send_request(&pipe, IpcRequest::ListPanels, token).await?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&resp)?);
+                } else if let IpcResponse::Panels { panels } = resp {
+                    if panels.is_empty() {
+                        println!("No panels configured.");
+                    } else {
+                        for p in panels {
+                            let state = if p.visible { "VISIBLE" } else { "HIDDEN" };
+                            let mods: Vec<String> = p
+                                .spec
+                                .modules
+                                .iter()
+                                .filter(|m| m.enabled)
+                                .map(|m| {
+                                    let mut tag = m.id.clone();
+                                    if let Some(kf) =
+                                        m.scope.key_filter.as_deref().filter(|s| !s.is_empty())
+                                    {
+                                        tag.push_str(&format!("[key={kf}]"));
+                                    }
+                                    if let Some(ns) =
+                                        m.scope.namespace.as_deref().filter(|s| !s.is_empty())
+                                    {
+                                        tag.push_str(&format!("[ns={ns}]"));
+                                    }
+                                    if let Some(aid) =
+                                        m.scope.agent_id_prefix.as_deref().filter(|s| !s.is_empty())
+                                    {
+                                        tag.push_str(&format!("[agent={aid}]"));
+                                    }
+                                    tag
+                                })
+                                .collect();
+                            println!(
+                                "{:<16} [{:<7}] z={:<7} vis={:<11} {}x{} · {} · modules=[{}]",
+                                p.spec.id,
+                                state,
+                                p.effective_z.as_str(),
+                                p.spec.visibility.as_str(),
+                                p.spec.width,
+                                p.spec.height,
+                                p.spec.title,
+                                mods.join(", ")
+                            );
+                        }
+                    }
+                } else {
+                    print_response(resp)?;
+                }
+            }
+            PanelAction::Add(args) => {
+                let PanelAddArgs {
+                    id,
+                    title,
+                    z_order,
+                    visibility,
+                    promote,
+                    demote_after,
+                    hotkey,
+                    layout,
+                    modules,
+                    scope_namespace,
+                    scope_key,
+                    scope_agent_id,
+                    scope_agent_source,
+                    scope_agent_tag,
+                    scope_widget,
+                    x,
+                    y,
+                    width,
+                    height,
+                    click_through,
+                    ephemeral,
+                    ttl,
+                } = *args;
+                let display_title = title.unwrap_or_else(|| id.clone());
+                let mut spec = PanelSpec::new(&id, &display_title);
+                if let Some(l) = layout {
+                    spec.layout = l;
+                }
+                if let Some(z) = z_order {
+                    spec.base_z = parse_panel_z(&z)?;
+                }
+                if let Some(v) = visibility {
+                    spec.visibility = match v.trim().to_ascii_lowercase().as_str() {
+                        "manual" => PanelVisibility::Manual,
+                        "always" => PanelVisibility::Always,
+                        "on_activity" | "on-activity" | "auto" => PanelVisibility::OnActivity,
+                        other => bail!(
+                            "invalid visibility `{other}` (expected manual|always|on_activity)"
+                        ),
+                    };
+                }
+                if let Some(p_list) = promote {
+                    spec.promote_on = p_list
+                        .split(',')
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| match s.trim().to_ascii_lowercase().as_str() {
+                            "attention" => Ok(PanelPromoteTrigger::Attention),
+                            "failed" => Ok(PanelPromoteTrigger::Failed),
+                            "spotlight" => Ok(PanelPromoteTrigger::Spotlight),
+                            "any" | "any_activity" | "any-activity" => {
+                                Ok(PanelPromoteTrigger::AnyActivity)
+                            }
+                            other => bail!(
+                                "invalid promote trigger `{other}` (expected attention|failed|spotlight|any_activity)"
+                            ),
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                }
+                if let Some(d) = demote_after {
+                    spec.demote_after_secs = d;
+                }
+                if let Some(hk) = hotkey {
+                    let trimmed = hk.trim();
+                    spec.hotkey = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    };
+                }
+                let scope = ModuleScope {
+                    title: None,
+                    namespace: scope_namespace,
+                    key_filter: scope_key,
+                    agent_source: scope_agent_source,
+                    agent_id_prefix: scope_agent_id,
+                    agent_tag: scope_agent_tag,
+                    widget_id_prefix: scope_widget,
+                };
+                if !modules.is_empty() {
+                    spec.modules = modules
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, mid)| PanelModuleSpec {
+                            id: mid.clone(),
+                            enabled: true,
+                            slot_id: (i > 0).then(|| format!("{mid}#{}", i + 1)),
+                            scope: scope.clone(),
+                        })
+                        .collect();
+                } else if !scope.is_empty() {
+                    for m in &mut spec.modules {
+                        m.scope = scope.clone();
+                    }
+                }
+                if let Some(vx) = x {
+                    spec.x = Some(vx);
+                }
+                if let Some(vy) = y {
+                    spec.y = Some(vy);
+                }
+                if let Some(vw) = width {
+                    spec.width = vw;
+                }
+                if let Some(vh) = height {
+                    spec.height = vh;
+                }
+                if let Some(ct) = click_through {
+                    spec.click_through = ct;
+                }
+                spec.ephemeral = ephemeral || ttl.is_some();
+                spec.ttl_secs = ttl;
+
+                if !spec.ephemeral {
+                    let norm = spec.clone().normalized();
+                    if let Some(existing) = cfg.surfaces.panels.iter_mut().find(|p| p.id == norm.id)
+                    {
+                        *existing = norm;
+                    } else {
+                        cfg.surfaces.panels.push(norm);
+                    }
+                    cfg.save(config_path)?;
+                }
+                let resp =
+                    send_request(&pipe, IpcRequest::UpsertPanel { panel: spec }, token).await?;
+                print_response(resp)?;
+            }
+            PanelAction::Remove { id } => {
+                if !cfg.surfaces.panels.is_empty() {
+                    let target = id.trim().to_ascii_lowercase();
+                    cfg.surfaces.panels.retain(|p| p.id != target);
+                    cfg.save(config_path)?;
+                }
+                let resp = send_request(&pipe, IpcRequest::RemovePanel { id }, token).await?;
+                print_response(resp)?;
+            }
+            PanelAction::Show { id } => {
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::ControlPanel {
+                        id,
+                        patch: PanelControlPatch {
+                            enabled: Some(true),
+                            visible: Some(true),
+                            ..Default::default()
+                        },
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+            PanelAction::Hide { id } => {
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::ControlPanel {
+                        id,
+                        patch: PanelControlPatch {
+                            enabled: Some(false),
+                            visible: Some(false),
+                            ..Default::default()
+                        },
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+            PanelAction::ZOrder {
+                id,
+                z_order,
+                duration,
+            } => {
+                let z = parse_panel_z(&z_order)?;
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::ControlPanel {
+                        id,
+                        patch: PanelControlPatch {
+                            z_order: Some(z),
+                            duration_secs: duration,
+                            ..Default::default()
+                        },
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+            PanelAction::Move {
+                id,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::ControlPanel {
+                        id,
+                        patch: PanelControlPatch {
+                            x,
+                            y,
+                            width,
+                            height,
+                            ..Default::default()
+                        },
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+            }
+        },
         Commands::Quit => {
             let resp = send_request(&pipe, IpcRequest::Shutdown, token.clone()).await?;
             let ok = matches!(resp, IpcResponse::Ok { .. });
@@ -1718,12 +2144,7 @@ fn apply_config_set(cfg: &VeilConfig, dotted_key: &str, raw_value: &str) -> Resu
     if existing.is_none() {
         let optional_allowed = matches!(
             (section, field),
-            ("security", "password_hash")
-                | ("ipc", "auth_token")
-                | ("surfaces", "hud_x")
-                | ("surfaces", "hud_y")
-                | ("surfaces", "desktop_x")
-                | ("surfaces", "desktop_y")
+            ("security", "password_hash") | ("ipc", "auth_token")
         );
         if !optional_allowed {
             let mut keys: Vec<&str> = sec_table.keys().map(String::as_str).collect();
@@ -1768,16 +2189,7 @@ fn apply_config_set(cfg: &VeilConfig, dotted_key: &str, raw_value: &str) -> Resu
                 toml::Value::Float(f)
             }
             Some(toml::Value::String(_)) => toml::Value::String(raw_value.to_string()),
-            None => {
-                if matches!(field, "hud_x" | "hud_y" | "desktop_x" | "desktop_y") {
-                    let n = trimmed.parse::<i64>().with_context(|| {
-                        format!("`{dotted_key}` expects an integer or `none`, got `{trimmed}`")
-                    })?;
-                    toml::Value::Integer(n)
-                } else {
-                    toml::Value::String(raw_value.to_string())
-                }
-            }
+            None => toml::Value::String(raw_value.to_string()),
             _ => toml::Value::String(raw_value.to_string()),
         };
         sec_table.insert(field.to_string(), new_val);
@@ -1858,11 +2270,8 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
         "  Dual-Process Watchdog:     {}",
         caps.dual_process_watchdog
     );
-    println!("  Floating Ghost HUD:        {}", caps.hud_surface);
-    println!(
-        "  Desktop Bottom Surface:    {}",
-        caps.desktop_bottom_surface
-    );
+    println!("  Multi-Instance Panels:     {}", caps.panel_surfaces);
+    println!("  Panel Bottom Z-Layer:      {}", caps.panel_bottom_layer);
 
     println!("\nDetected Monitors ({}):", monitors.len());
     for m in &monitors {
@@ -1899,6 +2308,15 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
     }
 
     Ok(())
+}
+
+fn parse_panel_z(raw: &str) -> Result<PanelZOrder> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "topmost" | "top" => Ok(PanelZOrder::Topmost),
+        "normal" => Ok(PanelZOrder::Normal),
+        "bottom" => Ok(PanelZOrder::Bottom),
+        other => bail!("invalid z-order `{other}` (expected topmost|normal|bottom)"),
+    }
 }
 
 fn print_response(resp: IpcResponse) -> Result<()> {
@@ -1972,10 +2390,10 @@ mod tests {
         let cfg = apply_config_set(&cfg, "display.opacity", "0.92").unwrap();
         assert!((cfg.display.opacity - 0.92).abs() < 0.001);
 
-        let cfg = apply_config_set(&cfg, "surfaces.hud_x", "120").unwrap();
-        assert_eq!(cfg.surfaces.hud_x, Some(120));
-        let cfg = apply_config_set(&cfg, "surfaces.hud_x", "none").unwrap();
-        assert_eq!(cfg.surfaces.hud_x, None);
+        let cfg = apply_config_set(&cfg, "ipc.auth_token", "secret-token").unwrap();
+        assert_eq!(cfg.ipc.auth_token.as_deref(), Some("secret-token"));
+        let cfg = apply_config_set(&cfg, "ipc.auth_token", "none").unwrap();
+        assert_eq!(cfg.ipc.auth_token, None);
 
         // Reject typos, invalid enum variants, wrong types, and array tables.
         assert!(apply_config_set(&cfg, "display.blackout_mins", "5").is_err());

@@ -10,7 +10,7 @@ use raw_window_handle::RawWindowHandle;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
-use veil_protocol::{LockMode, PlatformCapabilitiesDto, SurfaceKind};
+use veil_protocol::{LockMode, PanelZOrder, PlatformCapabilitiesDto};
 
 pub struct UnixBackend {
     keep_awake_active: AtomicBool,
@@ -51,8 +51,8 @@ impl PlatformBackend for UnixBackend {
                 secure_desktop_detection: false,
                 system_hard_lock_fallback: true,
                 dual_process_watchdog: true,
-                hud_surface: true,
-                desktop_bottom_surface: true,
+                panel_surfaces: true,
+                panel_bottom_layer: true,
                 notes: vec![
                     "macOS native NSWindow.sharingType = .none + CGEventTap backend planned for next milestone."
                         .into(),
@@ -70,8 +70,8 @@ impl PlatformBackend for UnixBackend {
                 secure_desktop_detection: false,
                 system_hard_lock_fallback: true,
                 dual_process_watchdog: true,
-                hud_surface: true,
-                desktop_bottom_surface: true,
+                panel_surfaces: true,
+                panel_bottom_layer: true,
                 notes: vec![
                     "Linux Wayland/X11 capture exclusion depends on compositor; falls back cleanly to standard soft lock."
                         .into(),
@@ -106,10 +106,10 @@ impl PlatformBackend for UnixBackend {
         Ok(())
     }
 
-    fn reassert_surface_z_order(
+    fn reassert_panel_z_order(
         &self,
         _handle: RawWindowHandle,
-        _surface: SurfaceKind,
+        _z_order: PanelZOrder,
     ) -> Result<(), PlatformError> {
         Ok(())
     }

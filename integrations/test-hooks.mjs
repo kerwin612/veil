@@ -6,10 +6,34 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+function runHook(scriptArgs, { env, input } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, scriptArgs, {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => {
+      stdout += d;
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve(stdout);
+      else reject(new Error(`Hook exited ${code}: ${stderr}`));
+    });
+    if (input !== undefined) child.stdin.write(input);
+    child.stdin.end();
+  });
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const received = [];
@@ -35,9 +59,10 @@ try {
   const geminiHook = path.join(__dirname, "gemini-cli", "veil-gemini-hook.mjs");
   const cursorHook = path.join(__dirname, "cursor", "veil-cursor-hook.mjs");
   const codexHook = path.join(__dirname, "codex-cli", "veil-codex-notify.mjs");
+  const universalHook = path.join(__dirname, "shared", "veil-agent-hook.mjs");
 
   // 1. Claude Code lifecycle: PreToolUse -> PermissionRequest -> Stop -> SessionEnd
-  execFileSync("node", [claudeHook], {
+  await runHook([claudeHook], {
     env,
     input: JSON.stringify({
       session_id: "s1",
@@ -47,7 +72,7 @@ try {
       tool_input: { command: "cargo test --workspace" },
     }),
   });
-  execFileSync("node", [claudeHook], {
+  await runHook([claudeHook], {
     env,
     input: JSON.stringify({
       session_id: "s1",
@@ -57,46 +82,45 @@ try {
       tool_input: { command: "git push origin main" },
     }),
   });
-  execFileSync("node", [claudeHook], {
+  await runHook([claudeHook], {
     env,
     input: JSON.stringify({ session_id: "s1", cwd: "C:/work/veil", hook_event_name: "Stop" }),
   });
-  execFileSync("node", [claudeHook], {
+  await runHook([claudeHook], {
     env,
     input: JSON.stringify({ session_id: "s1", cwd: "C:/work/veil", hook_event_name: "SessionEnd" }),
   });
 
   // 2. Gemini CLI Notification (must print `{}` on stdout)
-  const gemOut = execFileSync("node", [geminiHook], {
-    env,
-    input: JSON.stringify({
-      session_id: "g1",
-      cwd: "C:/work/veil",
-      hook_event_name: "Notification",
-      message: "Approve shell command?",
-    }),
-  })
-    .toString()
-    .trim();
+  const gemOut = (
+    await runHook([geminiHook], {
+      env,
+      input: JSON.stringify({
+        session_id: "g1",
+        cwd: "C:/work/veil",
+        hook_event_name: "Notification",
+        message: "Approve shell command?",
+      }),
+    })
+  ).trim();
   assert.equal(gemOut, "{}", "Gemini hook must emit valid empty JSON object");
 
   // 3. Cursor Agent hook (must print `{}` on stdout)
-  const curOut = execFileSync("node", [cursorHook], {
-    env,
-    input: JSON.stringify({
-      conversation_id: "c1",
-      workspace_roots: ["C:/work/veil"],
-      hook_event_name: "beforeShellExecution",
-      command: "npm test",
-    }),
-  })
-    .toString()
-    .trim();
+  const curOut = (
+    await runHook([cursorHook], {
+      env,
+      input: JSON.stringify({
+        conversation_id: "c1",
+        workspace_roots: ["C:/work/veil"],
+        hook_event_name: "beforeShellExecution",
+        command: "npm test",
+      }),
+    })
+  ).trim();
   assert.equal(curOut, "{}", "Cursor hook must emit valid empty JSON object");
 
   // 4. Codex CLI notify hook
-  execFileSync(
-    "node",
+  await runHook(
     [
       codexHook,
       JSON.stringify({
@@ -121,6 +145,35 @@ try {
     },
   });
   await oc.event({ event: { type: "session.idle", properties: { sessionID: "oc1" } } });
+
+  // 6. Universal hook (Kimi Code / ZCode / WorkBuddy / Qoder / Qwen Code / Trae)
+  await runHook([universalHook, "--source", "kimi-code", "--title", "Kimi Code"], {
+    env,
+    input: JSON.stringify({
+      session_id: "k1",
+      cwd: "C:/work/veil",
+      hook_event_name: "PreToolUse",
+      tool_name: "Shell",
+      tool_input: { command: "cargo test" },
+    }),
+  });
+  await runHook([universalHook, "--source", "qoder", "--title", "Qoder"], {
+    env,
+    input: JSON.stringify({
+      session_id: "q1",
+      cwd: "C:/work/veil",
+      hook_event_name: "Notification",
+      message: "Approve migration script?",
+    }),
+  });
+  await runHook([universalHook, "--source", "zcode", "--title", "ZCode"], {
+    env,
+    input: JSON.stringify({
+      session_id: "z1",
+      cwd: "C:/work/veil",
+      hook_event_name: "Stop",
+    }),
+  });
 
   const agentStates = received
     .filter((r) => r.url === "/api/v1/agents")
@@ -153,8 +206,13 @@ try {
   assert.ok(agentStates.includes("opencode-oc1:running"));
   assert.ok(agentStates.includes("opencode-oc1:waiting_attention"));
   assert.ok(agentStates.includes("opencode-oc1:done"));
+  assert.ok(agentStates.includes("kimi-code-k1:running"));
+  assert.ok(agentStates.includes("qoder-q1:waiting_attention"));
+  assert.ok(agentStates.includes("zcode-z1:done"));
+  assert.ok(stageKeys.includes("qoder-q1:ATTENTION"));
+  assert.ok(stageKeys.includes("zcode-z1:DONE"));
 
-  console.log("PASS: All 5 Agent-Side Integrations (agents + live stage + terminal + notice) verified!", {
+  console.log("PASS: All Agent-Side Integrations (Claude, Gemini, Cursor, Codex, OpenCode + Universal Kimi/Qoder/ZCode) verified!", {
     totalEvents: received.length,
     stageCount: stageKeys.length,
     terminalCount: channelNamespaces.filter((n) => n === "terminal").length,

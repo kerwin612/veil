@@ -1,7 +1,7 @@
 id = "minimal-hud"
-name = "Minimal Zen & Compact HUD Layouts"
-version = "0.2.0"
-description = "Official zero-code declarative layout plugin demonstrating full Lock and HUD surface replacement without touching any telemetry plugins."
+name = "Minimal Zen & Compact Panel Layouts"
+version = "0.3.0"
+description = "Official zero-code declarative layout plugin demonstrating full Lock Screen and Panel surface replacement without touching any telemetry plugins."
 author = "Veil Contributors"
 permissions = ["layout.provide"]
 
@@ -13,8 +13,8 @@ monitor_role = "primary"
 file = "lock-layout.toml"
 
 [[layouts]]
-id = "hud"
-name = "Ultra-Slim Corner Pill HUD"
-surface = "hud"
+id = "panel"
+name = "Ultra-Slim Corner Pill"
+surface = "panel"
 monitor_role = "primary"
 file = "hud-layout.toml"

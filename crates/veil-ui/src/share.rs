@@ -131,11 +131,22 @@ pub fn compose_share_image(
 
     let accent = rgba_to_u8(opts.theme.accent_rgba());
     let info = rgba_to_u8(opts.theme.info_rgba());
-    let bg_r = (base[0] as f32 * 0.65).clamp(4.0, 40.0);
-    let bg_g = (base[1] as f32 * 0.65).clamp(6.0, 46.0);
-    let bg_b = (base[2] as f32 * 0.72).clamp(12.0, 62.0);
+    let is_light = opts.theme.is_light();
+    let (bg_r, bg_g, bg_b) = if is_light {
+        (
+            (base[0] as f32 * 0.92).clamp(210.0, 238.0),
+            (base[1] as f32 * 0.93).clamp(216.0, 242.0),
+            (base[2] as f32 * 0.96).clamp(228.0, 250.0),
+        )
+    } else {
+        (
+            (base[0] as f32 * 0.65).clamp(4.0, 40.0),
+            (base[1] as f32 * 0.65).clamp(6.0, 46.0),
+            (base[2] as f32 * 0.72).clamp(12.0, 62.0),
+        )
+    };
 
-    // 1. Sleek diagonal dark ambient gradient backdrop harmonized with active theme.
+    // 1. Sleek diagonal ambient gradient backdrop harmonized with active theme.
     let fw = out_w.max(1) as f32;
     let fh = out_h.max(1) as f32;
     for y in 0..out_h {
@@ -146,17 +157,39 @@ pub fn compose_share_image(
 
             // Soft top-left accent glow + bottom-right info glow.
             let d1 = ((nx - 0.14).powi(2) + (ny - 0.12).powi(2)).sqrt();
-            let glow1 = (1.0 - (d1 / 0.85)).clamp(0.0, 1.0).powi(2) * 0.32;
+            let glow1 =
+                (1.0 - (d1 / 0.85)).clamp(0.0, 1.0).powi(2) * if is_light { 0.14 } else { 0.32 };
 
             let d2 = ((nx - 0.88).powi(2) + (ny - 0.90).powi(2)).sqrt();
-            let glow2 = (1.0 - (d2 / 0.85)).clamp(0.0, 1.0).powi(2) * 0.24;
+            let glow2 =
+                (1.0 - (d2 / 0.85)).clamp(0.0, 1.0).powi(2) * if is_light { 0.11 } else { 0.24 };
 
-            let r = (bg_r + diag * 10.0 + glow1 * accent[0] as f32 + glow2 * info[0] as f32)
-                .clamp(0.0, 255.0) as u8;
-            let g = (bg_g + diag * 12.0 + glow1 * accent[1] as f32 + glow2 * info[1] as f32)
-                .clamp(0.0, 255.0) as u8;
-            let b = (bg_b + diag * 18.0 + glow1 * accent[2] as f32 + glow2 * info[2] as f32)
-                .clamp(0.0, 255.0) as u8;
+            let (r, g, b) = if is_light {
+                let r = (bg_r * (1.0 - glow1 - glow2)
+                    + accent[0] as f32 * glow1
+                    + info[0] as f32 * glow2
+                    - diag * 8.0)
+                    .clamp(0.0, 255.0) as u8;
+                let g = (bg_g * (1.0 - glow1 - glow2)
+                    + accent[1] as f32 * glow1
+                    + info[1] as f32 * glow2
+                    - diag * 6.0)
+                    .clamp(0.0, 255.0) as u8;
+                let b = (bg_b * (1.0 - glow1 - glow2)
+                    + accent[2] as f32 * glow1
+                    + info[2] as f32 * glow2
+                    - diag * 2.0)
+                    .clamp(0.0, 255.0) as u8;
+                (r, g, b)
+            } else {
+                let r = (bg_r + diag * 10.0 + glow1 * accent[0] as f32 + glow2 * info[0] as f32)
+                    .clamp(0.0, 255.0) as u8;
+                let g = (bg_g + diag * 12.0 + glow1 * accent[1] as f32 + glow2 * info[1] as f32)
+                    .clamp(0.0, 255.0) as u8;
+                let b = (bg_b + diag * 18.0 + glow1 * accent[2] as f32 + glow2 * info[2] as f32)
+                    .clamp(0.0, 255.0) as u8;
+                (r, g, b)
+            };
 
             let idx = (y as usize * out_w as usize + x as usize) * 4;
             canvas[idx] = r;
@@ -196,7 +229,7 @@ pub fn compose_share_image(
             );
             if sd_shadow < shadow_spread {
                 let t = (1.0 - (sd_shadow.max(0.0) / shadow_spread)).clamp(0.0, 1.0);
-                let shadow_alpha = t * t * 0.52;
+                let shadow_alpha = t * t * if is_light { 0.18 } else { 0.52 };
                 canvas[idx] = blend_u8(canvas[idx], 0, shadow_alpha);
                 canvas[idx + 1] = blend_u8(canvas[idx + 1], 0, shadow_alpha);
                 canvas[idx + 2] = blend_u8(canvas[idx + 2], 0, shadow_alpha);

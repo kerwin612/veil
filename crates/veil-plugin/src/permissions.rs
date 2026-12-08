@@ -32,13 +32,13 @@ pub fn authorize_plugin_request(
                 "arbitration policy: plugins register candidate layouts; only the user selects active layouts".into(),
             );
         }
-        IpcRequest::SetSurfaceEnabled { .. }
-        | IpcRequest::PluginAction { .. }
+        IpcRequest::PluginAction { .. }
+        | IpcRequest::SetPluginGrant { .. }
         | IpcRequest::OpenManager
         | IpcRequest::CaptureSurface { .. } => {
             return deny(
                 "forbidden",
-                "security policy: plugins cannot toggle surfaces, capture screenshots, or control other plugins".into(),
+                "security policy: plugins cannot modify grants, capture screenshots, or control other plugins".into(),
             );
         }
         IpcRequest::ReloadConfig => {
@@ -56,6 +56,7 @@ pub fn authorize_plugin_request(
         | IpcRequest::ListModules
         | IpcRequest::ListOverlays
         | IpcRequest::GetGeometry
+        | IpcRequest::ListPanels
         | IpcRequest::ListPlugins => {}
 
         // ---- Bus publishing (`bus.publish`) ----
@@ -177,6 +178,28 @@ pub fn authorize_plugin_request(
                 return deny(
                     "permission_denied",
                     format!("plugin `{plugin_id}` lacks `display.wake` permission"),
+                );
+            }
+        }
+
+        // ---- Unlocked Panel orchestration (explicitly user-granted capabilities) ----
+        IpcRequest::ControlPanel { .. } => {
+            if !(has(PluginPermission::PanelControl) || has(PluginPermission::PanelManage)) {
+                return deny(
+                    "permission_denied",
+                    format!(
+                        "plugin `{plugin_id}` lacks user-granted `panel.control` permission (grant via Control Center -> Plugins or `veil plugin grant {plugin_id} panel.control`)"
+                    ),
+                );
+            }
+        }
+        IpcRequest::UpsertPanel { .. } | IpcRequest::RemovePanel { .. } => {
+            if !has(PluginPermission::PanelManage) {
+                return deny(
+                    "permission_denied",
+                    format!(
+                        "plugin `{plugin_id}` lacks user-granted `panel.manage` permission (grant via Control Center -> Plugins or `veil plugin grant {plugin_id} panel.manage`)"
+                    ),
                 );
             }
         }
@@ -312,5 +335,52 @@ mod tests {
         // Agent-scoped notices & cross-plugin sprite channels remain allowed.
         assert!(authorize_plugin_request("agent", &perms, make_pub("notice", "claude")).is_ok());
         assert!(authorize_plugin_request("agent", &perms, make_pub("cat-paw", "sprite")).is_ok());
+    }
+
+    #[test]
+    fn panel_orchestration_and_self_grant_enforced_strictly() {
+        use veil_protocol::{PanelControlPatch, PanelSpec};
+
+        let bus_only = vec![PluginPermission::BusPublish];
+        let with_control = vec![PluginPermission::BusPublish, PluginPermission::PanelControl];
+        let with_manage = vec![PluginPermission::BusPublish, PluginPermission::PanelManage];
+
+        // Read-only topology listing is always allowed.
+        assert!(authorize_plugin_request("bridge", &bus_only, IpcRequest::ListPanels).is_ok());
+
+        // Plugins can NEVER grant permissions to themselves or others.
+        assert!(
+            authorize_plugin_request(
+                "evil",
+                &with_manage,
+                IpcRequest::SetPluginGrant {
+                    plugin_id: "evil".into(),
+                    permission: PluginPermission::PanelManage,
+                    granted: true,
+                }
+            )
+            .is_err()
+        );
+
+        let ctl_req = IpcRequest::ControlPanel {
+            id: "panel-1".into(),
+            patch: PanelControlPatch {
+                visible: Some(true),
+                ..Default::default()
+            },
+        };
+        assert!(authorize_plugin_request("bridge", &bus_only, ctl_req.clone()).is_err());
+        assert!(authorize_plugin_request("bridge", &with_control, ctl_req.clone()).is_ok());
+        assert!(authorize_plugin_request("bridge", &with_manage, ctl_req).is_ok());
+
+        let upsert_req = IpcRequest::UpsertPanel {
+            panel: PanelSpec::new("dyn-1", "Dynamic Panel"),
+        };
+        assert!(authorize_plugin_request("bridge", &with_control, upsert_req.clone()).is_err());
+        assert!(authorize_plugin_request("bridge", &with_manage, upsert_req).is_ok());
+
+        let remove_req = IpcRequest::RemovePanel { id: "dyn-1".into() };
+        assert!(authorize_plugin_request("bridge", &with_control, remove_req.clone()).is_err());
+        assert!(authorize_plugin_request("bridge", &with_manage, remove_req).is_ok());
     }
 }

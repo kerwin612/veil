@@ -54,6 +54,7 @@ pub struct Palette {
     pub warn: Color,
     pub danger: Color,
     pub radius: f32,
+    pub is_light: bool,
 }
 
 impl Palette {
@@ -62,15 +63,29 @@ impl Palette {
         let surface = to_color(theme.bg_surface_rgba());
         let elevated = to_color(theme.bg_elevated_rgba());
         let border = to_color(theme.border_rgba());
+        let is_light = theme.is_light();
 
         Self {
             canvas,
-            sidebar: mix(canvas, surface, 0.55),
+            sidebar: if is_light {
+                mix(canvas, elevated, 0.45)
+            } else {
+                mix(canvas, surface, 0.55)
+            },
             surface,
             elevated,
-            input_bg: darken(canvas, 0.15),
+            input_bg: if is_light {
+                darken(canvas, 0.035)
+            } else {
+                darken(canvas, 0.15)
+            },
             border,
-            border_subtle: Color::from_rgba(border.r, border.g, border.b, 0.45),
+            border_subtle: Color::from_rgba(
+                border.r,
+                border.g,
+                border.b,
+                if is_light { 0.72 } else { 0.45 },
+            ),
             text: to_color(theme.text_primary_rgba()),
             text_secondary: to_color(theme.text_secondary_rgba()),
             text_muted: to_color(theme.text_muted_rgba()),
@@ -80,6 +95,17 @@ impl Palette {
             warn: to_color(theme.warn_rgba()),
             danger: to_color(theme.danger_rgba()),
             radius: theme.card_radius,
+            is_light,
+        }
+    }
+
+    /// Optimal high-contrast foreground text color on top of `pal.accent`.
+    pub fn on_accent(&self) -> Color {
+        let luma = 0.299 * self.accent.r + 0.587 * self.accent.g + 0.114 * self.accent.b;
+        if luma > 0.54 {
+            Color::from_rgb(0.04, 0.06, 0.10)
+        } else {
+            Color::WHITE
         }
     }
 }
@@ -361,7 +387,7 @@ pub fn hotkey_keycaps<'a, M: 'a>(spec: &str, pal: Palette) -> Element<'a, M> {
                 radius: 5.0.into(),
             },
             shadow: Shadow {
-                color: with_alpha(Color::BLACK, 0.45),
+                color: with_alpha(Color::BLACK, if pal.is_light { 0.10 } else { 0.45 }),
                 offset: Vector::new(0.0, 1.5),
                 blur_radius: 0.0,
             },
@@ -382,6 +408,8 @@ pub fn human_permission_label(perm: PluginPermission) -> (&'static str, &'static
         PluginPermission::SessionLock => ("Can Lock", "warn"),
         PluginPermission::KeepAwake => ("Keep Awake", "warn"),
         PluginPermission::DisplayWake => ("Display Wake", "info"),
+        PluginPermission::PanelControl => ("Panel Control", "warn"),
+        PluginPermission::PanelManage => ("Panel Manage", "warn"),
     }
 }
 
@@ -408,6 +436,15 @@ pub fn hairline<'a, M: 'a>(pal: Palette) -> Element<'a, M> {
         .into()
 }
 
+/// Shared ambient elevation shadow for Control Center cards and stat tiles.
+pub fn card_shadow(pal: Palette) -> Shadow {
+    Shadow {
+        color: with_alpha(Color::BLACK, if pal.is_light { 0.08 } else { 0.28 }),
+        offset: Vector::new(0.0, 4.0),
+        blur_radius: if pal.is_light { 12.0 } else { 14.0 },
+    }
+}
+
 /// Elevated surface container with crisp hairline border and subtle ambient shadow.
 pub fn card<'a, M: 'a>(content: Element<'a, M>, pal: Palette, padding: f32) -> Element<'a, M> {
     container(content)
@@ -420,11 +457,7 @@ pub fn card<'a, M: 'a>(content: Element<'a, M>, pal: Palette, padding: f32) -> E
                 width: 1.0,
                 radius: pal.radius.into(),
             },
-            shadow: Shadow {
-                color: with_alpha(Color::BLACK, 0.28),
-                offset: Vector::new(0.0, 4.0),
-                blur_radius: 14.0,
-            },
+            shadow: card_shadow(pal),
             ..Default::default()
         })
         .into()
@@ -447,7 +480,7 @@ pub fn styled_button<'a, M: Clone + 'a>(
     on_press: M,
 ) -> Element<'a, M> {
     let text_col = match tone {
-        ButtonTone::Primary => Color::from_rgb(0.04, 0.06, 0.10),
+        ButtonTone::Primary => pal.on_accent(),
         ButtonTone::Secondary => pal.text,
         ButtonTone::Ghost => pal.text_secondary,
         ButtonTone::Tinted(col) => col,
@@ -471,16 +504,28 @@ fn button_style(tone: &ButtonTone, pal: Palette, status: button::Status) -> butt
     let (base_bg, hover_bg, press_bg, base_border, hover_border, text_col) = match *tone {
         ButtonTone::Primary => (
             pal.accent,
-            lighten(pal.accent, 0.12),
-            darken(pal.accent, 0.12),
+            if pal.is_light {
+                darken(pal.accent, 0.08)
+            } else {
+                lighten(pal.accent, 0.12)
+            },
+            darken(pal.accent, 0.15),
             pal.accent,
-            lighten(pal.accent, 0.15),
-            Color::from_rgb(0.04, 0.06, 0.10),
+            if pal.is_light {
+                darken(pal.accent, 0.10)
+            } else {
+                lighten(pal.accent, 0.15)
+            },
+            pal.on_accent(),
         ),
         ButtonTone::Secondary => (
             pal.elevated,
-            lighten(pal.elevated, 0.07),
-            darken(pal.elevated, 0.06),
+            if pal.is_light {
+                darken(pal.elevated, 0.045)
+            } else {
+                lighten(pal.elevated, 0.07)
+            },
+            darken(pal.elevated, 0.08),
             pal.border_subtle,
             pal.border,
             pal.text,
@@ -546,9 +591,21 @@ pub fn styled_input<'a, M: Clone + 'a>(
         .style(move |_theme, status| {
             let (bg, border_col, border_w) = match status {
                 text_input::Status::Active => (pal.input_bg, pal.border_subtle, 1.0),
-                text_input::Status::Hovered => (lighten(pal.input_bg, 0.02), pal.border, 1.0),
+                text_input::Status::Hovered => (
+                    if pal.is_light {
+                        darken(pal.input_bg, 0.02)
+                    } else {
+                        lighten(pal.input_bg, 0.02)
+                    },
+                    pal.border,
+                    1.0,
+                ),
                 text_input::Status::Focused { .. } => (
-                    lighten(pal.input_bg, 0.03),
+                    if pal.is_light {
+                        pal.surface
+                    } else {
+                        lighten(pal.input_bg, 0.03)
+                    },
                     with_alpha(pal.accent, 0.85),
                     1.5,
                 ),
@@ -592,9 +649,21 @@ pub fn styled_submit_input<'a, M: Clone + 'a>(
         .style(move |_theme, status| {
             let (bg, border_col, border_w) = match status {
                 text_input::Status::Active => (pal.input_bg, pal.border_subtle, 1.0),
-                text_input::Status::Hovered => (lighten(pal.input_bg, 0.02), pal.border, 1.0),
+                text_input::Status::Hovered => (
+                    if pal.is_light {
+                        darken(pal.input_bg, 0.02)
+                    } else {
+                        lighten(pal.input_bg, 0.02)
+                    },
+                    pal.border,
+                    1.0,
+                ),
                 text_input::Status::Focused { .. } => (
-                    lighten(pal.input_bg, 0.03),
+                    if pal.is_light {
+                        pal.surface
+                    } else {
+                        lighten(pal.input_bg, 0.03)
+                    },
                     with_alpha(pal.accent, 0.85),
                     1.5,
                 ),
@@ -634,6 +703,8 @@ pub fn styled_toggler<'a, M: 'a>(
                 toggler::Status::Active { is_toggled } => {
                     if is_toggled {
                         (pal.accent, pal.accent, Color::WHITE)
+                    } else if pal.is_light {
+                        (pal.border, pal.border, Color::WHITE)
                     } else {
                         (pal.input_bg, pal.border, pal.text_secondary)
                     }
@@ -641,8 +712,22 @@ pub fn styled_toggler<'a, M: 'a>(
                 toggler::Status::Hovered { is_toggled } => {
                     if is_toggled {
                         (
-                            lighten(pal.accent, 0.1),
-                            lighten(pal.accent, 0.15),
+                            if pal.is_light {
+                                darken(pal.accent, 0.08)
+                            } else {
+                                lighten(pal.accent, 0.1)
+                            },
+                            if pal.is_light {
+                                darken(pal.accent, 0.10)
+                            } else {
+                                lighten(pal.accent, 0.15)
+                            },
+                            Color::WHITE,
+                        )
+                    } else if pal.is_light {
+                        (
+                            darken(pal.border, 0.08),
+                            darken(pal.border, 0.12),
                             Color::WHITE,
                         )
                     } else {

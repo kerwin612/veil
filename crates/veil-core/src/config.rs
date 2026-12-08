@@ -1,8 +1,8 @@
 //! TOML configuration management for Veil (surfaces, layout arbitration, plugins, security).
 
 use crate::builtin_layouts::{
-    BUILTIN_DESKTOP_DEFAULT, BUILTIN_HUD_DEFAULT, BUILTIN_LOCK_CLOCK, BUILTIN_LOCK_DEFAULT,
-    BUILTIN_MOD_AGENTS, BUILTIN_MOD_LOGS, BUILTIN_MOD_WIDGETS,
+    BUILTIN_LOCK_CLOCK, BUILTIN_LOCK_DEFAULT, BUILTIN_MOD_AGENTS, BUILTIN_MOD_LOGS,
+    BUILTIN_MOD_STAGE, BUILTIN_MOD_WIDGETS,
 };
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,21 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
-use veil_protocol::{DEFAULT_IPC_NAME, LockMode, SurfaceKind};
+use veil_protocol::{DEFAULT_IPC_NAME, LockMode, PanelModuleSpec, PanelSpec, PluginPermission};
+
+/// Ordered composable module entry (shared identically by Lock surfaces and unlocked Panels),
+/// carrying optional `slot_id` (for mounting the same module multiple times) and `ModuleScope`.
+pub type SurfaceModuleConfig = PanelModuleSpec;
+
+fn default_max_panels() -> usize {
+    8
+}
+
+fn mod_entry(id: &str, enabled: bool) -> SurfaceModuleConfig {
+    let mut m = PanelModuleSpec::new(id);
+    m.enabled = enabled;
+    m
+}
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -34,16 +48,6 @@ pub enum SecondaryMonitorMode {
     Mirror,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HudAnchor {
-    TopLeft,
-    #[default]
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GeneralConfig {
@@ -55,10 +59,8 @@ pub struct GeneralConfig {
     pub keep_awake_display: bool,
     /// Global shortcut to toggle lock screen (e.g. `Ctrl+Alt+L`).
     pub lock_hotkey: String,
-    /// Global shortcut to toggle the floating Ghost HUD (e.g. `Ctrl+Alt+H`).
-    pub hud_hotkey: String,
-    /// Global shortcut to toggle the bottom-most Desktop ambient board (e.g. `Ctrl+Alt+D`).
-    pub desktop_hotkey: String,
+    /// Global shortcut to toggle all panels visible/hidden together (e.g. `Ctrl+Alt+P`).
+    pub panels_hotkey: String,
     /// Open the Veil Control Center window automatically when starting the app.
     pub open_manager_on_start: bool,
     /// Launch Veil automatically when signing into Windows (HKCU Run, no admin required).
@@ -80,8 +82,7 @@ impl Default for GeneralConfig {
             keep_awake_always: true,
             keep_awake_display: true,
             lock_hotkey: "Ctrl+Alt+L".into(),
-            hud_hotkey: "Ctrl+Alt+H".into(),
-            desktop_hotkey: "Ctrl+Alt+D".into(),
+            panels_hotkey: "Ctrl+Alt+P".into(),
             open_manager_on_start: true,
             launch_at_startup: false,
             idle_auto_lock_secs: 0,
@@ -196,49 +197,19 @@ impl Default for DisplayConfig {
     }
 }
 
-/// Ordered visibility entry for a composable surface module (`builtin:*` or `<plugin>:<id>`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SurfaceModuleConfig {
-    pub id: String,
-    #[serde(default = "default_true_mod")]
-    pub enabled: bool,
-}
-
-fn default_true_mod() -> bool {
-    true
-}
-
 pub fn default_lock_modules() -> Vec<SurfaceModuleConfig> {
     vec![
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_AGENTS.into(),
-            enabled: true,
-        },
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_WIDGETS.into(),
-            enabled: true,
-        },
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_LOGS.into(),
-            enabled: true,
-        },
+        mod_entry(BUILTIN_MOD_AGENTS, true),
+        mod_entry(BUILTIN_MOD_WIDGETS, true),
+        mod_entry(BUILTIN_MOD_LOGS, true),
     ]
 }
 
 pub fn default_lock_secondary_modules() -> Vec<SurfaceModuleConfig> {
     vec![
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_AGENTS.into(),
-            enabled: true,
-        },
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_WIDGETS.into(),
-            enabled: true,
-        },
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_LOGS.into(),
-            enabled: false,
-        },
+        mod_entry(BUILTIN_MOD_AGENTS, true),
+        mod_entry(BUILTIN_MOD_WIDGETS, true),
+        mod_entry(BUILTIN_MOD_LOGS, false),
     ]
 }
 
@@ -261,77 +232,29 @@ impl Default for MonitorLockConfig {
     }
 }
 
-pub fn default_hud_modules() -> Vec<SurfaceModuleConfig> {
+pub fn default_panel_modules() -> Vec<SurfaceModuleConfig> {
     vec![
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_AGENTS.into(),
-            enabled: true,
-        },
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_WIDGETS.into(),
-            enabled: true,
-        },
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_LOGS.into(),
-            enabled: false,
-        },
+        mod_entry(BUILTIN_MOD_STAGE, true),
+        mod_entry(BUILTIN_MOD_AGENTS, true),
+        mod_entry(BUILTIN_MOD_WIDGETS, true),
     ]
 }
 
-pub fn default_desktop_modules() -> Vec<SurfaceModuleConfig> {
-    vec![
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_AGENTS.into(),
-            enabled: true,
-        },
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_WIDGETS.into(),
-            enabled: true,
-        },
-        SurfaceModuleConfig {
-            id: BUILTIN_MOD_LOGS.into(),
-            enabled: true,
-        },
-    ]
+fn default_panels() -> Vec<PanelSpec> {
+    let mut p = PanelSpec::new("panel-1", "Panel 1");
+    p.enabled = false;
+    p.modules = default_panel_modules();
+    vec![p]
 }
 
-/// Multi-surface display policies and explicit user-arbitrated layout bindings.
+/// Surface display policies for Veil's two core primitives: `Lock Screen` and `Panels`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SurfacesConfig {
-    /// Show the compact always-on-top Ghost HUD while unlocked.
-    pub hud_enabled: bool,
-    /// Optional persisted free-drag X coordinate (clamped into active monitors on load).
-    pub hud_x: Option<i32>,
-    /// Optional persisted free-drag Y coordinate.
-    pub hud_y: Option<i32>,
-    pub hud_width: u32,
-    pub hud_height: u32,
-    pub hud_margin: i32,
-    pub hud_anchor: HudAnchor,
-    /// Translucent window opacity in `[0.4, 1.0]` applied via OS layered alpha.
-    pub hud_opacity: f32,
-    /// Exclude the floating HUD from screen capture (OBS/Zoom/Teams/Computer-Use).
-    pub hud_capture_excluded: bool,
-    /// Make the floating HUD click-through so it never blocks mouse clicks underneath.
-    pub hud_click_through: bool,
-
-    /// Show the bottom-most desktop ambient board (`HWND_BOTTOM`) while unlocked.
-    pub desktop_enabled: bool,
-    pub desktop_x: Option<i32>,
-    pub desktop_y: Option<i32>,
-    pub desktop_width: u32,
-    pub desktop_height: u32,
-    pub desktop_opacity: f32,
-    pub desktop_capture_excluded: bool,
-
-    /// Explicit user layout arbitration per surface (can point to `builtin:*` or `<plugin>:<id>`).
+    /// Explicit user layout arbitration for Lock Screen primary & secondary monitors.
     pub lock_primary_layout: String,
     pub lock_secondary_layout: String,
-    pub hud_layout: String,
-    pub desktop_layout: String,
-
-    /// User-customizable ordered module lists for composable built-in surfaces.
+    /// User-customizable ordered module lists for composable Lock Screen monitors.
     #[serde(default = "default_lock_modules")]
     pub lock_modules: Vec<SurfaceModuleConfig>,
     /// Default ordered module list for secondary monitors when using `Modular` mode.
@@ -340,64 +263,42 @@ pub struct SurfacesConfig {
     /// Optional per-monitor independent lock layout & module overrides for 2/3/4/N monitors.
     #[serde(default)]
     pub lock_monitors: BTreeMap<String, MonitorLockConfig>,
-    #[serde(default = "default_hud_modules")]
-    pub hud_modules: Vec<SurfaceModuleConfig>,
-    #[serde(default = "default_desktop_modules")]
-    pub desktop_modules: Vec<SurfaceModuleConfig>,
     /// Active full-screen transparent Lock Screen overlay IDs (e.g. `cat-paw:cursor`).
     #[serde(default)]
     pub lock_overlays: Vec<String>,
+    /// Multi-instance unlocked Panels with orthogonal Z-order, visibility, and module scopes.
+    #[serde(default = "default_panels")]
+    pub panels: Vec<PanelSpec>,
+    /// User-configurable upper bound on concurrent unlocked Panel windows (default 8, clamped `1..=32`).
+    #[serde(default = "default_max_panels")]
+    pub max_panels: usize,
 }
 
 impl SurfacesConfig {
-    pub fn modules_for(&self, surface: SurfaceKind) -> &[SurfaceModuleConfig] {
-        match surface {
-            SurfaceKind::Lock => &self.lock_modules,
-            SurfaceKind::Hud => &self.hud_modules,
-            SurfaceKind::Desktop => &self.desktop_modules,
-        }
+    pub fn effective_max_panels(&self) -> usize {
+        self.max_panels.clamp(1, 32)
     }
 
-    pub fn set_modules_for(&mut self, surface: SurfaceKind, modules: Vec<SurfaceModuleConfig>) {
-        match surface {
-            SurfaceKind::Lock => self.lock_modules = modules,
-            SurfaceKind::Hud => self.hud_modules = modules,
-            SurfaceKind::Desktop => self.desktop_modules = modules,
-        }
+    pub fn normalized_panels(&self) -> Vec<PanelSpec> {
+        self.panels
+            .iter()
+            .cloned()
+            .map(PanelSpec::normalized)
+            .collect()
     }
 }
 
 impl Default for SurfacesConfig {
     fn default() -> Self {
         Self {
-            hud_enabled: false,
-            hud_x: None,
-            hud_y: None,
-            hud_width: 380,
-            hud_height: 390,
-            hud_margin: 24,
-            hud_anchor: HudAnchor::TopRight,
-            hud_opacity: 0.94,
-            // Visible over Remote Desktop by default; users can opt in to hide HUD from capture/sharing.
-            hud_capture_excluded: false,
-            hud_click_through: true,
-            desktop_enabled: false,
-            desktop_x: None,
-            desktop_y: None,
-            desktop_width: 420,
-            desktop_height: 520,
-            desktop_opacity: 0.88,
-            desktop_capture_excluded: false,
             lock_primary_layout: BUILTIN_LOCK_DEFAULT.into(),
             lock_secondary_layout: BUILTIN_LOCK_CLOCK.into(),
-            hud_layout: BUILTIN_HUD_DEFAULT.into(),
-            desktop_layout: BUILTIN_DESKTOP_DEFAULT.into(),
             lock_modules: default_lock_modules(),
             lock_secondary_modules: default_lock_secondary_modules(),
             lock_monitors: BTreeMap::new(),
-            hud_modules: default_hud_modules(),
-            desktop_modules: default_desktop_modules(),
             lock_overlays: Vec::new(),
+            panels: default_panels(),
+            max_panels: default_max_panels(),
         }
     }
 }
@@ -412,6 +313,30 @@ pub struct PluginsConfig {
     pub disabled: Vec<String>,
     /// Optional additional plugin search directories.
     pub extra_dirs: Vec<String>,
+    /// Explicit user-granted high-capability permissions per plugin ID
+    /// (e.g. `http-gateway = ["panel.control", "panel.manage"]`).
+    #[serde(default)]
+    pub grants: BTreeMap<String, Vec<PluginPermission>>,
+}
+
+impl PluginsConfig {
+    pub fn grants_for(&self, plugin_id: &str) -> Vec<PluginPermission> {
+        self.grants.get(plugin_id).cloned().unwrap_or_default()
+    }
+
+    pub fn set_grant(&mut self, plugin_id: &str, perm: PluginPermission, granted: bool) {
+        let entry = self.grants.entry(plugin_id.to_string()).or_default();
+        if granted {
+            if !entry.contains(&perm) {
+                entry.push(perm);
+            }
+        } else {
+            entry.retain(|&p| p != perm);
+            if entry.is_empty() {
+                self.grants.remove(plugin_id);
+            }
+        }
+    }
 }
 
 impl Default for PluginsConfig {
@@ -420,6 +345,7 @@ impl Default for PluginsConfig {
             enabled: true,
             disabled: Vec::new(),
             extra_dirs: Vec::new(),
+            grants: BTreeMap::new(),
         }
     }
 }

@@ -1,21 +1,19 @@
 //! Official built-in layouts and dynamic module composer built on the exact same
 //! `LayoutDocument` AST available to third-party Layout & Module plugins (100% parity).
 
-use crate::config::{
-    SurfaceModuleConfig, default_desktop_modules, default_hud_modules, default_lock_modules,
-};
+use crate::config::{SurfaceModuleConfig, default_lock_modules, default_panel_modules};
 use std::collections::HashMap;
 use veil_protocol::{
     ColorSpec, LayoutAlign, LayoutDocument, LayoutLength, LayoutNode, LayoutRegistration,
-    ModuleRegistration, MonitorRole, SurfaceKind,
+    ModuleRegistration, ModuleScope, MonitorRole, PanelSpec, PanelZOrder, SurfaceKind,
 };
 
 pub const BUILTIN_LOCK_DEFAULT: &str = "builtin:lock-default";
 pub const BUILTIN_LOCK_CLOCK: &str = "builtin:lock-clock";
 pub const BUILTIN_LOCK_LOGS: &str = "builtin:lock-logs";
 pub const BUILTIN_LOCK_BLACKOUT: &str = "builtin:lock-blackout";
-pub const BUILTIN_HUD_DEFAULT: &str = "builtin:hud-default";
-pub const BUILTIN_DESKTOP_DEFAULT: &str = "builtin:desktop-default";
+/// Canonical composable Panel layout.
+pub const BUILTIN_PANEL_DEFAULT: &str = "builtin:panel-default";
 
 pub const BUILTIN_MOD_AGENTS: &str = "builtin:agents";
 pub const BUILTIN_MOD_WIDGETS: &str = "builtin:widgets";
@@ -34,6 +32,8 @@ pub fn builtin_modules() -> Vec<ModuleRegistration> {
                 compact: true,
                 max_items: Some(10),
                 filter_source: None,
+                filter_id_prefix: None,
+                filter_tag: None,
                 only_active: false,
                 show_empty_hint: false,
             },
@@ -47,6 +47,7 @@ pub fn builtin_modules() -> Vec<ModuleRegistration> {
             node: LayoutNode::SlotWidgetGrid {
                 max_items: Some(12),
                 compact: true,
+                filter_id_prefix: None,
             },
         },
         ModuleRegistration {
@@ -67,6 +68,7 @@ pub fn builtin_modules() -> Vec<ModuleRegistration> {
             provider: "builtin".into(),
             node: LayoutNode::SlotStage {
                 namespace: "stage".into(),
+                key_filter: None,
                 title: None,
                 interval_secs: 8,
                 empty_text: None,
@@ -116,20 +118,19 @@ pub fn builtin_layouts() -> Vec<LayoutRegistration> {
             document: lock_blackout_document(),
         },
         LayoutRegistration {
-            id: BUILTIN_HUD_DEFAULT.into(),
-            name: "Default Floating HUD (Composable)".into(),
+            id: BUILTIN_PANEL_DEFAULT.into(),
+            name: "Composable Panel (Modular)".into(),
             provider: "builtin".into(),
-            surface: SurfaceKind::Hud,
+            surface: SurfaceKind::Panel,
             monitor_role: MonitorRole::Primary,
-            document: compose_hud_document(&default_hud_modules(), &default_mods),
-        },
-        LayoutRegistration {
-            id: BUILTIN_DESKTOP_DEFAULT.into(),
-            name: "Default Desktop Board (Composable)".into(),
-            provider: "builtin".into(),
-            surface: SurfaceKind::Desktop,
-            monitor_role: MonitorRole::Primary,
-            document: compose_desktop_document(&default_desktop_modules(), &default_mods),
+            document: compose_panel_document(
+                &{
+                    let mut p = PanelSpec::new("panel-1", "Panel 1");
+                    p.modules = default_panel_modules();
+                    p
+                },
+                &default_mods,
+            ),
         },
     ]
 }
@@ -141,24 +142,33 @@ pub fn compose_lock_document(
     order: &[SurfaceModuleConfig],
     registry: &HashMap<String, ModuleRegistration>,
 ) -> LayoutDocument {
-    let enabled_ids: Vec<&str> = order
+    let enabled_entries: Vec<&SurfaceModuleConfig> = order
         .iter()
         .filter(|m| m.enabled && registry.contains_key(&m.id))
-        .map(|m| m.id.as_str())
         .collect();
 
-    let count = enabled_ids.len();
+    let count = enabled_entries.len();
+    let mut ordinals: HashMap<&str, usize> = HashMap::new();
     let middle: LayoutNode = match count {
         0 => LayoutNode::Spacer {
             width: LayoutLength::Fill,
             height: LayoutLength::Fill,
         },
-        1 => build_lock_tile(enabled_ids[0], registry, 1, true),
+        1 => {
+            let entry = enabled_entries[0];
+            let slot_id = entry.effective_slot_id(0);
+            build_lock_tile(entry, &slot_id, registry, 1, true)
+        }
         _ => {
-            let tiles: Vec<LayoutNode> = enabled_ids
+            let tiles: Vec<LayoutNode> = enabled_entries
                 .iter()
                 .enumerate()
-                .map(|(idx, &id)| build_lock_tile(id, registry, count, idx == 0 && count <= 3))
+                .map(|(idx, entry)| {
+                    let ord = ordinals.entry(entry.id.as_str()).or_insert(0);
+                    let slot_id = entry.effective_slot_id(*ord);
+                    *ord += 1;
+                    build_lock_tile(entry, &slot_id, registry, count, idx == 0 && count <= 3)
+                })
                 .collect();
             LayoutNode::BentoGrid {
                 spacing: if count >= 5 { 14.0 } else { 18.0 },
@@ -227,21 +237,175 @@ pub fn compose_lock_document(
     }
 }
 
+/// Recursively inject a `ModuleScope` into any built-in or plugin `LayoutNode` fragment.
+pub fn apply_module_scope(node: &mut LayoutNode, scope: &ModuleScope) {
+    if scope.is_empty() {
+        return;
+    }
+    let clean = |opt: &Option<String>| {
+        opt.as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let ns_override = clean(&scope.namespace);
+    let key_override = clean(&scope.key_filter);
+    let title_override = clean(&scope.title);
+    let agent_src = clean(&scope.agent_source);
+    let agent_prefix = clean(&scope.agent_id_prefix);
+    let agent_tag = clean(&scope.agent_tag);
+    let widget_prefix = clean(&scope.widget_id_prefix);
+
+    match node {
+        LayoutNode::SlotAgentList {
+            filter_source,
+            filter_id_prefix,
+            filter_tag,
+            ..
+        } => {
+            if let Some(v) = agent_src {
+                *filter_source = Some(v);
+            }
+            if let Some(v) = agent_prefix {
+                *filter_id_prefix = Some(v);
+            }
+            if let Some(v) = agent_tag {
+                *filter_tag = Some(v);
+            }
+        }
+        LayoutNode::SlotWidgetGrid {
+            filter_id_prefix, ..
+        } => {
+            if let Some(v) = widget_prefix {
+                *filter_id_prefix = Some(v);
+            }
+        }
+        LayoutNode::SlotLogStream { filter_source, .. } => {
+            if let Some(v) = agent_src {
+                *filter_source = Some(v);
+            }
+        }
+        LayoutNode::SlotChannelView {
+            namespace,
+            key_filter,
+            title,
+            ..
+        } => {
+            if let Some(v) = ns_override {
+                *namespace = v;
+            }
+            if let Some(v) = key_override {
+                *key_filter = Some(v);
+            }
+            if let Some(v) = title_override {
+                *title = Some(v);
+            }
+        }
+        LayoutNode::SlotChannelFeed {
+            namespace,
+            key_filter,
+            title,
+            ..
+        } => {
+            if let Some(v) = ns_override {
+                *namespace = v;
+            }
+            if let Some(v) = key_override {
+                *key_filter = Some(v);
+            }
+            if let Some(v) = title_override {
+                *title = Some(v);
+            }
+        }
+        LayoutNode::SlotStage {
+            namespace,
+            key_filter,
+            title,
+            ..
+        } => {
+            if let Some(v) = ns_override {
+                *namespace = v;
+            }
+            if let Some(v) = key_override {
+                *key_filter = Some(v);
+            }
+            if let Some(v) = title_override {
+                *title = Some(v);
+            }
+        }
+        LayoutNode::TerminalFeed {
+            namespace,
+            key_filter,
+            title,
+            ..
+        } => {
+            if let Some(v) = ns_override {
+                *namespace = v;
+            }
+            if let Some(v) = key_override {
+                *key_filter = Some(v);
+            }
+            if let Some(v) = title_override {
+                *title = Some(v);
+            }
+        }
+        LayoutNode::Ticker {
+            namespace,
+            key_filter,
+            ..
+        } => {
+            if let Some(v) = ns_override {
+                *namespace = Some(v);
+            }
+            if let Some(v) = key_override {
+                *key_filter = Some(v);
+            }
+        }
+        LayoutNode::Column { children, .. }
+        | LayoutNode::Row { children, .. }
+        | LayoutNode::BentoGrid { children, .. }
+        | LayoutNode::Carousel { children, .. } => {
+            for child in children {
+                apply_module_scope(child, scope);
+            }
+        }
+        LayoutNode::Card { child, .. }
+        | LayoutNode::Scroll { child, .. }
+        | LayoutNode::Anchor { child, .. } => {
+            apply_module_scope(child, scope);
+        }
+        LayoutNode::Spacer { .. }
+        | LayoutNode::Divider { .. }
+        | LayoutNode::Text { .. }
+        | LayoutNode::Badge { .. }
+        | LayoutNode::ProgressBar { .. }
+        | LayoutNode::SlotStatusBar
+        | LayoutNode::SlotClock { .. }
+        | LayoutNode::SlotUnlockHud
+        | LayoutNode::PixelCanvas { .. }
+        | LayoutNode::ActionButton { .. }
+        | LayoutNode::Sparkline { .. } => {}
+    }
+}
+
 /// Build one zero-scroll Bento tile for the Lock Screen.
 fn build_lock_tile(
-    id: &str,
+    entry: &SurfaceModuleConfig,
+    slot_id: &str,
     registry: &HashMap<String, ModuleRegistration>,
     total_modules: usize,
     is_hero: bool,
 ) -> LayoutNode {
     let compact = !is_hero || total_modules >= 4;
-    let (heading, body) = match id {
+    let (default_heading, mut body) = match entry.id.as_str() {
         BUILTIN_MOD_AGENTS => (
             "AGENT TELEMETRY".to_string(),
             LayoutNode::SlotAgentList {
                 compact,
                 max_items: None,
                 filter_source: None,
+                filter_id_prefix: None,
+                filter_tag: None,
                 only_active: false,
                 show_empty_hint: true,
             },
@@ -251,6 +415,7 @@ fn build_lock_tile(
             LayoutNode::SlotWidgetGrid {
                 max_items: None,
                 compact,
+                filter_id_prefix: None,
             },
         ),
         BUILTIN_MOD_LOGS => (
@@ -265,6 +430,7 @@ fn build_lock_tile(
             "AGENT LIVE STAGE".to_string(),
             LayoutNode::SlotStage {
                 namespace: "stage".into(),
+                key_filter: None,
                 title: None,
                 interval_secs: 8,
                 empty_text: None,
@@ -275,6 +441,15 @@ fn build_lock_tile(
             (reg.name.to_uppercase(), reg.node.clone())
         }
     };
+    apply_module_scope(&mut body, &entry.scope);
+    let heading = entry
+        .scope
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_uppercase())
+        .unwrap_or(default_heading);
 
     let tile = LayoutNode::Column {
         spacing: if total_modules >= 5 { 6.0 } else { 8.0 },
@@ -293,147 +468,97 @@ fn build_lock_tile(
         ],
     };
     LayoutNode::Anchor {
-        id: id.to_string(),
+        id: slot_id.to_string(),
         kind: "module".into(),
         child: Box::new(tile),
     }
 }
 
-/// Compose the built-in Floating HUD dynamically from the user's ordered module list.
-pub fn compose_hud_document(
-    order: &[SurfaceModuleConfig],
+/// Compose any unlocked multi-instance Panel dynamically from its ordered scoped module list.
+pub fn compose_panel_document(
+    panel: &PanelSpec,
     registry: &HashMap<String, ModuleRegistration>,
 ) -> LayoutDocument {
-    let body_children = build_compact_module_stack(order, registry, 10, 155.0);
+    let spacious = panel.base_z == PanelZOrder::Bottom;
+    let padding = if spacious { 20.0 } else { 16.0 };
+    let spacing = if spacious { 14.0 } else { 10.0 };
+    let max_items = if spacious { 12 } else { 10 };
+    let log_height = if spacious { 185.0 } else { 155.0 };
+    let body_children = build_compact_module_stack(&panel.modules, registry, max_items, log_height);
 
-    LayoutDocument {
-        background: Some(ColorSpec::Hex("#0B101C".into())),
-        opacity: Some(1.0),
-        padding: [0.0, 0.0],
-        root: LayoutNode::Card {
-            title: None,
-            padding: 16.0,
-            width: LayoutLength::Fill,
-            height: LayoutLength::Fill,
-            background: Some(ColorSpec::Hex("#0B101C".into())),
-            border: Some(ColorSpec::Hex("#3B5278".into())),
-            radius: Some(8.0),
-            child: Box::new(LayoutNode::Column {
-                spacing: 10.0,
-                padding: [0.0, 0.0],
-                width: LayoutLength::Fill,
-                height: LayoutLength::Fill,
-                align: LayoutAlign::Start,
-                children: vec![
-                    LayoutNode::Row {
-                        spacing: 8.0,
-                        padding: [0.0, 0.0],
-                        width: LayoutLength::Fill,
-                        height: LayoutLength::Shrink,
-                        align: LayoutAlign::Center,
-                        children: vec![
-                            LayoutNode::Badge {
-                                label: "VEIL HUD".into(),
-                                color: Some(ColorSpec::Accent),
-                            },
-                            LayoutNode::Text {
-                                content: "{{status.active_agents}} active".into(),
-                                size: 12.0,
-                                color: Some(ColorSpec::TextSecondary),
-                                monospace: false,
-                            },
-                            LayoutNode::Spacer {
-                                width: LayoutLength::Fill,
-                                height: LayoutLength::Shrink,
-                            },
-                            LayoutNode::Text {
-                                content: "{{now.time}}".into(),
-                                size: 12.0,
-                                color: Some(ColorSpec::TextMuted),
-                                monospace: true,
-                            },
-                        ],
-                    },
-                    LayoutNode::Divider {
-                        color: Some(ColorSpec::Hex("#26314A88".into())),
-                        thickness: 1.0,
-                    },
-                    LayoutNode::Scroll {
-                        width: LayoutLength::Fill,
-                        height: LayoutLength::Fill,
-                        child: Box::new(LayoutNode::Column {
-                            spacing: 10.0,
-                            padding: [0.0, 0.0],
-                            width: LayoutLength::Fill,
-                            height: LayoutLength::Shrink,
-                            align: LayoutAlign::Start,
-                            children: body_children,
-                        }),
-                    },
-                ],
-            }),
-        },
+    let badge_label = if panel.title.trim().is_empty() {
+        "VEIL PANEL".to_string()
+    } else {
+        panel.title.trim().to_uppercase()
+    };
+
+    let mut header_children = vec![LayoutNode::Badge {
+        label: badge_label,
+        color: Some(ColorSpec::Accent),
+    }];
+    let shows_agents = panel
+        .modules
+        .iter()
+        .any(|m| m.enabled && m.id == BUILTIN_MOD_AGENTS);
+    if !spacious && shows_agents {
+        header_children.push(LayoutNode::Text {
+            content: "{{status.active_agents}} active".into(),
+            size: 12.0,
+            color: Some(ColorSpec::TextSecondary),
+            monospace: false,
+        });
     }
-}
-
-/// Compose the built-in Desktop Board dynamically from the user's ordered module list.
-pub fn compose_desktop_document(
-    order: &[SurfaceModuleConfig],
-    registry: &HashMap<String, ModuleRegistration>,
-) -> LayoutDocument {
-    let body_children = build_compact_module_stack(order, registry, 12, 185.0);
+    header_children.push(LayoutNode::Spacer {
+        width: LayoutLength::Fill,
+        height: LayoutLength::Shrink,
+    });
+    header_children.push(LayoutNode::Text {
+        content: "{{now.time}}".into(),
+        size: if spacious { 15.0 } else { 12.0 },
+        color: Some(if spacious {
+            ColorSpec::TextPrimary
+        } else {
+            ColorSpec::TextMuted
+        }),
+        monospace: true,
+    });
 
     LayoutDocument {
-        background: Some(ColorSpec::Hex("#0B101C".into())),
+        background: Some(ColorSpec::BgSurface),
         opacity: Some(1.0),
         padding: [0.0, 0.0],
         root: LayoutNode::Card {
             title: None,
-            padding: 20.0,
+            padding,
             width: LayoutLength::Fill,
             height: LayoutLength::Fill,
-            background: Some(ColorSpec::Hex("#0B101C".into())),
-            border: Some(ColorSpec::Hex("#3B5278".into())),
+            background: Some(ColorSpec::BgSurface),
+            border: Some(ColorSpec::Border),
             radius: Some(8.0),
             child: Box::new(LayoutNode::Column {
-                spacing: 14.0,
+                spacing,
                 padding: [0.0, 0.0],
                 width: LayoutLength::Fill,
                 height: LayoutLength::Fill,
                 align: LayoutAlign::Start,
                 children: vec![
                     LayoutNode::Row {
-                        spacing: 10.0,
+                        spacing: if spacious { 10.0 } else { 8.0 },
                         padding: [0.0, 0.0],
                         width: LayoutLength::Fill,
                         height: LayoutLength::Shrink,
                         align: LayoutAlign::Center,
-                        children: vec![
-                            LayoutNode::Badge {
-                                label: "VEIL DESKTOP".into(),
-                                color: Some(ColorSpec::Accent),
-                            },
-                            LayoutNode::Spacer {
-                                width: LayoutLength::Fill,
-                                height: LayoutLength::Shrink,
-                            },
-                            LayoutNode::Text {
-                                content: "{{now.time}}".into(),
-                                size: 15.0,
-                                color: Some(ColorSpec::TextPrimary),
-                                monospace: true,
-                            },
-                        ],
+                        children: header_children,
                     },
                     LayoutNode::Divider {
-                        color: Some(ColorSpec::Hex("#26314A88".into())),
+                        color: Some(ColorSpec::Border),
                         thickness: 1.0,
                     },
                     LayoutNode::Scroll {
                         width: LayoutLength::Fill,
                         height: LayoutLength::Fill,
                         child: Box::new(LayoutNode::Column {
-                            spacing: 12.0,
+                            spacing: if spacious { 12.0 } else { 10.0 },
                             padding: [0.0, 0.0],
                             width: LayoutLength::Fill,
                             height: LayoutLength::Shrink,
@@ -454,40 +579,93 @@ fn build_compact_module_stack(
     log_height: f32,
 ) -> Vec<LayoutNode> {
     let mut children = Vec::new();
+    let mut ordinals: HashMap<&str, usize> = HashMap::new();
     for entry in order {
         if !entry.enabled {
             continue;
         }
-        let node = match entry.id.as_str() {
+        let ord = ordinals.entry(entry.id.as_str()).or_insert(0);
+        let slot_id = entry.effective_slot_id(*ord);
+        *ord += 1;
+
+        let mut node = match entry.id.as_str() {
             BUILTIN_MOD_AGENTS => Some(LayoutNode::SlotAgentList {
                 compact: true,
                 max_items: Some(max_items),
                 filter_source: None,
+                filter_id_prefix: None,
+                filter_tag: None,
                 only_active: false,
                 show_empty_hint: false,
             }),
             BUILTIN_MOD_WIDGETS => Some(LayoutNode::SlotWidgetGrid {
                 max_items: Some(max_items),
                 compact: true,
+                filter_id_prefix: None,
             }),
             BUILTIN_MOD_LOGS => Some(LayoutNode::SlotLogStream {
                 limit: 14,
                 filter_source: None,
                 height: LayoutLength::Fixed(log_height),
             }),
+            BUILTIN_MOD_STAGE => Some(LayoutNode::SlotStage {
+                namespace: "stage".into(),
+                key_filter: None,
+                title: None,
+                interval_secs: 8,
+                empty_text: None,
+            }),
             other => registry.get(other).map(|reg| reg.node.clone()),
         };
-        if let Some(child) = node {
+        if let Some(ref mut child) = node {
+            apply_module_scope(child, &entry.scope);
+            let custom_title = entry
+                .scope
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let wrapped_child = if let Some(heading) = custom_title {
+                // Only prepend a section heading for slots that do not render their own title header.
+                let needs_heading = matches!(
+                    child,
+                    LayoutNode::SlotAgentList { .. }
+                        | LayoutNode::SlotWidgetGrid { .. }
+                        | LayoutNode::SlotLogStream { .. }
+                );
+                if needs_heading {
+                    LayoutNode::Column {
+                        spacing: 4.0,
+                        padding: [0.0, 0.0],
+                        width: LayoutLength::Fill,
+                        height: LayoutLength::Shrink,
+                        align: LayoutAlign::Start,
+                        children: vec![
+                            LayoutNode::Text {
+                                content: heading.to_uppercase(),
+                                size: 11.0,
+                                color: Some(ColorSpec::TextSecondary),
+                                monospace: false,
+                            },
+                            child.clone(),
+                        ],
+                    }
+                } else {
+                    child.clone()
+                }
+            } else {
+                child.clone()
+            };
             children.push(LayoutNode::Anchor {
-                id: entry.id.clone(),
+                id: slot_id,
                 kind: "module".into(),
-                child: Box::new(child),
+                child: Box::new(wrapped_child),
             });
         }
     }
     if children.is_empty() {
         children.push(LayoutNode::Text {
-            content: "No modules enabled — configure modules in Control Center → Surfaces.".into(),
+            content: "No modules enabled — configure modules in Control Center → Panels.".into(),
             size: 12.0,
             color: Some(ColorSpec::TextMuted),
             monospace: false,

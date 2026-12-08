@@ -1,11 +1,11 @@
 ---
 name: veil
-description: Full AI-native playbook for Veil — broadcast live Agent Stage cards, GPU waveforms, terminal streams & multi-source notices; author custom zero-code or executable Veil plugins with native GUI controls; configure N-monitor lock screens, HUD, Desktop boards, themes, OLED Screen Care & capture GPU screenshots.
+description: Full AI-native playbook for Veil — broadcast live Agent Stage cards, GPU waveforms, terminal streams & multi-source notices; orchestrate multi-instance Panels with per-module ModuleScope routing; author custom zero-code or executable Veil plugins with native GUI controls; configure N-monitor lock screens, themes, Screen Care & capture GPU screenshots.
 ---
 
 # Veil — Complete AI Agent Open Capabilities Playbook
 
-**Veil** is an open, microkernel-architected, native GPU (`iced` + `wgpu`) ambient surface runtime for **Lock Screen (Ghost Overlay)**, **Floating HUD**, and **Desktop Ambient Board** across `1..N` monitors.
+**Veil** is an open, microkernel-architected, native GPU (`iced` + `wgpu`) ambient surface runtime built on two orthogonal primitives: **`Lock Screen` (Ghost Overlay)** and **multi-instance `Panels`** across `1..N` monitors.
 
 All surface rendering, live telemetry, plugin authoring, and configuration capabilities are **openly available to AI Agents** via:
 1. **Loopback HTTP Gateway** (`http://127.0.0.1:17420`) — self-describing at `GET /api/v1/guide` (works from any language, script, or agent).
@@ -37,10 +37,20 @@ All surface rendering, live telemetry, plugin authoring, and configuration capab
   }
   ```
 - `GET http://127.0.0.1:17420/api/v1/modules` (or `veil module list`) — all registered composable surface modules (`id`, `name`, `description`, `provider`).
+- `GET http://127.0.0.1:17420/api/v1/panels` (or `veil panel list`) — live unlocked **Panels** topology (multi-instance Panels, live Z-order `topmost|normal|bottom`, visibility mode `manual|always|on_activity`, and every module's fine-grained `ModuleScope` routing filters).
 - `GET http://127.0.0.1:17420/api/v1/layouts` · `GET http://127.0.0.1:17420/api/v1/plugins` — wrapped in `{"type":"layouts","layouts":[...],"active":{...}}` and `{"type":"plugins","plugins":[...]}`.
 
+### A2. Multi-Instance Panels & Fine-Grained `ModuleScope` Routing
+Veil models all unlocked windows as composable **Panels** (`[[surfaces.panels]]`):
+- Users can create arbitrary named Panels (`panel-claude`, `panel-codex`, `notice-board`, `ops-panel`), mount the same module multiple times with distinct `slot_id`s, and scope each module by `namespace`, `key_filter` (`claude-*`, `owner`, `a*,b*`), `agent_source`, `agent_id_prefix`, `agent_tag`, or `widget_id_prefix`.
+- Panels support declarative **Auto-on-Activity** (`visibility = "on_activity"`) and **Dynamic Z-Order Promotion** (`base_z = "bottom"`, `promote_on = ["attention", "failed", "spotlight"]`, `demote_after_secs = 15`) — zero extra permissions needed, just publish to the Bus!
+- **Optional Imperative Panel Orchestration** (safe by default, uncapped when user-granted):
+  - Local CLI: `veil panel list | add | remove | show | hide | z-order <id> topmost|normal|bottom [--duration 30] | move`
+  - Plugins & `http-gateway`: `panel.control` (`PATCH /api/v1/panels/:id`) and `panel.manage` (`POST /api/v1/panels`, `DELETE /api/v1/panels/:id`) are declared as `optional_permissions` and denied (`403`) by default until the user explicitly grants them via Control Center → Plugins or `veil plugin grant http-gateway panel.control` / `panel.manage`.
+  - Capture any specific Panel: `veil capture panel --id <panel_id> --raw --no-clipboard --out <path>`.
+
 ### B. Agent Live Stage (`custom/stage/*`) — Spotlight, Waveforms, Terminal & Dynamic JSON Cards
-Use **`POST /api/v1/stage`** (or `veil stage push` / `veil stage card`) whenever you hit a milestone, finish a test suite, need human attention, or want to visualize real-time results on the lock screen / HUD / desktop. Multiple agents rotate automatically in a zero-scroll Smart Stack!
+Use **`POST /api/v1/stage`** (or `veil stage push` / `veil stage card`) whenever you hit a milestone, finish a test suite, need human attention, or want to visualize real-time results on Lock Screen or Panels. Multiple agents rotate automatically in a zero-scroll Smart Stack!
 
 **1. Spotlight + Sparkline + Terminal snippet (`POST /api/v1/stage`):**
 ```json
@@ -129,15 +139,14 @@ Clear when done: `veil stage clear benchmark`
 Verify your layouts, plugins, or live stage broadcasts directly with synchronous native GPU framebuffer capture (waits for a fresh rendered frame, saves atomically, and prints the `rendered` timestamp). **Always pass `--no-clipboard` in automated Agent loops** so you don't overwrite the user's clipboard:
 ```bash
 veil capture lock --no-clipboard [--secondary] [--raw] [--no-watermark] [--out /path/to/shot.png]
-veil capture hud --no-clipboard [--raw] [--out /path/to/hud.png]
-veil capture desktop --no-clipboard [--raw] [--out /path/to/desktop.png]
+veil capture panel --id <panel_id> --no-clipboard [--raw] [--out /path/to/panel.png]
 ```
 
 ---
 
 ## 2. Complete Declarative GPU `LayoutNode` & `LayoutDocument` Reference
 
-All Lock, HUD, Desktop layouts, composable modules, and `SlotStage` cards use the exact same `LayoutDocument` / `LayoutNode` AST (TOML for plugin files, JSON for HTTP/CLI):
+All Lock Screen layouts, Panel layouts, composable modules, and `SlotStage` cards use the exact same `LayoutDocument` / `LayoutNode` AST (TOML for plugin files, JSON for HTTP/CLI):
 
 - **`LayoutDocument`**: `{ background?: ColorSpec, opacity?: f32, padding?: [v, h], root: LayoutNode }`
 - **`ColorSpec`**: `"bg_primary"`, `"bg_surface"`, `"bg_elevated"`, `"border"`, `"text_primary"`, `"text_secondary"`, `"text_muted"`, `"accent"`, `"info"`, `"success"`, `"warn"`, `"danger"`, `"transparent"`, or `{ "hex": "#00F5D4" }` (in JSON) / `hex = "#00F5D4"`.
@@ -209,13 +218,13 @@ permissions = ["layout.provide"]
 [[modules]]
 id = "my-custom-board:card"
 name = "My Custom Card"
-description = "Composable module usable on Lock, HUD, and Desktop."
+description = "Composable module usable on Lock Screen and Panels (with independent ModuleScope filters)."
 file = "module.toml"
 
 [[layouts]]
 id = "lock"                       # Registered globally as `my-custom-board:lock`
 name = "My Custom Full-Screen Lock"
-surface = "lock"                  # lock | hud | desktop
+surface = "lock"                  # lock | panel
 monitor_role = "primary"          # primary | secondary | all
 file = "lock.toml"
 
@@ -276,22 +285,22 @@ Add `entry` (a compiled `.exe`/binary, or script wrapper) and `permissions = ["b
 
 ## 4. Complete Configuration & Multi-Monitor Control
 
-- **Locate, inspect & mutate config**: `veil config path` · `veil config show` · `veil config set <section.key> <value>` (schema-validated scalar update + automatic live reload) · `veil config reload` · `veil config export-theme obsidian|aurora|amber`
-- **Toggle surfaces, layouts & modules**:
-  - `veil surface hud on|off` · `veil surface desktop on|off`
-  - `veil layout list` · `veil layout use lock|hud|desktop <layout_id> [--role primary|secondary|all]`
+- **Locate, inspect & mutate config**: `veil config path` · `veil config show` · `veil config set <section.key> <value>` (schema-validated scalar update + automatic live reload) · `veil config reload` · `veil config export-theme obsidian|aurora|amber|daylight`
+- **Manage Lock Screen, Panels, layouts & modules**:
+  - `veil panel list|add|show|hide|z-order|remove` — create and control multi-instance unlocked Panels with orthogonal `base_z` (`topmost`|`normal`|`bottom`), `visibility` (`manual`|`always`|`on_activity`), declarative `promote_on` triggers, and per-module `ModuleScope` filters (`--scope-namespace`, `--scope-key`, `--scope-agent-id`, `--scope-agent-source`, `--scope-agent-tag`, `--scope-widget`).
+  - `veil layout list` · `veil layout use lock <layout_id> [--role primary|secondary|all]`
   - `veil module list [--json]` — list every registered composable module ID (`builtin:*` & `<plugin>:<id>`). Unknown module IDs in `config.toml` emit a warning on reload instead of failing silently.
-  - `veil plugin list|enable|disable|restart|dir` (also shows each plugin's declarative GUI `controls`) · `veil awake on|off` · `veil doctor`
+  - `veil plugin list|enable|disable|restart|grant|revoke|dir` (also shows each plugin's declarative GUI `controls` and opt-in `optional_permissions` grants) · `veil awake on|off` · `veil doctor`
 - **Screen Care & Active Display Wake (all displays — LCD/IPS/Mini-LED/OLED)**:
   - **Auto-wake**: Publishing `custom/notice/owner` automatically lights the lock screen / display when `display.wake_on_owner_notice = true` (default). Agent `WaitingAttention`/`Failed` events auto-wake when `display.wake_on_agent_attention = true`.
   - **Explicit wake (CLI)**: `veil display wake [--duration <secs>] [--reason "..."]` (alias: `veil screen wake`). Resets the Screen Care blackout timer (or wakes for `--duration` seconds) and signals OS display wake for hardware-sleeping monitors. Strictly display-only — never unlocks.
   - **Explicit wake (HTTP / Plugins)**: `POST http://127.0.0.1:17420/api/v1/display/wake` (alias: `/api/v1/screen/wake`, body optional: `{"duration_secs": 120, "reason": "..."}`). Requires the dedicated `display.wake` plugin permission (not bundled in `bus.publish`), is bounded to `5..=300`s, and enforces a 60s kernel cooldown (returns `429 Too Many Requests` / `rate_limited` if called too frequently — do not retry in a loop).
 - **Key `config.toml` sections**:
-  - `[general]`: `headline`, `lock_hotkey`, `hud_hotkey`, `desktop_hotkey`, `idle_auto_lock_secs`, `keep_awake_always`, `keep_awake_display`, `open_manager_on_start`, `launch_at_startup`.
-  - `[display]`: `theme` (`obsidian`|`aurora`|`amber`), `show_seconds`, `opacity` (`0.6..=1.0`), **Screen Care**: `screen_care_mode` (`always_on`|`soft_blackout`), `blackout_after_mins`, `pulse_interval_mins`, `pulse_duration_secs`, `wake_on_agent_attention`, `wake_on_owner_notice`, `oled_pixel_shift`.
+  - `[general]`: `headline`, `lock_hotkey`, `panels_hotkey`, `idle_auto_lock_secs`, `keep_awake_always`, `keep_awake_display`, `open_manager_on_start`, `launch_at_startup`.
+  - `[display]`: `theme` (`obsidian`|`aurora`|`amber`|`daylight`), `show_seconds`, `opacity` (`0.6..=1.0`), **Screen Care**: `screen_care_mode` (`always_on`|`soft_blackout`), `blackout_after_mins`, `pulse_interval_mins`, `pulse_duration_secs`, `wake_on_agent_attention`, `wake_on_owner_notice`, `oled_pixel_shift`.
   - `[surfaces]`:
     - `lock_primary_layout`, `lock_secondary_layout` (use `"builtin:lock-default"` for Modular Bento, or any plugin layout ID for Standalone Preset).
-    - `[[surfaces.lock_modules]]` & `[[surfaces.lock_secondary_modules]]`: ordered list of `{ id = "...", enabled = true|false }`. **Note:** surface module lists apply **only** to Modular built-in layouts (`builtin:lock-default`, `builtin:hud-default`, `builtin:desktop-default`); Standalone Plugin Presets (e.g. `busy-coder:lock`, `cyber-stage:lock`) own the full canvas and ignore `*_modules`.
+    - `[[surfaces.lock_modules]]` & `[[surfaces.lock_secondary_modules]]`: ordered list of `{ id = "...", enabled = true|false, slot_id = "...", scope = { ... } }`. **Note:** module lists apply **only** to composable built-in layouts (`builtin:lock-default`, `builtin:panel-default`); Standalone Plugin Presets (e.g. `busy-coder:lock`, `busy-coder:panel`, `cyber-stage:lock`) own the full canvas.
     - **Per-Monitor N-Screen Overrides (`1..N` monitors)**:
       ```toml
       [surfaces.lock_monitors.'\\.\DISPLAY2']
@@ -301,7 +310,7 @@ Add `entry` (a compiled `.exe`/binary, or script wrapper) and `permissions = ["b
         { id = "cyber-stage:waveforms", enabled = true }
       ]
       ```
-    - HUD & Desktop: `hud_enabled`, `hud_layout`, `hud_opacity`, `hud_click_through`, `hud_capture_excluded`, `hud_width/height/x/y`, `[[surfaces.hud_modules]]` (and matching `desktop_*` keys).
+    - **Unlocked Multi-Instance Panels (`[[surfaces.panels]]`, `max_panels`)**: each panel configures `id`, `title`, `enabled`, `base_z` (`topmost`|`normal`|`bottom`), `visibility` (`manual`|`always`|`on_activity`), `promote_on`, `demote_after_secs`, optional `hotkey` (e.g. `"Ctrl+Alt+1"`), `layout`, `modules`, `opacity`, `click_through`, `capture_excluded`, `allow_plugin_control`, and bounds (`x`/`y`/`width`/`height`/`anchor`).
 
 ---
 

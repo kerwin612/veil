@@ -8,13 +8,6 @@ entry = "veil-plugin-busy-coder"
 auto_restart = true
 
 [[layouts]]
-id = "busy-coder:hud"
-name = "Busy Coder Pixel Pet HUD"
-surface = "hud"
-monitor_role = "primary"
-file = "layouts/hud.toml"
-
-[[layouts]]
 id = "busy-coder:lock"
 name = "Busy Coder Hacker Workstation Lock"
 surface = "lock"
@@ -22,9 +15,9 @@ monitor_role = "primary"
 file = "layouts/lock.toml"
 
 [[layouts]]
-id = "busy-coder:desktop"
-name = "Busy Coder Pixel Desktop Board"
-surface = "desktop"
+id = "busy-coder:panel"
+name = "Busy Coder Pixel Pet"
+surface = "panel"
 monitor_role = "primary"
 file = "layouts/hud.toml"
 

@@ -11,7 +11,7 @@ A clear, concise description of what happened.
 ### Environment
 - **OS & Build**: (e.g., Windows 11 24H2 / Remote Desktop / multi-monitor DPI)
 - **Veil Version**: (run `veil doctor`)
-- **Active Surface / Layout**: (e.g., Lock / Floating HUD / Desktop Board + layout ID)
+- **Active Surface / Layout**: (e.g., Lock Screen / Panel + layout ID)
 
 ### Steps to Reproduce
 1. ...

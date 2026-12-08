@@ -1,4 +1,4 @@
-//! Universal native GPU `LayoutDocument` renderer for all 3 Veil surfaces (`Lock`, `Hud`, `Desktop`).
+//! Universal native GPU `LayoutDocument` renderer for Veil's surfaces (`Lock` and `Panel`).
 //! Uses Veil's unified typography, glowing status indicators, shadows, and thin scrollbars.
 
 use crate::design::{
@@ -18,7 +18,7 @@ use veil_core::{Rgba, VeilConfig, VeilTheme};
 use veil_protocol::{
     AgentReport, AgentStatus, ColorSpec, DashboardSnapshot, LayoutAlign, LayoutDocument,
     LayoutLength, LayoutNode, LockMode, LogEntry, LogLevel, PixelFrame, SurfaceKind, WidgetItem,
-    WidgetTone,
+    WidgetTone, matches_pattern,
 };
 
 /// Interactive UI events emitted by declarative `LayoutNode::ActionButton` or `LayoutNode::PixelCanvas`.
@@ -107,7 +107,7 @@ fn resolve_align(align: LayoutAlign) -> Alignment {
     }
 }
 
-/// Render a declarative `LayoutDocument` onto any surface (`Lock`, `Hud`, `Desktop`).
+/// Render a declarative `LayoutDocument` onto any surface (`Lock` or `Panel`).
 pub fn render_surface<'a>(
     ctx: &ViewContext<'a>,
     document: &'a LayoutDocument,
@@ -115,7 +115,7 @@ pub fn render_surface<'a>(
     let pal = Palette::from_theme(ctx.theme);
     let default_alpha = match ctx.surface {
         SurfaceKind::Lock => ctx.config.display.opacity.clamp(0.5, 1.0),
-        SurfaceKind::Hud | SurfaceKind::Desktop => 0.0,
+        SurfaceKind::Panel => 0.0,
     };
     let alpha = document.opacity.unwrap_or(default_alpha).clamp(0.0, 1.0);
     let bg_color = match &document.background {
@@ -420,6 +420,8 @@ fn render_node<'a>(
             compact,
             max_items,
             filter_source,
+            filter_id_prefix,
+            filter_tag,
             only_active,
             show_empty_hint,
         } => render_agent_list_slot(
@@ -428,12 +430,16 @@ fn render_node<'a>(
             *compact,
             *max_items,
             filter_source.as_deref(),
+            filter_id_prefix.as_deref(),
+            filter_tag.as_deref(),
             *only_active,
             *show_empty_hint,
         ),
-        LayoutNode::SlotWidgetGrid { max_items, compact } => {
-            render_widget_grid_slot(ctx, pal, *max_items, *compact)
-        }
+        LayoutNode::SlotWidgetGrid {
+            max_items,
+            compact,
+            filter_id_prefix,
+        } => render_widget_grid_slot(ctx, pal, *max_items, *compact, filter_id_prefix.as_deref()),
         LayoutNode::SlotLogStream {
             limit,
             filter_source,
@@ -453,11 +459,20 @@ fn render_node<'a>(
         ),
         LayoutNode::SlotChannelView {
             namespace,
+            key_filter,
             title,
             max_items,
-        } => render_channel_view_slot(ctx, pal, namespace, title.as_deref(), *max_items),
+        } => render_channel_view_slot(
+            ctx,
+            pal,
+            namespace,
+            key_filter.as_deref(),
+            title.as_deref(),
+            *max_items,
+        ),
         LayoutNode::SlotChannelFeed {
             namespace,
+            key_filter,
             title,
             empty_text,
             max_items,
@@ -467,6 +482,7 @@ fn render_node<'a>(
             ctx,
             pal,
             namespace,
+            key_filter.as_deref(),
             title.as_deref(),
             empty_text.as_deref(),
             *max_items,
@@ -552,6 +568,7 @@ fn render_node<'a>(
         ),
         LayoutNode::Ticker {
             namespace,
+            key_filter,
             text,
             prefix,
             color,
@@ -560,6 +577,7 @@ fn render_node<'a>(
             ctx,
             pal,
             namespace.as_deref(),
+            key_filter.as_deref(),
             text.as_deref(),
             prefix.as_deref(),
             color.as_ref(),
@@ -567,6 +585,7 @@ fn render_node<'a>(
         ),
         LayoutNode::TerminalFeed {
             namespace,
+            key_filter,
             title,
             max_lines,
             accent,
@@ -575,6 +594,7 @@ fn render_node<'a>(
             ctx,
             pal,
             namespace,
+            key_filter.as_deref(),
             title.as_deref(),
             *max_lines,
             accent.as_ref(),
@@ -582,6 +602,7 @@ fn render_node<'a>(
         ),
         LayoutNode::SlotStage {
             namespace,
+            key_filter,
             title,
             interval_secs,
             empty_text,
@@ -589,6 +610,7 @@ fn render_node<'a>(
             ctx,
             pal,
             namespace,
+            key_filter.as_deref(),
             title.as_deref(),
             *interval_secs,
             empty_text.as_deref(),
@@ -822,12 +844,15 @@ fn render_page_indicator<'a, M: 'a>(
     strip.width(Length::Fill).into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_agent_list_slot<'a, M: 'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
     compact: bool,
     max_items: Option<usize>,
     filter_source: Option<&str>,
+    filter_id_prefix: Option<&str>,
+    filter_tag: Option<&str>,
     only_active: bool,
     show_empty_hint: bool,
 ) -> Element<'a, M> {
@@ -844,8 +869,25 @@ fn render_agent_list_slot<'a, M: 'a>(
             {
                 return false;
             }
-            if let Some(src) = filter_source {
-                return a.source.as_deref() == Some(src);
+            if let Some(src) = filter_source.map(str::trim).filter(|s| !s.is_empty())
+                && !matches_pattern(a.source.as_deref().unwrap_or(""), src)
+            {
+                return false;
+            }
+            if let Some(prefix) = filter_id_prefix.map(str::trim).filter(|s| !s.is_empty()) {
+                let pat = if prefix.contains('*') || prefix.contains(',') {
+                    prefix.to_string()
+                } else {
+                    format!("{prefix}*")
+                };
+                if !matches_pattern(&a.id, &pat) {
+                    return false;
+                }
+            }
+            if let Some(tag) = filter_tag.map(str::trim).filter(|s| !s.is_empty())
+                && !a.tags.iter().any(|t| matches_pattern(t, tag))
+            {
+                return false;
             }
             true
         })
@@ -906,16 +948,11 @@ fn render_agent_list_slot<'a, M: 'a>(
                 3
             }
         }
-        SurfaceKind::Hud => {
-            if ctx.viewport_height >= 500.0 {
-                4
-            } else {
-                3
-            }
-        }
-        SurfaceKind::Desktop => {
+        SurfaceKind::Panel => {
             if ctx.viewport_height >= 700.0 {
                 5
+            } else if ctx.viewport_height >= 500.0 {
+                4
             } else {
                 3
             }
@@ -1110,8 +1147,26 @@ fn render_widget_grid_slot<'a, M: 'a>(
     pal: Palette,
     max_items: Option<usize>,
     compact: bool,
+    filter_id_prefix: Option<&str>,
 ) -> Element<'a, M> {
-    if ctx.snapshot.widgets.is_empty() {
+    let widgets: Vec<&WidgetItem> = ctx
+        .snapshot
+        .widgets
+        .iter()
+        .filter(|w| {
+            let Some(prefix) = filter_id_prefix.map(str::trim).filter(|s| !s.is_empty()) else {
+                return true;
+            };
+            let pat = if prefix.contains('*') || prefix.contains(',') {
+                prefix.to_string()
+            } else {
+                format!("{prefix}*")
+            };
+            matches_pattern(&w.id, &pat)
+        })
+        .collect();
+
+    if widgets.is_empty() {
         if compact {
             return space().height(0).into();
         }
@@ -1134,7 +1189,7 @@ fn render_widget_grid_slot<'a, M: 'a>(
         .into();
     }
 
-    let total = ctx.snapshot.widgets.len();
+    let total = widgets.len();
     let two_col = ctx.surface == SurfaceKind::Lock && ctx.viewport_width >= 960.0 && total >= 3;
     let base_cap = match ctx.surface {
         SurfaceKind::Lock => {
@@ -1146,8 +1201,13 @@ fn render_widget_grid_slot<'a, M: 'a>(
                 5
             }
         }
-        SurfaceKind::Hud => 4,
-        SurfaceKind::Desktop => 5,
+        SurfaceKind::Panel => {
+            if ctx.viewport_height >= 640.0 {
+                5
+            } else {
+                4
+            }
+        }
     };
     let page_size = max_items
         .map(|m| m.min(base_cap))
@@ -1155,7 +1215,7 @@ fn render_widget_grid_slot<'a, M: 'a>(
         .max(1);
     let (start, end, page_idx, total_pages) =
         ambient_page_slice(total, page_size, ctx.now.timestamp(), 10);
-    let page_items = &ctx.snapshot.widgets[start..end];
+    let page_items = &widgets[start..end];
     let effective_compact = compact || two_col;
 
     let mut w_col = Column::new()
@@ -1272,7 +1332,12 @@ fn render_log_panel<'a, M: 'a>(
         .snapshot
         .logs
         .iter()
-        .filter(|e| filter_source.is_none_or(|src| e.source == src))
+        .filter(|e| {
+            filter_source
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_none_or(|src| matches_pattern(&e.source, src))
+        })
         .collect();
 
     let total_all = filtered.len();
@@ -1290,8 +1355,13 @@ fn render_log_panel<'a, M: 'a>(
                 5
             }
         }
-        SurfaceKind::Hud => 4,
-        SurfaceKind::Desktop => 6,
+        SurfaceKind::Panel => {
+            if ctx.viewport_height >= 640.0 {
+                6
+            } else {
+                4
+            }
+        }
     };
 
     let (start, end, page_idx, total_pages) = if ctx.surface == SurfaceKind::Lock {
@@ -1401,6 +1471,7 @@ fn render_channel_view_slot<'a, M: 'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
     namespace: &str,
+    key_filter: Option<&str>,
     title: Option<&str>,
     max_items: usize,
 ) -> Element<'a, M> {
@@ -1415,39 +1486,48 @@ fn render_channel_view_slot<'a, M: 'a>(
             .color(pal.text_muted),
     );
 
-    match ctx.snapshot.channels.get(namespace) {
-        Some(map) if !map.is_empty() => {
-            for (k, entry) in map
-                .iter()
-                .filter(|(_, e)| !is_structured_visual_payload(&e.value))
+    let key_pat = key_filter.map(str::trim).filter(|s| !s.is_empty());
+    let matched: Vec<(&String, &veil_protocol::ChannelEntry)> = ctx
+        .snapshot
+        .channels
+        .get(namespace)
+        .map(|map| {
+            map.iter()
+                .filter(|(k, e)| {
+                    key_pat.is_none_or(|p| matches_pattern(k, p))
+                        && !is_structured_visual_payload(&e.value)
+                })
                 .take(max_items)
-            {
-                let mut val = format_json_value(&entry.value);
-                if val.chars().count() > 72 {
-                    val = format!("{}…", val.chars().take(71).collect::<String>());
-                }
-                col = col.push(
-                    row![
-                        text(k.as_str())
-                            .size(12)
-                            .color(pal.text_secondary)
-                            .wrapping(text::Wrapping::None),
-                        space().width(Length::Fill),
-                        text(val).size(12).font(FONT_MONO_SEMIBOLD).color(pal.text),
-                    ]
-                    .spacing(12)
-                    .align_y(Alignment::Center)
-                    .width(Length::Fill),
-                );
+                .collect()
+        })
+        .unwrap_or_default();
+
+    if !matched.is_empty() {
+        for (k, entry) in matched {
+            let mut val = format_json_value(&entry.value);
+            if val.chars().count() > 72 {
+                val = format!("{}…", val.chars().take(71).collect::<String>());
             }
-        }
-        _ => {
             col = col.push(
-                text(format!("No data on custom/{namespace} yet"))
-                    .size(12)
-                    .color(pal.text_muted),
+                row![
+                    text(k.as_str())
+                        .size(12)
+                        .color(pal.text_secondary)
+                        .wrapping(text::Wrapping::None),
+                    space().width(Length::Fill),
+                    text(val).size(12).font(FONT_MONO_SEMIBOLD).color(pal.text),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
             );
         }
+    } else {
+        col = col.push(
+            text(format!("No data on custom/{namespace} yet"))
+                .size(12)
+                .color(pal.text_muted),
+        );
     }
 
     container(col)
@@ -1482,13 +1562,16 @@ fn collect_channel_feed_items(
         std::collections::BTreeMap<String, veil_protocol::ChannelEntry>,
     >,
     namespace: &str,
+    key_filter: Option<&str>,
     max_items: usize,
 ) -> Vec<ChannelFeedItem> {
     let Some(map) = channels.get(namespace) else {
         return Vec::new();
     };
+    let key_pat = key_filter.map(str::trim).filter(|s| !s.is_empty());
     let mut items: Vec<ChannelFeedItem> = map
         .iter()
+        .filter(|(k, _)| key_pat.is_none_or(|p| matches_pattern(k, p)))
         .filter_map(|(k, entry)| {
             // Skip raw PixelFrame frames if a namespace mixes pixel canvases and text entries.
             if entry.value.is_object()
@@ -1589,13 +1672,15 @@ fn render_channel_feed_slot<'a, M: 'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
     namespace: &str,
+    key_filter: Option<&str>,
     title: Option<&str>,
     empty_text: Option<&str>,
     max_items: usize,
     hero_size: f32,
     item_size: f32,
 ) -> Element<'a, M> {
-    let items = collect_channel_feed_items(&ctx.snapshot.channels, namespace, max_items);
+    let items =
+        collect_channel_feed_items(&ctx.snapshot.channels, namespace, key_filter, max_items);
     let mut root = Column::new().spacing(10).width(Length::Fill);
 
     if let Some(heading) = title.filter(|t| !t.trim().is_empty()) {
@@ -2356,10 +2441,12 @@ fn render_sparkline<'a>(
         .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_ticker<'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
     namespace: Option<&str>,
+    key_filter: Option<&str>,
     static_text: Option<&str>,
     prefix: Option<&str>,
     color: Option<&ColorSpec>,
@@ -2369,11 +2456,15 @@ fn render_ticker<'a>(
         .map(|s| resolve_color(s, ctx.theme))
         .unwrap_or(pal.accent);
     let mut segments: Vec<String> = Vec::new();
+    let key_pat = key_filter.map(str::trim).filter(|s| !s.is_empty());
 
     if let Some(ns) = namespace
         && let Some(map) = ctx.snapshot.channels.get(ns)
     {
-        for (k, entry) in map {
+        for (k, entry) in map
+            .iter()
+            .filter(|(k, _)| key_pat.is_none_or(|p| matches_pattern(k, p)))
+        {
             let line = entry
                 .value
                 .as_object()
@@ -2455,10 +2546,12 @@ fn render_ticker<'a>(
         .into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_terminal_feed<'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
     namespace: &str,
+    key_filter: Option<&str>,
     title: Option<&str>,
     max_lines: usize,
     accent: Option<&ColorSpec>,
@@ -2468,10 +2561,14 @@ fn render_terminal_feed<'a>(
         .map(|s| resolve_color(s, ctx.theme))
         .unwrap_or(pal.success);
     let cap = max_lines.clamp(2, 16);
+    let key_pat = key_filter.map(str::trim).filter(|s| !s.is_empty());
 
     let mut lines: Vec<(String, String, Color)> = Vec::new();
     if let Some(map) = ctx.snapshot.channels.get(namespace) {
-        let mut entries: Vec<(&String, &veil_protocol::ChannelEntry)> = map.iter().collect();
+        let mut entries: Vec<(&String, &veil_protocol::ChannelEntry)> = map
+            .iter()
+            .filter(|(k, _)| key_pat.is_none_or(|p| matches_pattern(k, p)))
+            .collect();
         entries.sort_by_key(|(_, e)| e.updated_at);
         for (k, entry) in entries {
             if let Some(arr) = entry.value.as_array() {
@@ -2591,13 +2688,19 @@ fn render_terminal_feed<'a>(
         }
     }
 
+    let term_bg = if pal.is_light {
+        pal.input_bg
+    } else {
+        Color::from_rgb(0.03, 0.045, 0.075)
+    };
+
     container(body)
         .padding(Padding::from([12, 14]))
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(Color::from_rgb(0.03, 0.045, 0.075).into()),
+            background: Some(term_bg.into()),
             border: Border {
-                color: with_alpha(accent_col, 0.32),
+                color: with_alpha(accent_col, if pal.is_light { 0.36 } else { 0.32 }),
                 width: 1.0,
                 radius: 10.0.into(),
             },
@@ -2749,12 +2852,15 @@ fn collect_stage_items(
         std::collections::BTreeMap<String, veil_protocol::ChannelEntry>,
     >,
     namespace: &str,
+    key_filter: Option<&str>,
 ) -> Vec<StageBroadcastItem> {
     let Some(map) = channels.get(namespace) else {
         return Vec::new();
     };
+    let key_pat = key_filter.map(str::trim).filter(|s| !s.is_empty());
     let mut items: Vec<StageBroadcastItem> = map
         .iter()
+        .filter(|(k, _)| key_pat.is_none_or(|p| matches_pattern(k, p)))
         .filter_map(|(k, entry)| {
             if let Some(obj) = entry.value.as_object() {
                 let title = obj
@@ -2878,11 +2984,12 @@ fn render_stage_slot<'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
     namespace: &str,
+    key_filter: Option<&str>,
     title: Option<&str>,
     interval_secs: u64,
     empty_text: Option<&str>,
 ) -> Element<'a, SurfaceUiEvent> {
-    let items = collect_stage_items(&ctx.snapshot.channels, namespace);
+    let items = collect_stage_items(&ctx.snapshot.channels, namespace, key_filter);
 
     let mut root = Column::new().spacing(8).width(Length::Fill);
     if let Some(heading) = title.filter(|t| !t.trim().is_empty()) {
@@ -3071,27 +3178,32 @@ fn render_stage_slot<'a>(
         let skip = item.lines.len().saturating_sub(max_show);
         let shown = &item.lines[skip..];
         let last = shown.len().saturating_sub(1);
+        let line_color = if pal.is_light {
+            pal.text
+        } else {
+            pal.text_secondary
+        };
         for (i, line) in shown.iter().enumerate() {
             let txt = if i == last {
                 format!("{line} {cursor}")
             } else {
                 line.clone()
             };
-            term = term.push(
-                text(txt)
-                    .size(11.0)
-                    .font(FONT_MONO)
-                    .color(pal.text_secondary),
-            );
+            term = term.push(text(txt).size(11.0).font(FONT_MONO).color(line_color));
         }
+        let term_bg = if pal.is_light {
+            pal.input_bg
+        } else {
+            Color::from_rgb(0.03, 0.045, 0.075)
+        };
         card_col = card_col.push(
             container(term)
                 .padding(Padding::from([7, 10]))
                 .width(Length::Fill)
                 .style(move |_| container::Style {
-                    background: Some(Color::from_rgb(0.03, 0.045, 0.075).into()),
+                    background: Some(term_bg.into()),
                     border: Border {
-                        color: with_alpha(tone_col, 0.28),
+                        color: with_alpha(tone_col, if pal.is_light { 0.34 } else { 0.28 }),
                         width: 1.0,
                         radius: 8.0.into(),
                     },
@@ -3292,7 +3404,7 @@ mod tests {
         );
         channels.insert("notice".into(), ns);
 
-        let items = collect_channel_feed_items(&channels, "notice", 10);
+        let items = collect_channel_feed_items(&channels, "notice", None, 10);
         assert_eq!(items.len(), 3);
         assert!(items[0].pinned);
         assert_eq!(items[0].tag, "AWAY NOTICE");
@@ -3353,6 +3465,7 @@ mod tests {
                 },
                 LayoutNode::SlotStage {
                     namespace: "stage".into(),
+                    key_filter: None,
                     title: None,
                     interval_secs: 8,
                     empty_text: None,
@@ -3421,13 +3534,20 @@ mod tests {
         );
         channels.insert("stage".into(), ns);
 
-        let items = collect_stage_items(&channels, "stage");
+        let items = collect_stage_items(&channels, "stage", None);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].key, "claude");
         assert_eq!(items[0].sparkline.len(), 4);
         assert_eq!(items[0].lines.len(), 2);
         assert_eq!(items[1].key, "codex");
         assert!(items[1].custom_node.is_some());
+
+        let only_claude = collect_stage_items(&channels, "stage", Some("claude*"));
+        assert_eq!(only_claude.len(), 1);
+        assert_eq!(only_claude[0].key, "claude");
+        let only_codex = collect_stage_items(&channels, "stage", Some("codex"));
+        assert_eq!(only_codex.len(), 1);
+        assert_eq!(only_codex[0].key, "codex");
     }
 
     #[test]

@@ -85,6 +85,10 @@ pub struct PluginManifest {
     /// Explicit least-privilege capabilities requested by this plugin.
     #[serde(default)]
     pub permissions: Vec<PluginPermission>,
+    /// High-capability optional permissions supported by this plugin (inactive until explicitly
+    /// user-granted via `config.toml` `[plugins.grants]` or Control Center).
+    #[serde(default)]
+    pub optional_permissions: Vec<PluginPermission>,
     /// Optional executable or interpreter command (omit for pure declarative layout/theme plugins).
     #[serde(default)]
     pub entry: Option<String>,
@@ -157,7 +161,33 @@ impl DiscoveredPlugin {
     }
 
     pub fn has_permission(&self, perm: PluginPermission) -> bool {
+        !perm.requires_user_grant() && self.manifest.permissions.contains(&perm)
+    }
+
+    /// True if the manifest declares `perm` in either `permissions` or `optional_permissions`.
+    pub fn declares_permission(&self, perm: PluginPermission) -> bool {
         self.manifest.permissions.contains(&perm)
+            || self.manifest.optional_permissions.contains(&perm)
+    }
+
+    /// Compute the effective permission set combining manifest declarations and explicit user grants.
+    ///
+    /// High-capability permissions (`perm.requires_user_grant() == true`, such as `panel.control`
+    /// and `panel.manage`) are NEVER granted solely by `plugin.toml`: they activate only when BOTH
+    /// declared by the plugin AND explicitly present in `user_grants`.
+    pub fn effective_permissions(&self, user_grants: &[PluginPermission]) -> Vec<PluginPermission> {
+        let mut effective = Vec::new();
+        for &perm in &self.manifest.permissions {
+            if !perm.requires_user_grant() && !effective.contains(&perm) {
+                effective.push(perm);
+            }
+        }
+        for &grant in user_grants {
+            if self.declares_permission(grant) && !effective.contains(&grant) {
+                effective.push(grant);
+            }
+        }
+        effective
     }
 
     /// Resolve the executable path: checks plugin directory first, then sibling of current `veil`
