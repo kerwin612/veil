@@ -256,7 +256,14 @@ async function main() {
     case "Stop":
       status = "done";
       progress = 100.0;
-      step = truncate(ev.response_text || "Turn complete · awaiting next prompt", 110);
+      step = truncate(
+        ev.response_text ||
+          ev.last_assistant_message ||
+          ev.response_preview ||
+          ev.response ||
+          "Turn complete · awaiting next prompt",
+        110,
+      );
       logLevel = "success";
       logMessage = `${title} finished turn`;
       break;
@@ -312,7 +319,7 @@ async function main() {
     );
   }
 
-  if (eventName === "PermissionResult") {
+  if (eventName === "PermissionResult" || eventName === "PostToolUse" || eventName === "UserPromptSubmit") {
     tasks.push(
       postJson("/api/v1/rpc", { type: "remove_channel", namespace: "stage", key: agentId }),
       postJson("/api/v1/rpc", { type: "remove_channel", namespace: "notice", key: agentId }),

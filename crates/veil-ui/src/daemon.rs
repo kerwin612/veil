@@ -10,7 +10,7 @@ use crate::design::{
 };
 use crate::manager::{
     LockMonitorTarget, ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, ScopeField,
-    SurfaceSubTab, render_manager,
+    SurfaceSubTab, manager_scroll_id, render_manager,
 };
 use crate::overlay::{
     ActorRuntimeState, GeometryCollector, OverlayCanvasProgram, OverlayRuntimeState,
@@ -1348,12 +1348,18 @@ impl VeilDaemon {
             ManagerAction::SelectTab(tab) => {
                 self.manager_form.tab = tab;
                 self.manager_form.notice = None;
-                Task::none()
+                operation::snap_to(
+                    manager_scroll_id(),
+                    iced::widget::scrollable::RelativeOffset::START,
+                )
             }
             ManagerAction::SelectSurfaceSubTab(sub) => {
                 self.manager_form.surface_sub = sub;
                 self.manager_form.notice = None;
-                Task::none()
+                operation::snap_to(
+                    manager_scroll_id(),
+                    iced::widget::scrollable::RelativeOffset::START,
+                )
             }
             ManagerAction::SetLockOpacity(val) => {
                 self.config.display.opacity = val.clamp(0.60, 1.0);
@@ -2197,7 +2203,10 @@ impl VeilDaemon {
                             first.spec.hotkey.clone().unwrap_or_default();
                     }
                 }
-                Task::none()
+                operation::snap_to(
+                    manager_scroll_id(),
+                    iced::widget::scrollable::RelativeOffset::START,
+                )
             }
             ManagerAction::CreatePanel => {
                 let mut candidate_num = self.panels_list.len() + 1;
@@ -2221,7 +2230,13 @@ impl VeilDaemon {
                         self.refresh_cached_state();
                         self.manager_form.notice =
                             Some((format!("Created panel `{}`", dto.spec.title), false));
-                        self.sync_unlocked_surfaces()
+                        Task::batch([
+                            operation::snap_to(
+                                manager_scroll_id(),
+                                iced::widget::scrollable::RelativeOffset::START,
+                            ),
+                            self.sync_unlocked_surfaces(),
+                        ])
                     }
                     Err(msg) => {
                         self.manager_form.notice = Some((msg, true));
@@ -2689,7 +2704,8 @@ impl VeilDaemon {
         // Re-sync form inputs from effective config when freshly opening/reopening Control Center.
         self.manager_form.sync_from_config(&self.config);
         let settings = window::Settings {
-            size: Size::new(1080.0, 720.0),
+            size: Size::new(1120.0, 740.0),
+            min_size: Some(Size::new(980.0, 640.0)),
             position: window::Position::Centered,
             decorations: true,
             transparent: false,
@@ -2744,6 +2760,7 @@ impl VeilDaemon {
         }
         let settings = window::Settings {
             size: Size::new(1240.0, 760.0),
+            min_size: Some(Size::new(900.0, 560.0)),
             position: window::Position::Centered,
             decorations: true,
             transparent: false,
@@ -2782,6 +2799,7 @@ impl VeilDaemon {
 
             let settings = window::Settings {
                 size: Size::new(w, h),
+                min_size: Some(Size::new(900.0, 560.0)),
                 position: window::Position::Specific(Point::new(x, y)),
                 decorations: true,
                 transparent: false,
@@ -3949,9 +3967,9 @@ impl VeilDaemon {
         AppWindowTheme {
             is_light: pal.is_light,
             caption_rgb: (
-                to_u8(pal.sidebar.r),
-                to_u8(pal.sidebar.g),
-                to_u8(pal.sidebar.b),
+                to_u8(pal.canvas.r),
+                to_u8(pal.canvas.g),
+                to_u8(pal.canvas.b),
             ),
             text_rgb: (to_u8(pal.text.r), to_u8(pal.text.g), to_u8(pal.text.b)),
         }

@@ -1,0 +1,10 @@
+{
+  "name": "veil-telemetry",
+  "version": "0.3.2",
+  "description": "Official Veil telemetry plugin for ZCode — streams live session status, tool calls, permission alerts, and turn completions to Veil Lock Screen and Panels, with the full Veil AI Agent Skill bundled.",
+  "author": {
+    "name": "Veil Contributors"
+  },
+  "skills": "./skills",
+  "hooks": "hooks/hooks.json"
+}

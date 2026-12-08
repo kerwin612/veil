@@ -838,54 +838,74 @@ pub fn styled_scrollable<'a, M: 'a>(
     content: impl Into<Element<'a, M>>,
     pal: Palette,
 ) -> Element<'a, M> {
+    styled_scrollable_impl(content, pal, None)
+}
+
+/// Same as [`styled_scrollable`], with an explicit widget `Id` for programmatic scroll reset.
+pub fn styled_scrollable_with_id<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    pal: Palette,
+    id: iced::widget::Id,
+) -> Element<'a, M> {
+    styled_scrollable_impl(content, pal, Some(id))
+}
+
+fn styled_scrollable_impl<'a, M: 'a>(
+    content: impl Into<Element<'a, M>>,
+    pal: Palette,
+    id: Option<iced::widget::Id>,
+) -> Element<'a, M> {
     let vbar = scrollable::Scrollbar::new()
         .width(5)
         .scroller_width(5)
         .margin(2);
 
-    scrollable(content)
+    let mut s = scrollable(content)
         .direction(scrollable::Direction::Vertical(vbar))
         .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_theme, status| {
-            let scroller_color = match status {
-                scrollable::Status::Active { .. } => Color::TRANSPARENT,
-                scrollable::Status::Hovered {
-                    is_vertical_scrollbar_hovered: true,
-                    ..
-                } => with_alpha(pal.text_secondary, 0.82),
-                scrollable::Status::Hovered { .. } => with_alpha(pal.text_muted, 0.45),
-                scrollable::Status::Dragged { .. } => with_alpha(pal.accent, 0.92),
-            };
-            let rail = scrollable::Rail {
-                background: None,
-                border: Border::default(),
-                scroller: scrollable::Scroller {
-                    background: scroller_color.into(),
-                    border: Border {
-                        radius: 999.0.into(),
-                        ..Default::default()
-                    },
+        .height(Length::Fill);
+    if let Some(scroll_id) = id {
+        s = s.id(scroll_id);
+    }
+    s.style(move |_theme, status| {
+        let scroller_color = match status {
+            scrollable::Status::Active { .. } => Color::TRANSPARENT,
+            scrollable::Status::Hovered {
+                is_vertical_scrollbar_hovered: true,
+                ..
+            } => with_alpha(pal.text_secondary, 0.82),
+            scrollable::Status::Hovered { .. } => with_alpha(pal.text_muted, 0.45),
+            scrollable::Status::Dragged { .. } => with_alpha(pal.accent, 0.92),
+        };
+        let rail = scrollable::Rail {
+            background: None,
+            border: Border::default(),
+            scroller: scrollable::Scroller {
+                background: scroller_color.into(),
+                border: Border {
+                    radius: 999.0.into(),
+                    ..Default::default()
                 },
-            };
-            scrollable::Style {
-                container: container::Style::default(),
-                vertical_rail: rail,
-                horizontal_rail: rail,
-                gap: None,
-                auto_scroll: scrollable::AutoScroll {
-                    background: pal.elevated.into(),
-                    border: Border {
-                        color: pal.border,
-                        width: 1.0,
-                        radius: 999.0.into(),
-                    },
-                    shadow: Shadow::default(),
-                    icon: pal.text,
+            },
+        };
+        scrollable::Style {
+            container: container::Style::default(),
+            vertical_rail: rail,
+            horizontal_rail: rail,
+            gap: None,
+            auto_scroll: scrollable::AutoScroll {
+                background: pal.elevated.into(),
+                border: Border {
+                    color: pal.border,
+                    width: 1.0,
+                    radius: 999.0.into(),
                 },
-            }
-        })
-        .into()
+                shadow: Shadow::default(),
+                icon: pal.text,
+            },
+        }
+    })
+    .into()
 }
 
 /// Mathematically centered crisp vector `×` icon (avoids font baseline/ascender vertical drift).

@@ -274,13 +274,84 @@ function installWorkBuddy() {
   installSharedAgentsSkill();
 }
 
-function installZCode() {
+function installZCode(withHooks = true, forceHooks = false) {
   const cfgPath = path.join(HOME, ".zcode", "cli", "config.json");
-  wireClaudeStyleJsonHooks(cfgPath, "zcode", "ZCode");
+  const scriptPath = installSharedHookScript("zcode");
   const skillDst = copySkill(path.join(HOME, ".zcode", "skills", "veil"));
   installSharedAgentsSkill();
-  console.log(`[OK] ZCode hooks installed -> ${cfgPath}`);
   if (skillDst) console.log(`[OK] ZCode full Veil Skill installed -> ${skillDst}`);
+
+  const cfg = readJsonOrDefault(cfgPath, {});
+
+  // Guard against duplicate telemetry when the native ZCode plugin (`veil-telemetry`) is enabled.
+  const pluginEntries = cfg?.plugins && typeof cfg.plugins === "object" ? Object.entries(cfg.plugins) : [];
+  const enabledMap =
+    cfg?.plugins?.enabled && typeof cfg.plugins.enabled === "object"
+      ? Object.entries(cfg.plugins.enabled)
+      : [];
+  const nativePluginActive = [...pluginEntries, ...enabledMap].some(
+    ([k, v]) => /(?:^|\/)veil-telemetry(?:@|$)/.test(k) && v === true,
+  );
+  if (withHooks && nativePluginActive && !forceHooks) {
+    console.log(
+      `[INFO] Native ZCode plugin (veil-telemetry) is already enabled — skipping config.json hooks to avoid duplicate telemetry (pass --with-hooks to force).`,
+    );
+    return;
+  }
+
+  if (!withHooks) {
+    console.log(`[INFO] ZCode Skill + passive discovery installed; config.json hooks skipped by --without-hooks.`);
+    return;
+  }
+
+  // ZCode official config.json hook schema:
+  //   hooks: { enabled: true, events: { <Event>: [ { hooks: [ { type: "process", command: "node", args: [...], timeoutMs: 3000 } ] } ] } }
+  // Notes from ZCode's diagnosing-hooks spec:
+  //   - Configuration hooks are disabled by default until `hooks.enabled = true`.
+  //   - Exactly 7 events are supported (SessionStart, UserPromptSubmit, PreToolUse, PermissionRequest, PostToolUse, PostToolUseFailure, Stop).
+  //   - `matcher` is a case-sensitive regex; omit it to match everything (never use `"*"` which is an invalid regex!).
+  const zcodeEvents = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+  ];
+  const normalizedScript = scriptPath.replace(/\\/g, "/");
+  cfg.hooks = cfg.hooks && typeof cfg.hooks === "object" && !Array.isArray(cfg.hooks) ? cfg.hooks : {};
+
+  // Clean up any legacy pre-0.3.2 Claude-shaped top-level event arrays under `cfg.hooks`
+  for (const legacyEv of [...zcodeEvents, "Notification", "SessionEnd"]) {
+    if (Array.isArray(cfg.hooks[legacyEv])) {
+      delete cfg.hooks[legacyEv];
+    }
+  }
+
+  cfg.hooks.enabled = true;
+  cfg.hooks.events =
+    cfg.hooks.events && typeof cfg.hooks.events === "object" && !Array.isArray(cfg.hooks.events)
+      ? cfg.hooks.events
+      : {};
+
+  const makeEntry = () => ({
+    hooks: [
+      {
+        type: "process",
+        command: "node",
+        args: [normalizedScript, "--source", "zcode", "--title", "ZCode"],
+        timeoutMs: 3000,
+      },
+    ],
+  });
+
+  for (const ev of zcodeEvents) {
+    cfg.hooks.events[ev] = upsertHookEntry(cfg.hooks.events[ev], "veil-agent-hook.mjs", makeEntry);
+  }
+
+  writeJsonPretty(cfgPath, cfg);
+  console.log(`[OK] ZCode hooks (hooks.enabled=true + 7 process events) installed -> ${cfgPath}`);
 }
 
 function installAntigravitySkill() {
@@ -474,7 +545,7 @@ async function main() {
     codex: installCodexCli,
     "kimi-code": () => installKimiCode(withHooks, forceHooks),
     kimi: () => installKimiCode(withHooks, forceHooks),
-    zcode: installZCode,
+    zcode: () => installZCode(withHooks, forceHooks),
     workbuddy: installWorkBuddy,
     codebuddy: installWorkBuddy,
     qoder: installQoder,
@@ -512,7 +583,7 @@ async function main() {
       installed++;
     }
     if (fs.existsSync(path.join(HOME, ".zcode"))) {
-      installZCode();
+      installZCode(withHooks, forceHooks);
       installed++;
     }
     if (fs.existsSync(path.join(HOME, ".workbuddy")) || fs.existsSync(path.join(HOME, ".codebuddy"))) {

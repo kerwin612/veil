@@ -203,7 +203,7 @@ All Lock Screen layouts, Panel layouts, composable modules, and `SlotStage` card
 Whenever a user asks for a custom dashboard widget, stock/crypto ticker, Pomodoro timer, GitHub PR board, weather panel, pixel pet, or bespoke full-screen lock layout, **you can build and install a real Veil plugin directly!**
 
 ### Step 1: Locate the Plugins Folder
-Run `veil plugin dir` (typically `%APPDATA%\veil-rs\veil\config\plugins` on Windows, or `<veil-portable-dir>\plugins`). Create `<plugins-dir>/<your-plugin-id>/`.
+Run `veil plugin dir` (typically `%APPDATA%\veil-rs\veil\config\plugins` on Windows, or `<veil-portable-dir>\plugins`). Create `<plugins-dir>/<plugin-id>/`.
 
 ### Step 2: Zero-Code Declarative Plugin (Layouts + Modules + Spatial Overlays + Native GUI Input Forms!)
 No compilation needed! Create `<plugins-dir>/<id>/plugin.toml` + layout/module/overlay `.toml` files:
@@ -317,5 +317,5 @@ Add `entry` (a compiled `.exe`/binary, or script wrapper) and `permissions = ["b
 ## 5. Agent Etiquette & Security Red Lines
 
 1. **Always set sensible `ttl_secs`** (e.g. `180`–`600` for temporary spotlights/terminal streams) and reuse your own stable key (e.g. `claude`, `codex`, `antigravity`) so you update cleanly instead of spamming.
-2. **Never overwrite `custom/notice/owner`** — that key belongs to the human user. Always post agent notes on `custom/notice/<your-agent-name>`.
+2. **Never overwrite `custom/notice/owner`** — that key belongs to the human user. Always post agent notes on `custom/notice/<agent-name>`.
 3. **Respect Veil's security boundary**: Plugins and HTTP Gateway clients hold least-privilege permissions only — privileged kernel operations (`unlock`, `lock`, `shutdown`, password management, screen capture, raw keystrokes) are strictly forbidden and enforced by the microkernel.

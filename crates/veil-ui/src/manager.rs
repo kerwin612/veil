@@ -5,8 +5,8 @@
 use crate::design::{
     ButtonTone, FONT_BOLD, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette, badge, card,
     card_shadow, chip, close_icon, hairline, hotkey_keycaps, lighten, mix, permission_chip,
-    setting_row, status_dot, styled_button, styled_input, styled_scrollable, styled_slider,
-    styled_toggler, to_color, veil_logo, with_alpha,
+    setting_row, status_dot, styled_button, styled_input, styled_scrollable,
+    styled_scrollable_with_id, styled_slider, styled_toggler, to_color, veil_logo, with_alpha,
 };
 use chrono::Local;
 use iced::widget::{
@@ -325,6 +325,10 @@ pub struct ManagerViewData<'a> {
     pub config_path: &'a str,
 }
 
+pub fn manager_scroll_id() -> iced::widget::Id {
+    iced::widget::Id::new("veil-manager-scroll")
+}
+
 pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerAction> {
     let pal = Palette::from_theme(data.theme);
     let sidebar = render_sidebar(&data, pal);
@@ -337,14 +341,15 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
         ManagerTab::Logs => render_logs(&data, pal),
     };
 
-    let scroll_pane = styled_scrollable(
+    let scroll_pane = styled_scrollable_with_id(
         container(main_body).padding(Padding {
-            top: 0.0,
-            right: 10.0,
-            bottom: 24.0,
-            left: 0.0,
+            top: 18.0,
+            right: 16.0,
+            bottom: 18.0,
+            left: 16.0,
         }),
         pal,
+        manager_scroll_id(),
     );
 
     // IMPORTANT: Keep a stable 3-slot `stack![scroll_pane, modal_layer, toast_layer]` on EVERY
@@ -427,9 +432,9 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
             .align_y(iced::alignment::Vertical::Bottom)
             .padding(Padding {
                 top: 0.0,
-                right: 28.0,
-                bottom: 22.0,
-                left: 28.0,
+                right: 18.0,
+                bottom: 16.0,
+                left: 18.0,
             })
             .into()
     } else {
@@ -438,7 +443,12 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
 
     let main_pane = stack![
         container(scroll_pane)
-            .padding(Padding::from([26, 28]))
+            .padding(Padding {
+                top: 0.0,
+                right: 2.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
             .width(Length::Fill)
             .height(Length::Fill),
         modal_layer,
@@ -642,16 +652,30 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
     .width(Length::Fixed(248.0))
     .height(Length::Fill);
 
-    container(col)
+    let sidebar_card = container(col)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(pal.sidebar.into()),
+            background: Some(if pal.is_light {
+                pal.surface.into()
+            } else {
+                pal.sidebar.into()
+            }),
             border: Border {
                 color: pal.border_subtle,
                 width: 1.0,
-                radius: 0.0.into(),
+                radius: pal.radius.into(),
             },
+            shadow: card_shadow(pal),
             ..Default::default()
+        });
+
+    container(sidebar_card)
+        .height(Length::Fill)
+        .padding(Padding {
+            top: 14.0,
+            right: 0.0,
+            bottom: 14.0,
+            left: 14.0,
         })
         .into()
 }
@@ -702,32 +726,78 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let lock_card = surface_hero_card(
-        "Lock Screen",
-        if password_set {
-            "Ghost Mode Ready"
-        } else {
-            "Set Password First"
-        },
-        if password_set { pal.success } else { pal.warn },
-        &data.active_layouts.lock_primary,
-        &data.config.general.lock_hotkey,
-        if password_set {
-            styled_button(
-                "Engage Lock",
-                ButtonTone::Tinted(pal.warn),
-                pal,
-                ManagerAction::EngageRealLock(LockMode::Ghost),
-            )
-        } else {
-            styled_button(
-                "Set Password →",
-                ButtonTone::Tinted(pal.warn),
-                pal,
-                ManagerAction::SelectTab(ManagerTab::Security),
-            )
-        },
+    let lock_status_color = if password_set { pal.success } else { pal.warn };
+    let lock_status_label = if password_set {
+        "Ghost Mode Ready"
+    } else {
+        "Set Password First"
+    };
+    let display_count_label = if data.monitors.len() == 1 {
+        "1 display".to_string()
+    } else {
+        format!("{} displays", data.monitors.len().max(1))
+    };
+    let lock_cta = if password_set {
+        styled_button(
+            "Engage Lock",
+            ButtonTone::Tinted(pal.warn),
+            pal,
+            ManagerAction::EngageRealLock(LockMode::Ghost),
+        )
+    } else {
+        styled_button(
+            "Set Password →",
+            ButtonTone::Tinted(pal.warn),
+            pal,
+            ManagerAction::SelectTab(ManagerTab::Security),
+        )
+    };
+
+    let lock_banner = card(
+        row![
+            column![
+                row![
+                    status_dot(lock_status_color, 8.0),
+                    text("Lock Screen")
+                        .size(15)
+                        .font(FONT_BOLD)
+                        .color(pal.text)
+                        .wrapping(text::Wrapping::None),
+                    badge(lock_status_label, lock_status_color),
+                    chip(display_count_label, pal),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+                row![
+                    text("Layout").size(11).color(pal.text_muted),
+                    chip(&data.active_layouts.lock_primary, pal),
+                    space().width(Length::Fixed(10.0)),
+                    text("Hotkey").size(11).color(pal.text_muted),
+                    hotkey_keycaps(&data.config.general.lock_hotkey, pal),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(8)
+            .width(Length::Fill),
+            row![
+                styled_button(
+                    "Configure",
+                    ButtonTone::Ghost,
+                    pal,
+                    ManagerAction::SelectTab(ManagerTab::Surfaces),
+                ),
+                lock_cta,
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(16)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into(),
         pal,
+        16.0,
     );
 
     let visible_panel_count = data.panels.iter().filter(|p| p.visible).count();
@@ -739,12 +809,27 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     let mut panel_rows = Column::new().spacing(8).width(Length::Fill);
     if data.panels.is_empty() {
         panel_rows = panel_rows.push(
-            text("No panels configured yet — click `+ New Panel` to create one.")
-                .size(12)
-                .color(pal.text_muted),
+            container(
+                column![
+                    text("No panels configured yet")
+                        .size(13)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_secondary),
+                    text(
+                        "Click `+ New Panel` above to create an unlocked desktop or floating panel."
+                    )
+                    .size(12)
+                    .color(pal.text_muted),
+                ]
+                .spacing(4)
+                .align_x(Alignment::Center),
+            )
+            .padding(16)
+            .width(Length::Fill)
+            .center_x(Length::Fill),
         );
     } else {
-        for p in data.panels.iter().take(4) {
+        for p in data.panels.iter().take(6) {
             let dot_col = if p.editable || p.temporary_z_remaining_secs.is_some() {
                 pal.warn
             } else if p.visible {
@@ -770,6 +855,9 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 .push(chip(p.effective_z.label(), pal));
             if p.spec.visibility == PanelVisibility::OnActivity {
                 meta_row = meta_row.push(badge("AUTO", pal.info));
+            }
+            if p.spec.ephemeral {
+                meta_row = meta_row.push(badge("EPHEMERAL", pal.info));
             }
             if let Some(hk) = p.spec.hotkey.as_deref()
                 && !hk.is_empty()
@@ -823,11 +911,11 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                     }),
             );
         }
-        if data.panels.len() > 4 {
+        if data.panels.len() > 6 {
             panel_rows = panel_rows.push(
                 text(format!(
                     "+ {} more panels — open Manage to configure all instances.",
-                    data.panels.len() - 4
+                    data.panels.len() - 6
                 ))
                 .size(11)
                 .color(pal.text_muted),
@@ -835,7 +923,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         }
     }
 
-    let panels_card = container(
+    let panels_card = card(
         column![
             row![
                 status_dot(panels_status_color, 8.0),
@@ -851,6 +939,8 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 .size(12)
                 .font(FONT_SEMIBOLD)
                 .color(panels_status_color),
+                space().width(Length::Fixed(8.0)),
+                hotkey_keycaps(&data.config.general.panels_hotkey, pal),
                 space().width(Length::Fill),
                 styled_button(
                     "Manage",
@@ -869,30 +959,13 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
             .align_y(Alignment::Center)
             .width(Length::Fill),
             panel_rows,
-            row![
-                text("Toggle All Panels").size(11).color(pal.text_muted),
-                hotkey_keycaps(&data.config.general.panels_hotkey, pal),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
         ]
-        .spacing(10)
-        .width(Length::Fill),
-    )
-    .padding(16)
-    .width(Length::FillPortion(2))
-    .style(move |_| container::Style {
-        background: Some(pal.surface.into()),
-        border: Border {
-            color: pal.border_subtle,
-            width: 1.0,
-            radius: pal.radius.into(),
-        },
-        shadow: card_shadow(pal),
-        ..Default::default()
-    });
-
-    let surfaces_grid = row![lock_card, panels_card].spacing(14).width(Length::Fill);
+        .spacing(12)
+        .width(Length::Fill)
+        .into(),
+        pal,
+        18.0,
+    );
 
     let kpis = row![
         kpi_tile(
@@ -1042,8 +1115,8 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         18.0,
     );
 
-    column![header, surfaces_grid, kpis, feed_card]
-        .spacing(18)
+    column![header, lock_banner, kpis, panels_card, feed_card]
+        .spacing(16)
         .width(Length::Fill)
         .into()
 }
@@ -1688,7 +1761,10 @@ fn render_surface_panels_tab<'a>(
     let pid_reset = pid.clone();
     let pid_del = pid.clone();
 
-    let mut action_btns = Row::new().spacing(8).align_y(Alignment::Center);
+    let mut action_btns = Row::new()
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
     action_btns = action_btns
         .push(styled_button(
             if panel.editable {
@@ -1717,12 +1793,14 @@ fn render_surface_panels_tab<'a>(
             ManagerAction::CapturePanel(pid_cap),
         ));
     if data.panels.len() > 1 {
-        action_btns = action_btns.push(styled_button(
-            "Delete",
-            ButtonTone::Danger,
-            pal,
-            ManagerAction::DeletePanel(pid_del),
-        ));
+        action_btns = action_btns
+            .push(space().width(Length::Fill))
+            .push(styled_button(
+                "Delete",
+                ButtonTone::Danger,
+                pal,
+                ManagerAction::DeletePanel(pid_del),
+            ));
     }
 
     let pid_en = pid.clone();
@@ -1862,7 +1940,7 @@ fn render_surface_panels_tab<'a>(
                     false,
                     ManagerAction::PanelTitleChanged,
                 ))
-                .width(Length::Fixed(240.0)),
+                .width(Length::Fixed(210.0)),
                 styled_button(
                     "Rename",
                     ButtonTone::Secondary,
@@ -1870,12 +1948,12 @@ fn render_surface_panels_tab<'a>(
                     ManagerAction::SavePanelTitle(pid_title_save),
                 ),
                 space().width(Length::Fill),
-                action_btns,
+                header_badges,
             ]
             .spacing(8)
             .align_y(Alignment::Center)
             .width(Length::Fill),
-            header_badges,
+            action_btns,
             hairline(pal),
             setting_row(
                 "Enable Panel",
@@ -3375,71 +3453,6 @@ fn render_logs<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, Mana
         .into()
 }
 
-fn surface_hero_card<'a>(
-    title: &'a str,
-    status_text: &'a str,
-    status_color: Color,
-    layout_id: &'a str,
-    hotkey: &'a str,
-    cta: Element<'a, ManagerAction>,
-    pal: Palette,
-) -> Element<'a, ManagerAction> {
-    let body = column![
-        row![
-            status_dot(status_color, 8.0),
-            text(title)
-                .size(15)
-                .font(FONT_BOLD)
-                .color(pal.text)
-                .wrapping(text::Wrapping::None),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-        text(status_text)
-            .size(12)
-            .font(FONT_SEMIBOLD)
-            .color(status_color),
-        space().height(4),
-        row![
-            text("Layout")
-                .size(11)
-                .color(pal.text_muted)
-                .width(Length::Fixed(48.0)),
-            chip(layout_id, pal),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-        row![
-            text("Hotkey")
-                .size(11)
-                .color(pal.text_muted)
-                .width(Length::Fixed(48.0)),
-            hotkey_keycaps(hotkey, pal),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center),
-        space().height(10),
-        cta,
-    ]
-    .spacing(5)
-    .width(Length::Fill);
-
-    container(body)
-        .padding(16)
-        .width(Length::FillPortion(1))
-        .style(move |_| container::Style {
-            background: Some(pal.surface.into()),
-            border: Border {
-                color: pal.border_subtle,
-                width: 1.0,
-                radius: pal.radius.into(),
-            },
-            shadow: card_shadow(pal),
-            ..Default::default()
-        })
-        .into()
-}
-
 fn kpi_tile<'a>(
     label: &'a str,
     value: String,
@@ -3576,12 +3589,7 @@ fn render_surface_content_card<'a>(
     let mode_chip = if is_modular {
         format!("Modular · {enabled_count} active")
     } else {
-        let name = standalone_layouts
-            .iter()
-            .find(|l| l.id == active_layout_id)
-            .map(|l| l.name.as_str())
-            .unwrap_or(active_layout_id);
-        format!("Preset · {name}")
+        "Standalone Preset".to_string()
     };
 
     let mut body = Column::new().spacing(12).width(Length::Fill).push(
@@ -4031,12 +4039,7 @@ fn render_lock_display_content_card<'a>(
     let mode_chip = if is_modular {
         format!("Modular · {enabled_count} active")
     } else {
-        let name = standalone_layouts
-            .iter()
-            .find(|l| l.id == active_layout_id)
-            .map(|l| l.name.as_str())
-            .unwrap_or(active_layout_id);
-        format!("Preset · {name}")
+        "Standalone Preset".to_string()
     };
 
     let monitor_count_chip = if data.monitors.len() > 1 {

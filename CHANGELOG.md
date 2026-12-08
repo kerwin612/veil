@@ -4,6 +4,22 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-08
+
+### Added
+- **Native ZCode Plugin, Local Marketplace & Spec-Accurate Hooks**:
+  - Added self-contained native ZCode plugin (`integrations/zcode/veil-telemetry/.zcode-plugin/plugin.json`, `hooks/hooks.json`, bundled `veil-agent-hook.mjs` & `SKILL.md`) plus ready-to-add local `integrations/zcode/marketplace.json` for one-click install in ZCode Desktop (**Plugin Marketplace → Add → Add Plugin Marketplace**), verified with ZCode's official `validate-plugin.mjs` preflight checker (0 errors).
+  - Rewrote `integrations/install.mjs --agent zcode` to conform strictly to ZCode's official `~/.zcode/cli/config.json` schema (`hooks.enabled: true`, `hooks.events` with the exact 7 supported events, portable `type: "process"` + `timeoutMs: 3000`, omitted `matcher` instead of invalid regex `"*"`, legacy key cleanup, and native plugin duplicate-telemetry guard).
+  - Updated `veil-agent-hook.mjs` (shared, Kimi Code, and ZCode plugins) to clear stale `ATTENTION` Stage/Notice spotlights on `PostToolUse` and `UserPromptSubmit` as well as `PermissionResult`, and capture ZCode `Stop.response_preview` / `last_assistant_message`.
+
+### Changed & Fixed
+- **Control Center Visual & Ergonomic Polish**:
+  - Upgraded the left sidebar into a floating rounded card (`pal.radius` + unified `card_shadow`) and matched the Windows native titlebar caption color to `pal.canvas` for seamless top-to-bottom framing.
+  - Refactored the `Overview` page into a balanced full-width stack (`Lock Screen` action banner → 3 equal-height KPI tiles → full-width `Panels` card → full-width `Live Agent Telemetry` card) so 0, 1, or many panels never create jagged side-by-side gaps.
+  - Enforced minimum window sizes (`980 × 640` for Control Center, `900 × 560` for Safe Lock Preview) and refined `Surfaces → Panels` and `Surfaces → Lock Screen` header rows so action buttons never clip horizontally.
+  - Moved scroll padding inside `scroll_pane` so the floating scrollbar hugs the right window edge cleanly with symmetrical outer/inner margins and smooth edge-to-edge scrolling.
+  - Added automatic scroll-to-top (`operation::snap_to`) when switching sidebar tabs, `Lock Screen` / `Panels` sub-tabs, or jumping to panel settings while preserving in-page scroll stability.
+
 ## [0.3.1] - 2026-12-08
 
 ### Added

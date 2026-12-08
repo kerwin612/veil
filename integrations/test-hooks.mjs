@@ -64,6 +64,9 @@ try {
   const universalHook = path.join(__dirname, "shared", "veil-agent-hook.mjs");
   const kimiPluginDir = path.join(__dirname, "kimi-code");
   const kimiHook = path.join(kimiPluginDir, "hooks", "veil-agent-hook.mjs");
+  const zcodeMarketDir = path.join(__dirname, "zcode");
+  const zcodePluginDir = path.join(zcodeMarketDir, "veil-telemetry");
+  const zcodeHook = path.join(zcodePluginDir, "hooks", "veil-agent-hook.mjs");
 
   // 1. Claude Code lifecycle: PreToolUse -> PermissionRequest -> Stop -> SessionEnd
   await runHook([claudeHook], {
@@ -220,12 +223,33 @@ try {
       message: "Approve migration script?",
     }),
   });
-  await runHook([universalHook, "--source", "zcode", "--title", "ZCode"], {
+  await runHook([zcodeHook, "--source", "zcode", "--title", "ZCode"], {
+    env,
+    input: JSON.stringify({
+      session_id: "z1",
+      cwd: "C:/work/veil",
+      hook_event_name: "PermissionRequest",
+      tool_name: "Bash",
+      tool_input: { command: "cargo test" },
+    }),
+  });
+  await runHook([zcodeHook, "--source", "zcode", "--title", "ZCode"], {
+    env,
+    input: JSON.stringify({
+      session_id: "z1",
+      cwd: "C:/work/veil",
+      hook_event_name: "PostToolUse",
+      tool_name: "Bash",
+      tool_input: { command: "cargo test" },
+    }),
+  });
+  await runHook([zcodeHook, "--source", "zcode", "--title", "ZCode"], {
     env,
     input: JSON.stringify({
       session_id: "z1",
       cwd: "C:/work/veil",
       hook_event_name: "Stop",
+      response_preview: "ZCode build verified",
     }),
   });
 
@@ -295,6 +319,93 @@ try {
     fs.rmSync(installerHome, { recursive: true, force: true });
   }
 
+  // 7. Native ZCode plugin + marketplace + config.json installer verification
+  const zcodeMarket = JSON.parse(fs.readFileSync(path.join(zcodeMarketDir, "marketplace.json"), "utf8"));
+  const zcodeManifest = JSON.parse(
+    fs.readFileSync(path.join(zcodePluginDir, ".zcode-plugin", "plugin.json"), "utf8"),
+  );
+  const zcodeHooksJson = JSON.parse(
+    fs.readFileSync(path.join(zcodePluginDir, "hooks", "hooks.json"), "utf8"),
+  );
+  assert.equal(zcodeManifest.name, "veil-telemetry");
+  assert.equal(zcodeManifest.skills, "./skills");
+  assert.equal(zcodeManifest.hooks, "hooks/hooks.json");
+  assert.equal(zcodeMarket.plugins[0].name, zcodeManifest.name);
+  assert.equal(zcodeMarket.plugins[0].version, zcodeManifest.version);
+  assert.deepEqual(
+    fs.readFileSync(zcodeHook, "utf8"),
+    fs.readFileSync(universalHook, "utf8"),
+    "Native ZCode plugin reporter must stay in sync with the shared reporter",
+  );
+  assert.deepEqual(
+    fs.readFileSync(path.join(zcodePluginDir, "skills", "veil", "SKILL.md"), "utf8"),
+    fs.readFileSync(path.join(__dirname, "skills", "veil", "SKILL.md"), "utf8"),
+    "Native ZCode plugin SKILL.md must stay in sync with the canonical Veil SKILL.md",
+  );
+  const requiredZcodeEvents = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Stop",
+  ];
+  assert.deepEqual(Object.keys(zcodeHooksJson.hooks), requiredZcodeEvents);
+  for (const ev of requiredZcodeEvents) {
+    const entries = zcodeHooksJson.hooks[ev];
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].matcher, undefined, "ZCode matcher should be omitted (never invalid regex '*')");
+    const hook = entries[0].hooks[0];
+    assert.equal(hook.type, "process");
+    assert.equal(hook.command, "node");
+    assert.equal(hook.timeoutMs, 3000);
+    assert.ok(hook.args[0].includes("${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs"));
+  }
+
+  const zcodeHome = fs.mkdtempSync(path.join(os.tmpdir(), "veil-zcode-installer-"));
+  try {
+    fs.mkdirSync(path.join(zcodeHome, ".zcode", "cli"), { recursive: true });
+    fs.writeFileSync(
+      path.join(zcodeHome, ".zcode", "cli", "config.json"),
+      JSON.stringify(
+        {
+          mcp: { servers: { keep: { type: "stdio", command: "echo" } } },
+          hooks: {
+            PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "legacy" }] }],
+            events: {
+              PreToolUse: [{ matcher: "Bash", hooks: [{ type: "process", command: "existing-guard", args: [] }] }],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    const zcodeEnv = { ...env, HOME: zcodeHome, USERPROFILE: zcodeHome };
+    await runHook([path.join(__dirname, "install.mjs"), "--agent", "zcode"], { env: zcodeEnv });
+    await runHook([path.join(__dirname, "install.mjs"), "--agent", "zcode"], { env: zcodeEnv });
+    const installedZcode = JSON.parse(
+      fs.readFileSync(path.join(zcodeHome, ".zcode", "cli", "config.json"), "utf8"),
+    );
+    assert.equal(installedZcode.mcp.servers.keep.command, "echo", "Existing MCP config must be preserved");
+    assert.equal(installedZcode.hooks.enabled, true, "ZCode config hooks must set hooks.enabled = true");
+    assert.equal(installedZcode.hooks.PreToolUse, undefined, "Legacy top-level Claude-style hooks must be cleaned up");
+    assert.equal(installedZcode.hooks.events.PreToolUse.length, 2, "Existing ZCode hook must be preserved alongside Veil");
+    for (const ev of requiredZcodeEvents) {
+      const veilHooks = installedZcode.hooks.events[ev].filter((e) =>
+        JSON.stringify(e).includes("veil-agent-hook.mjs"),
+      );
+      assert.equal(veilHooks.length, 1, `ZCode event ${ev} must be installed idempotently once`);
+      assert.equal(veilHooks[0].matcher, undefined);
+      assert.equal(veilHooks[0].hooks[0].type, "process");
+      assert.equal(veilHooks[0].hooks[0].timeoutMs, 3000);
+    }
+    assert.ok(fs.existsSync(path.join(zcodeHome, ".zcode", "skills", "veil", "SKILL.md")));
+  } finally {
+    fs.rmSync(zcodeHome, { recursive: true, force: true });
+  }
+
   const agentStates = received
     .filter((r) => r.url === "/api/v1/agents")
     .map((r) => `${r.body.id}:${r.body.status}`);
@@ -343,9 +454,16 @@ try {
   );
   assert.ok(rpcs.includes("remove_channel:terminal/kimi-code-k1"));
   assert.ok(agentStates.includes("qoder-q1:waiting_attention"));
+  assert.ok(agentStates.includes("zcode-z1:waiting_attention"));
+  assert.ok(agentStates.includes("zcode-z1:running"));
   assert.ok(agentStates.includes("zcode-z1:done"));
   assert.ok(stageKeys.includes("qoder-q1:ATTENTION"));
+  assert.ok(stageKeys.includes("zcode-z1:ATTENTION"));
   assert.ok(stageKeys.includes("zcode-z1:DONE"));
+  assert.ok(
+    rpcs.includes("remove_channel:stage/zcode-z1"),
+    "ZCode PostToolUse after approval must clear stale ATTENTION spotlight card",
+  );
 
   console.log("PASS: All Agent-Side Integrations (Claude, Gemini, Cursor, Codex, OpenCode + Universal Kimi/Qoder/ZCode) verified!", {
     totalEvents: received.length,

@@ -21,7 +21,7 @@ Why use Agent-side integrations instead of passive process sniffing alone?
 | **OpenCode** | [`opencode/`](opencode/) | `~/.config/opencode/plugins/` Plugin | `session.status`, `session.idle`, `session.error`, `permission.updated`, `tool.execute.before/after` |
 | **Codex CLI** | [`codex-cli/`](codex-cli/) | `~/.codex/config.toml` `notify` | `agent-turn-complete`, approval/error notifications |
 | **Kimi Code (CLI & Desktop)** | [`kimi-code/`](kimi-code/) + [`shared/`](shared/) + Skill | Native `kimi.plugin.json` Hooks, or default `~/.kimi-code/config.toml` `[[hooks]]` | `SessionStart`, prompts/turns, tool success/failure, permission request/result, notifications, subagents/tasks, completion/failure/interrupt, and `SessionEnd` (plus Windows/WSL2 passive discovery in `agent-radar`) |
-| **ZCode (Zhipu AI)** | [`shared/`](shared/) | `~/.zcode/cli/config.json` Hooks + Skill | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd` |
+| **ZCode (Zhipu AI)** | [`zcode/`](zcode/) + [`shared/`](shared/) + Skill | Native `.zcode-plugin/plugin.json` (`hooks/hooks.json` + local Marketplace), or `~/.zcode/cli/config.json` (`hooks.enabled: true` + `hooks.events`) | All 7 ZCode lifecycle events (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Stop`) via portable `type: "process"` hooks + bundled Skill |
 | **WorkBuddy / CodeBuddy (Tencent)** | [`shared/`](shared/) | `~/.codebuddy/settings.json` / `~/.workbuddy/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
 | **Qoder (Alibaba)** | [`shared/`](shared/) | `~/.qoder/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
 | **Qwen Code (Alibaba)** | [`shared/`](shared/) | `~/.qwen/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
@@ -49,7 +49,7 @@ node integrations/install.mjs --agent cursor
 node integrations/install.mjs --agent opencode
 node integrations/install.mjs --agent codex-cli
 node integrations/install.mjs --agent kimi-code        # Lifecycle hooks + Skill + passive radar (--without-hooks to skip hooks)
-node integrations/install.mjs --agent zcode
+node integrations/install.mjs --agent zcode            # ZCode process hooks (hooks.enabled=true) + Skill (--without-hooks to skip)
 node integrations/install.mjs --agent workbuddy        # or --agent codebuddy
 node integrations/install.mjs --agent qoder
 node integrations/install.mjs --agent qwen-code
@@ -74,6 +74,16 @@ claude --plugin-dir /path/to/veil/integrations/claude-code
 ```
 
 The TOML installer and native plugin are alternatives: **do not enable both**, or the same lifecycle event will be reported twice. Existing TOML installations can be brought up to date by rerunning `node integrations/install.mjs --agent kimi-code`; only missing Veil hook events are appended.
+
+### ZCode Native Plugin Mode (Recommended for ZCode Desktop)
+`integrations/zcode/` includes both a self-contained native ZCode plugin (`veil-telemetry/.zcode-plugin/plugin.json` + `hooks/hooks.json` + bundled Veil Skill) and a ready-to-add local `marketplace.json`:
+
+1. In ZCode Desktop, open **Plugin Marketplace → Add → Add Plugin Marketplace**.
+2. Paste the absolute path to `integrations/zcode` (e.g. `C:\Users\<you>\AppData\Local\Veil\integrations\zcode`).
+3. Open **Personal → `veil-zcode-plugins` → Veil Telemetry** and click **Install**.
+4. Start a new ZCode task — ZCode automatically activates plugin hooks and registers the Veil Skill with zero CLI commands required.
+
+As with Kimi Code, **do not enable both** the native ZCode plugin and `~/.zcode/cli/config.json` hooks at the same time (or the same event will be reported twice).
 
 ### Environment Variables (Optional)
 - `VEIL_HTTP_URL`: Override Veil's loopback HTTP API address (default: `http://127.0.0.1:17420`).

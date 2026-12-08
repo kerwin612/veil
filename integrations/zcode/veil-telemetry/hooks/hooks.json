@@ -1,0 +1,130 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
+              "--source",
+              "zcode",
+              "--title",
+              "ZCode"
+            ],
+            "timeoutMs": 3000
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
+              "--source",
+              "zcode",
+              "--title",
+              "ZCode"
+            ],
+            "timeoutMs": 3000
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
+              "--source",
+              "zcode",
+              "--title",
+              "ZCode"
+            ],
+            "timeoutMs": 3000
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
+              "--source",
+              "zcode",
+              "--title",
+              "ZCode"
+            ],
+            "timeoutMs": 3000
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
+              "--source",
+              "zcode",
+              "--title",
+              "ZCode"
+            ],
+            "timeoutMs": 3000
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
+              "--source",
+              "zcode",
+              "--title",
+              "ZCode"
+            ],
+            "timeoutMs": 3000
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "process",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
+              "--source",
+              "zcode",
+              "--title",
+              "ZCode"
+            ],
+            "timeoutMs": 3000
+          }
+        ]
+      }
+    ]
+  }
+}
