@@ -215,6 +215,7 @@ pub enum ManagerAction {
     ToggleShareOptions,
     OpenScreenshotsDir,
     EngageRealLock(LockMode),
+    SystemLockWithAwake,
     PushDemoData,
     ClearDemoData,
     ClearCompletedAgents,
@@ -485,7 +486,15 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
             ]
             .spacing(8)
             .align_y(Alignment::Center),
-            text("Ghost Surface Runtime").size(11).color(pal.text_muted),
+            text(
+                if data.snapshot.status.capabilities.ghost_capture_exclusion {
+                    "Ghost Surface Runtime"
+                } else {
+                    "Agent Command Center"
+                },
+            )
+            .size(11)
+            .color(pal.text_muted),
         ]
         .spacing(1),
     ]
@@ -704,12 +713,16 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         )
     };
 
+    let caps = &data.snapshot.status.capabilities;
+    let security_lock_os = caps.ghost_capture_exclusion;
     let header = row![
         column![
             text("Overview").size(24).font(FONT_BOLD).color(pal.text),
-            text(
+            text(if security_lock_os {
                 "Control desktop surfaces, monitor AI agents & hardware, and preview lock layouts."
-            )
+            } else {
+                "Control desktop panels, monitor AI agents & hardware, and launch Ambient Display or native OS Lock."
+            })
             .size(13)
             .color(pal.text_muted),
         ]
@@ -718,7 +731,11 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         row![
             demo_btn,
             styled_button(
-                "Safe Preview Lock",
+                if security_lock_os {
+                    "Safe Preview Lock"
+                } else {
+                    "Ambient Preview"
+                },
                 ButtonTone::Primary,
                 pal,
                 ManagerAction::OpenLockPreview
@@ -730,52 +747,92 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let caps = &data.snapshot.status.capabilities;
-    let lock_status_color = if !password_set || !data.permissions.all_granted {
-        pal.warn
-    } else {
-        pal.success
-    };
-    let lock_status_label = if !password_set {
-        "Set Password First"
-    } else if !data.permissions.all_granted {
-        "Permission Required"
-    } else if caps.ghost_capture_exclusion {
-        "Ghost Mode Ready"
-    } else {
-        "Lock Screen Ready"
-    };
     let display_count_label = if data.monitors.len() == 1 {
         "1 display".to_string()
     } else {
         format!("{} displays", data.monitors.len().max(1))
     };
-    let default_lock_mode = if caps.ghost_capture_exclusion {
-        LockMode::Ghost
+    let lock_status_color = if !security_lock_os {
+        pal.success
+    } else if !password_set || !data.permissions.all_granted {
+        pal.warn
     } else {
-        LockMode::Strict
+        pal.success
     };
-    let lock_cta = if !password_set {
-        styled_button(
-            "Set Password →",
-            ButtonTone::Tinted(pal.warn),
-            pal,
-            ManagerAction::SelectTab(ManagerTab::Security),
-        )
+    let lock_status_label = if !security_lock_os {
+        "Zero-Permission Ready"
+    } else if !password_set {
+        "Set Password First"
     } else if !data.permissions.all_granted {
-        styled_button(
-            "Grant Permissions →",
-            ButtonTone::Tinted(pal.warn),
-            pal,
-            ManagerAction::RequestPermission(PermissionKind::AllMissing),
-        )
+        "Permission Required"
     } else {
-        styled_button(
-            "Engage Lock",
-            ButtonTone::Tinted(pal.warn),
-            pal,
-            ManagerAction::EngageRealLock(default_lock_mode),
-        )
+        "Ghost Mode Ready"
+    };
+    let banner_title = if security_lock_os {
+        "Lock Screen"
+    } else {
+        "Ambient Display & OS Lock"
+    };
+
+    let banner_actions: Element<'a, ManagerAction> = if !security_lock_os {
+        row![
+            styled_button(
+                "Configure",
+                ButtonTone::Ghost,
+                pal,
+                ManagerAction::SelectTab(ManagerTab::Surfaces),
+            ),
+            styled_button(
+                "Lock OS + Awake",
+                ButtonTone::Tinted(pal.warn),
+                pal,
+                ManagerAction::SystemLockWithAwake,
+            ),
+            styled_button(
+                "Enter Display",
+                ButtonTone::Primary,
+                pal,
+                ManagerAction::EngageRealLock(LockMode::Strict),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        let lock_cta = if !password_set {
+            styled_button(
+                "Set Password →",
+                ButtonTone::Tinted(pal.warn),
+                pal,
+                ManagerAction::SelectTab(ManagerTab::Security),
+            )
+        } else if !data.permissions.all_granted {
+            styled_button(
+                "Grant Permissions →",
+                ButtonTone::Tinted(pal.warn),
+                pal,
+                ManagerAction::RequestPermission(PermissionKind::AllMissing),
+            )
+        } else {
+            styled_button(
+                "Engage Lock",
+                ButtonTone::Tinted(pal.warn),
+                pal,
+                ManagerAction::EngageRealLock(LockMode::Ghost),
+            )
+        };
+        row![
+            styled_button(
+                "Configure",
+                ButtonTone::Ghost,
+                pal,
+                ManagerAction::SelectTab(ManagerTab::Surfaces),
+            ),
+            lock_cta,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
     };
 
     let lock_banner = card(
@@ -783,7 +840,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
             column![
                 row![
                     status_dot(lock_status_color, 8.0),
-                    text("Lock Screen")
+                    text(banner_title)
                         .size(15)
                         .font(FONT_BOLD)
                         .color(pal.text)
@@ -805,17 +862,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
             ]
             .spacing(8)
             .width(Length::Fill),
-            row![
-                styled_button(
-                    "Configure",
-                    ButtonTone::Ghost,
-                    pal,
-                    ManagerAction::SelectTab(ManagerTab::Surfaces),
-                ),
-                lock_cta,
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            banner_actions,
         ]
         .spacing(16)
         .align_y(Alignment::Center)
@@ -1286,9 +1333,14 @@ fn render_surfaces<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     ]
     .spacing(4);
 
-    // 2-Way Binary Convergence Bar: Lock Screen + Unified Multi-Instance Panels
+    // 2-Way Binary Convergence Bar: Lock Screen / Ambient Display + Unified Multi-Instance Panels
+    let primary_surface_label = if data.snapshot.status.capabilities.ghost_capture_exclusion {
+        "Lock Screen"
+    } else {
+        "Ambient Display"
+    };
     let subtabs = [
-        (SurfaceSubTab::Lock, "Lock Screen"),
+        (SurfaceSubTab::Lock, primary_surface_label),
         (SurfaceSubTab::Panels, "Panels"),
     ];
     let mut seg = Row::new().spacing(6);
@@ -1379,12 +1431,17 @@ fn render_surface_lock_tab<'a>(
     let action_strip = render_surface_action_strip(SurfaceKind::Lock, data, pal);
     let display_content = render_lock_display_content_card(data, pal);
 
+    let security_lock_os = data.snapshot.status.capabilities.ghost_capture_exclusion;
     let behavior_card = card(
         column![
-            text("LOCK BEHAVIOR")
-                .size(11)
-                .font(FONT_SEMIBOLD)
-                .color(pal.text_muted),
+            text(if security_lock_os {
+                "LOCK BEHAVIOR"
+            } else {
+                "AMBIENT DISPLAY BEHAVIOR"
+            })
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text_muted),
             space().height(6),
             row![
                 text("Headline")
@@ -1403,11 +1460,15 @@ fn render_surface_lock_tab<'a>(
             .spacing(12)
             .align_y(Alignment::Center),
             row![
-                text("Idle Auto-Lock (min)")
-                    .size(13)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text)
-                    .width(Length::Fixed(140.0)),
+                text(if security_lock_os {
+                    "Idle Auto-Lock (min)"
+                } else {
+                    "Idle Auto-Display (min)"
+                })
+                .size(13)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text)
+                .width(Length::Fixed(140.0)),
                 container(styled_input(
                     "0 = disabled",
                     &data.form.idle_mins_input,
@@ -1443,38 +1504,55 @@ fn render_surface_lock_tab<'a>(
             ]
             .spacing(10)
             .align_y(Alignment::Center),
-            if data.config.general.idle_auto_lock_secs > 0
+            if security_lock_os
+                && data.config.general.idle_auto_lock_secs > 0
                 && data.config.security.password_hash.is_none()
             {
                 text("Note: Set a lock password in the Security tab first — Idle Auto-Lock requires a password.")
                     .size(12)
                     .color(pal.warn)
-            } else {
+            } else if security_lock_os {
                 text("Automatically engages Veil Lock after no mouse/keyboard input for the chosen duration (0 = disabled).")
+                    .size(12)
+                    .color(pal.text_muted)
+            } else {
+                text("Automatically launches the full-screen Ambient Status Display after no input for the chosen duration (press Esc to exit; 0 = disabled).")
                     .size(12)
                     .color(pal.text_muted)
             },
             row![
                 styled_button(
-                    "Save Lock Settings",
+                    if security_lock_os {
+                        "Save Lock Settings"
+                    } else {
+                        "Save Display Settings"
+                    },
                     ButtonTone::Secondary,
                     pal,
                     ManagerAction::SaveLockBehavior,
                 ),
-                text("Applies immediately to the next lock screen or preview.")
-                    .size(12)
-                    .color(pal.text_muted)
-                    .width(Length::Fill),
+                text(if security_lock_os {
+                    "Applies immediately to the next lock screen or preview."
+                } else {
+                    "Applies immediately to the next Ambient Display or preview."
+                })
+                .size(12)
+                .color(pal.text_muted)
+                .width(Length::Fill),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
             hairline(pal),
             row![
-                text("Shield Opacity")
-                    .size(13)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text)
-                    .width(Length::Fixed(140.0)),
+                text(if security_lock_os {
+                    "Shield Opacity"
+                } else {
+                    "Display Opacity"
+                })
+                .size(13)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text)
+                .width(Length::Fixed(140.0)),
                 styled_slider(
                     0.60..=1.0,
                     data.config.display.opacity,
@@ -1526,19 +1604,30 @@ fn render_lock_overlays_card<'a>(
         .filter(|o| data.config.surfaces.lock_overlays.contains(&o.id))
         .count();
 
+    let security_lock_os = data.snapshot.status.capabilities.ghost_capture_exclusion;
     let mut body = Column::new()
         .spacing(10)
         .push(
             row![
-                text("SPATIAL LOCK OVERLAYS")
-                    .size(11)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text_muted),
+                text(if security_lock_os {
+                    "SPATIAL LOCK OVERLAYS"
+                } else {
+                    "SPATIAL DISPLAY OVERLAYS"
+                })
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
                 chip(
                     if active_count > 0 {
-                        format!("{active_count} active · Remote-Invisible")
-                    } else {
+                        if security_lock_os {
+                            format!("{active_count} active · Remote-Invisible")
+                        } else {
+                            format!("{active_count} active")
+                        }
+                    } else if security_lock_os {
                         "Optional · WDA Ghost Layer".into()
+                    } else {
+                        "Optional · Full-Screen Layer".into()
                     },
                     pal,
                 ),
@@ -1547,9 +1636,13 @@ fn render_lock_overlays_card<'a>(
             .align_y(Alignment::Center),
         )
         .push(
-            text("Full-screen transparent plugin effects (pointer companions, card-reactive halos, trails) rendered above any Lock layout on the physical monitor — 100% invisible to Remote Desktop & Computer-Use agents.")
-                .size(12)
-                .color(pal.text_muted),
+            text(if security_lock_os {
+                "Full-screen transparent plugin effects (pointer companions, card-reactive halos, trails) rendered above any Lock layout on the physical monitor — 100% invisible to Remote Desktop & Computer-Use agents."
+            } else {
+                "Full-screen transparent plugin effects (pointer companions, card-reactive halos, trails) rendered above your Ambient Status Display."
+            })
+            .size(12)
+            .color(pal.text_muted),
         );
 
     if lock_overlays.is_empty() {
@@ -3336,73 +3429,114 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     ]
     .spacing(4);
 
-    let pass_set = data.config.security.password_hash.is_some();
-    let pass_card = card(
-        column![
-            row![
-                text("UNLOCK PASSWORD · ARGON2ID")
-                    .size(11)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text_muted),
-                space().width(Length::Fill),
-                badge(
-                    if pass_set { "CONFIGURED" } else { "NOT SET" },
-                    if pass_set { pal.success } else { pal.warn }
-                ),
-            ]
-            .align_y(Alignment::Center),
-            space().height(6),
-            row![
-                styled_input(
-                    "Enter new lock password",
-                    &data.form.password_input,
-                    pal,
-                    true,
-                    ManagerAction::PasswordInputChanged,
-                ),
-                styled_input(
-                    "Confirm password",
-                    &data.form.password_confirm,
-                    pal,
-                    true,
-                    ManagerAction::PasswordConfirmChanged,
-                ),
-            ]
-            .spacing(12)
-            .width(Length::Fill),
-            row![
-                styled_button(
-                    "Save Password",
-                    ButtonTone::Primary,
-                    pal,
-                    ManagerAction::SavePassword
-                ),
-                text("Stored locally as an Argon2id salted hash. Plugins can never read it.")
-                    .size(12)
-                    .color(pal.text_muted)
-                    .width(Length::Fill),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(12)
-        .into(),
-        pal,
-        18.0,
-    );
-
     let caps = &data.snapshot.status.capabilities;
+    let security_lock_os = caps.ghost_capture_exclusion;
+    let pass_set = data.config.security.password_hash.is_some();
+    let pass_card: Element<'a, ManagerAction> = if security_lock_os {
+        card(
+            column![
+                row![
+                    text("UNLOCK PASSWORD · ARGON2ID")
+                        .size(11)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_muted),
+                    space().width(Length::Fill),
+                    badge(
+                        if pass_set { "CONFIGURED" } else { "NOT SET" },
+                        if pass_set { pal.success } else { pal.warn }
+                    ),
+                ]
+                .align_y(Alignment::Center),
+                space().height(6),
+                row![
+                    styled_input(
+                        "Enter new lock password",
+                        &data.form.password_input,
+                        pal,
+                        true,
+                        ManagerAction::PasswordInputChanged,
+                    ),
+                    styled_input(
+                        "Confirm password",
+                        &data.form.password_confirm,
+                        pal,
+                        true,
+                        ManagerAction::PasswordConfirmChanged,
+                    ),
+                ]
+                .spacing(12)
+                .width(Length::Fill),
+                row![
+                    styled_button(
+                        "Save Password",
+                        ButtonTone::Primary,
+                        pal,
+                        ManagerAction::SavePassword
+                    ),
+                    text("Stored locally as an Argon2id salted hash. Plugins can never read it.")
+                        .size(12)
+                        .color(pal.text_muted)
+                        .width(Length::Fill),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(12)
+            .into(),
+            pal,
+            18.0,
+        )
+    } else {
+        let os_lock_hint = if caps.platform == "macos" {
+            "On macOS, Veil requires zero Accessibility or Input Monitoring permissions. Use Ambient Display for live desk status (press Esc to exit) and macOS native Lock Screen (⌘⌃Q) with Keep-Awake for hardware-grade security while background AI coding agents stay online."
+        } else {
+            "On Ubuntu Linux, Veil requires zero input-grab hooks. Use Ambient Display for live desk status (press Esc to exit) and native OS Lock (Super+L / loginctl) with Keep-Awake for hardware-grade security while background AI coding agents stay online."
+        };
+        card(
+            column![
+                row![
+                    text("NATIVE OS LOCK & ZERO-PERMISSION SECURITY")
+                        .size(11)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_muted),
+                    space().width(Length::Fill),
+                    badge("ZERO PERMISSIONS", pal.success),
+                ]
+                .align_y(Alignment::Center),
+                text(os_lock_hint).size(12.5).color(pal.text_secondary),
+                row![
+                    styled_button(
+                        "Lock OS + Keep Agents Awake",
+                        ButtonTone::Tinted(pal.warn),
+                        pal,
+                        ManagerAction::SystemLockWithAwake,
+                    ),
+                    text("Arms Keep-Awake (CPU & network active) and immediately engages native OS lock.")
+                        .size(12)
+                        .color(pal.text_muted)
+                        .width(Length::Fill),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            ]
+            .spacing(12)
+            .into(),
+            pal,
+            18.0,
+        )
+    };
+
     let (startup_title, startup_desc, awake_desc, watchdog_desc) = match caps.platform.as_str() {
         "macos" => (
             "Launch at macOS Login",
             "Installs a user LaunchAgent (~/Library/LaunchAgents) to start Veil silently in the Menu Bar.",
-            "Holds an IOKit IOPMAssertion to prevent macOS sleep & idle lock while agents work.",
+            "Holds an IOKit IOPMAssertion to prevent macOS sleep while background AI coding agents work.",
             "Triggers macOS Lock Screen (⌘⌃Q) in <1ms if Veil crashes or is killed while locked.",
         ),
         "linux" => (
             "Launch on Desktop Login",
             "Writes ~/.config/autostart/veil.desktop to start Veil silently in the Ubuntu tray on login.",
-            "Uses systemd-inhibit to prevent Ubuntu sleep & idle screen lock while agents work.",
+            "Uses systemd-inhibit to prevent Ubuntu sleep while background AI coding agents work.",
             "Triggers `loginctl lock-session` in <1ms if Veil crashes or is killed while locked.",
         ),
         _ => (
@@ -3451,8 +3585,11 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
             ),
             pal,
         ),
-        hairline(pal),
-        setting_row(
+    ]
+    .spacing(12);
+
+    if caps.dual_process_watchdog {
+        guards_col = guards_col.push(hairline(pal)).push(setting_row(
             "Dual-Process Watchdog Fallback",
             watchdog_desc,
             styled_toggler(
@@ -3461,9 +3598,8 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 ManagerAction::ToggleWatchdogFallback,
             ),
             pal,
-        ),
-    ]
-    .spacing(12);
+        ));
+    }
 
     if caps.secure_desktop_detection {
         guards_col = guards_col.push(hairline(pal)).push(setting_row(
@@ -3506,7 +3642,11 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 .color(pal.text_muted),
             space().height(10),
             hotkey_row(
-                "Engage Lock Screen",
+                if security_lock_os {
+                    "Engage Lock Screen"
+                } else {
+                    "Toggle Ambient Display"
+                },
                 &data.form.lock_hotkey_input,
                 "Ctrl+Shift+L",
                 hk.lock_registered,

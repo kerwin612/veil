@@ -22,10 +22,12 @@ use veil_protocol::{
     WidgetTone, matches_pattern,
 };
 
-/// Interactive UI events emitted by declarative `LayoutNode::ActionButton` or `LayoutNode::PixelCanvas`.
+/// Interactive UI events emitted by declarative `LayoutNode::ActionButton`, `PixelCanvas`, or Ambient Display HUD.
 #[derive(Debug, Clone)]
 pub enum SurfaceUiEvent {
     PluginAction { plugin_id: String, action: String },
+    ExitAmbientDisplay,
+    SystemLockWithAwake,
 }
 
 pub struct ViewContext<'a> {
@@ -701,16 +703,26 @@ fn format_json_value(v: &serde_json::Value) -> String {
 }
 
 fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, M> {
-    let (mode_label, mode_color) = match ctx.snapshot.status.lock_mode {
-        LockMode::Ghost => ("GHOST · CUA PASSTHROUGH", pal.accent),
-        LockMode::Strict => ("STRICT LOCK", pal.warn),
+    let is_security_lock = ctx.snapshot.status.capabilities.ghost_capture_exclusion;
+    let (mode_label, mode_color) = if !is_security_lock {
+        ("AMBIENT STATUS DISPLAY", pal.accent)
+    } else {
+        match ctx.snapshot.status.lock_mode {
+            LockMode::Ghost => ("GHOST · CUA PASSTHROUGH", pal.accent),
+            LockMode::Strict => ("STRICT LOCK", pal.warn),
+        }
     };
 
     let mut left_pills = row![
         veil_logo(pal, 22.0),
         text("VEIL").size(13).font(FONT_SEMIBOLD).color(pal.text),
         badge(mode_label, mode_color),
-        badge(
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    if is_security_lock {
+        left_pills = left_pills.push(badge(
             if ctx.snapshot.status.watchdog_armed {
                 "WATCHDOG ARMED"
             } else {
@@ -720,23 +732,22 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Elem
                 pal.success
             } else {
                 pal.text_muted
-            }
-        ),
-        badge(
-            if ctx.snapshot.status.keep_awake {
-                "AWAKE"
-            } else {
-                "SLEEP NORMAL"
             },
-            if ctx.snapshot.status.keep_awake {
-                pal.success
-            } else {
-                pal.text_muted
-            }
-        ),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center);
+        ));
+    }
+
+    left_pills = left_pills.push(badge(
+        if ctx.snapshot.status.keep_awake {
+            "AWAKE"
+        } else {
+            "SLEEP NORMAL"
+        },
+        if ctx.snapshot.status.keep_awake {
+            pal.success
+        } else {
+            pal.text_muted
+        },
+    ));
 
     if ctx.snapshot.status.attention_count > 0 {
         left_pills = left_pills.push(badge(
@@ -752,8 +763,13 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Elem
         .map(format_elapsed)
         .unwrap_or_else(|| "0s".into());
 
+    let elapsed_prefix = if is_security_lock {
+        "Locked"
+    } else {
+        "Display"
+    };
     let right_meta = text(format!(
-        "Locked {}  ·  {} display  ·  {} plugins  ·  {}",
+        "{elapsed_prefix} {}  ·  {} display  ·  {} plugins  ·  {}",
         lock_elapsed,
         ctx.snapshot.status.monitors,
         ctx.snapshot.status.active_plugins,
@@ -1835,7 +1851,56 @@ fn render_channel_feed_slot<'a, M: 'a>(
     root.into()
 }
 
-fn render_unlock_hud<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, M> {
+fn render_unlock_hud<'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, SurfaceUiEvent> {
+    if !ctx.snapshot.status.capabilities.ghost_capture_exclusion {
+        let bar = row![
+            status_dot(pal.accent, 7.5),
+            text("AMBIENT DISPLAY")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.accent),
+            space().width(10),
+            text("Live Agent Dashboard · Press Esc or click Exit to return")
+                .size(13)
+                .color(pal.text_secondary),
+            space().width(Length::Fill),
+            styled_button(
+                "Lock OS + Awake",
+                ButtonTone::Secondary,
+                pal,
+                SurfaceUiEvent::SystemLockWithAwake,
+            ),
+            styled_button(
+                "Exit Display (Esc)",
+                ButtonTone::Primary,
+                pal,
+                SurfaceUiEvent::ExitAmbientDisplay,
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        return container(bar)
+            .padding(Padding::from([12, 20]))
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(with_alpha(pal.surface, 0.92).into()),
+                border: Border {
+                    color: with_alpha(pal.border, 0.8),
+                    width: 1.0,
+                    radius: pal.radius.into(),
+                },
+                shadow: Shadow {
+                    color: with_alpha(Color::BLACK, 0.45),
+                    offset: Vector::new(0.0, 6.0),
+                    blur_radius: 18.0,
+                },
+                ..Default::default()
+            })
+            .into();
+    }
+
     let border_color = if ctx.feedback_is_error {
         pal.danger
     } else if ctx.password_len > 0 {

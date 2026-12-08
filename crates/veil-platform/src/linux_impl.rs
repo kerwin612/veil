@@ -23,22 +23,17 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use veil_protocol::{LockMode, PanelZOrder, PlatformCapabilitiesDto, SurfaceKind};
 use x11rb::connection::Connection;
-use x11rb::protocol::Event;
 use x11rb::protocol::randr::ConnectionExt as RandrExt;
 use x11rb::protocol::screensaver::ConnectionExt as ScreenSaverExt;
 use x11rb::protocol::shape::{self, ConnectionExt as ShapeExt};
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, EventMask,
-    GrabMode, PropMode, Rectangle, StackMode, Window,
+    PropMode, Rectangle, StackMode, Window,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -181,41 +176,11 @@ impl Drop for LinuxBackend {
     }
 }
 
-struct WaylandNoopInputGate;
+struct AmbientInputGate;
 
-impl InputGateGuard for WaylandNoopInputGate {
+impl InputGateGuard for AmbientInputGate {
     fn is_active(&self) -> bool {
-        true
-    }
-}
-
-struct X11InputGate {
-    active: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl InputGateGuard for X11InputGate {
-    fn is_active(&self) -> bool {
-        self.active.load(Ordering::Acquire)
-    }
-}
-
-impl Drop for X11InputGate {
-    fn drop(&mut self) {
-        self.active.store(false, Ordering::Release);
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-fn translate_x11_keysym(keysym: u32) -> Option<PhysicalKeyEvent> {
-    match keysym {
-        0xFF0D | 0xFF8D => Some(PhysicalKeyEvent::Enter),
-        0xFF08 => Some(PhysicalKeyEvent::Backspace),
-        0xFF1B => Some(PhysicalKeyEvent::Clear),
-        0x0020..=0x007E => char::from_u32(keysym).map(PhysicalKeyEvent::Char),
-        _ => None,
+        false
     }
 }
 
@@ -224,13 +189,13 @@ impl PlatformBackend for LinuxBackend {
         let is_x11 = self.session == LinuxSession::X11;
         let notes = if is_x11 {
             vec![
-                "Ubuntu X11 native backend: EWMH Topmost/Bottom Z-order, XShape click-through panels, XRandR multi-monitor, and X11 keyboard grab soft lock.".into(),
-                "X11 does not expose a native capture-exclusion flag like Windows WDA_EXCLUDEFROMCAPTURE or macOS NSWindow.sharingType.".into(),
+                "Ubuntu X11 AI Agent Command Center: EWMH Topmost/Bottom Z-order, XShape click-through panels, XRandR multi-monitor, Ambient Status Display (Esc to exit), systemd-inhibit keep-awake, and one-click `loginctl lock-session`.".into(),
+                "For hardware-grade screen security on Ubuntu, use `Lock OS + Keep Awake` (or Super+L) while systemd-inhibit keeps background CLI/IDE Coding Agents online.".into(),
             ]
         } else {
             vec![
-                "Ubuntu Wayland session detected: Multi-Instance Panels, AI Agent telemetry, systemd-inhibit keep-awake, and D-Bus StatusNotifierItem tray are fully supported.".into(),
-                "Wayland compositors intentionally disallow global input hijacking and capture exclusion; Lock Screen operates in Standard Soft Lock mode with `loginctl lock-session` hard-lock fallback.".into(),
+                "Ubuntu Wayland AI Agent Command Center: Multi-Instance Panels, Ambient Status Display (Esc to exit), AI Agent telemetry, systemd-inhibit keep-awake, pure-Rust D-Bus StatusNotifierItem tray, and one-click `loginctl lock-session`.".into(),
+                "For hardware-grade screen security on Ubuntu, use `Lock OS + Keep Awake` (or Super+L) while systemd-inhibit keeps background CLI/IDE Coding Agents online.".into(),
             ]
         };
 
@@ -242,7 +207,7 @@ impl PlatformBackend for LinuxBackend {
             human_vs_agent_input_split: false,
             secure_desktop_detection: false,
             system_hard_lock_fallback: true,
-            dual_process_watchdog: true,
+            dual_process_watchdog: false,
             panel_surfaces: true,
             panel_bottom_layer: is_x11,
             notes,
@@ -680,75 +645,10 @@ impl PlatformBackend for LinuxBackend {
     fn start_input_gate(
         &self,
         _mode: LockMode,
-        tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
+        _tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
     ) -> Result<Box<dyn InputGateGuard>, PlatformError> {
-        if self.session != LinuxSession::X11 {
-            // Wayland does not permit global input grabs; Lock Screen captures keyboard via Iced focus.
-            return Ok(Box::new(WaylandNoopInputGate));
-        }
-
-        let Ok((conn, screen_num)) = RustConnection::connect(None) else {
-            return Ok(Box::new(WaylandNoopInputGate));
-        };
-        let root = conn.setup().roots[screen_num].root;
-        let min_kc = conn.setup().min_keycode;
-        let max_kc = conn.setup().max_keycode;
-        let count = max_kc.saturating_sub(min_kc).saturating_add(1);
-        let mapping = conn
-            .get_keyboard_mapping(min_kc, count)
-            .ok()
-            .and_then(|c| c.reply().ok());
-
-        let _ = conn.grab_keyboard(
-            true,
-            root,
-            x11rb::CURRENT_TIME,
-            GrabMode::ASYNC,
-            GrabMode::ASYNC,
-        );
-        let _ = conn.flush();
-
-        let active = Arc::new(AtomicBool::new(true));
-        let active_bg = Arc::clone(&active);
-        let thread = thread::Builder::new()
-            .name("veil-x11-input-gate".into())
-            .spawn(move || {
-                let mut last_activity = Instant::now();
-                while active_bg.load(Ordering::Acquire) {
-                    match conn.poll_for_event() {
-                        Ok(Some(Event::KeyPress(ev))) => {
-                            if last_activity.elapsed() >= Duration::from_millis(250) {
-                                last_activity = Instant::now();
-                                let _ = tx.send(PhysicalKeyEvent::PhysicalActivity);
-                            }
-                            if let Some(ref map) = mapping {
-                                let per = usize::from(map.keysyms_per_keycode);
-                                let idx = usize::from(ev.detail.saturating_sub(min_kc));
-                                if per > 0 {
-                                    let shift = u16::from(ev.state) & 0x0001 != 0;
-                                    let col = if shift && per > 1 { 1 } else { 0 };
-                                    if let Some(&sym) = map.keysyms.get(idx * per + col)
-                                        && let Some(pkt) = translate_x11_keysym(sym)
-                                    {
-                                        let _ = tx.send(pkt);
-                                    }
-                                }
-                            }
-                        }
-                        Ok(Some(_)) => {}
-                        Ok(None) => thread::sleep(Duration::from_millis(12)),
-                        Err(_) => break,
-                    }
-                }
-                let _ = conn.ungrab_keyboard(x11rb::CURRENT_TIME);
-                let _ = conn.flush();
-            })
-            .map_err(|e| PlatformError::HookInitFailed(e.to_string()))?;
-
-        Ok(Box::new(X11InputGate {
-            active,
-            thread: Some(thread),
-        }))
+        // Ambient Status Display on Linux does not hijack keyboard grabs or risk locking out users.
+        Ok(Box::new(AmbientInputGate))
     }
 
     fn is_secure_desktop_active(&self) -> bool {
@@ -803,19 +703,5 @@ mod tests {
         assert!(entry.contains("[Desktop Entry]"));
         assert!(entry.contains("Exec=\"/home/user/.local/bin/veil\" daemon --minimized"));
         assert!(entry.contains("X-GNOME-Autostart-enabled=true"));
-    }
-
-    #[test]
-    fn x11_keysym_translation_handles_ascii_and_control() {
-        assert_eq!(translate_x11_keysym(0xFF0D), Some(PhysicalKeyEvent::Enter));
-        assert_eq!(
-            translate_x11_keysym(0xFF08),
-            Some(PhysicalKeyEvent::Backspace)
-        );
-        assert_eq!(translate_x11_keysym(0xFF1B), Some(PhysicalKeyEvent::Clear));
-        assert_eq!(
-            translate_x11_keysym(b'a' as u32),
-            Some(PhysicalKeyEvent::Char('a'))
-        );
     }
 }

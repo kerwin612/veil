@@ -4,6 +4,22 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-09
+
+### Changed (Zero-Permission AI Agent Command Center on macOS & Ubuntu; Windows Ghost Lock Unchanged)
+- **Zero macOS Privacy Permissions Required (`crates/veil-platform/src/macos_impl.rs`, `scripts/package-macos.sh`, `install.sh`)**:
+  - Completely removed `CGEventTap`, `AXIsProcessTrusted*`, `CGRequestListenEventAccess`, TCC reset plumbing, and `NSAccessibilityUsageDescription` / `NSInputMonitoringUsageDescription` plist keys.
+  - Upgrading or installing Veil on macOS now requires **zero** Accessibility or Input Monitoring approvals and works immediately out of the box.
+- **Zero Input Grabs on Ubuntu Linux (`crates/veil-platform/src/linux_impl.rs`)**:
+  - Removed X11 keyboard grab loop and aligned Ubuntu X11 & Wayland with macOS as zero-permission AI Agent Command Centers.
+- **Frictionless `Ambient Status Display` on macOS & Ubuntu (`crates/veil-ui/src/daemon.rs`, `view.rs`, `tray.rs`, `manager.rs`)**:
+  - On platforms without kernel capture exclusion (macOS & Ubuntu), Veil's full-screen surface now runs as a password-free **Ambient Status Display** with all modular Bento layouts, Away Notice Board, Busy Coder pixel pet, Spatial Overlays, and OLED Screen Care — exiting instantly on **`Esc`**, the bottom HUD **`Exit Display (Esc)`** button, the tray menu, or toggling the global hotkey (eliminating Remote Desktop keyboard-translation lockouts permanently).
+  - Fixed a Wayland Panel bug where unlocked Panels could accidentally inherit `window::Mode::Fullscreen`.
+- **One-Click `Lock OS + Keep Agents Awake` (`crates/veil-core/src/hub.rs`, `daemon.rs`, `tray.rs`, `view.rs`, `manager.rs`)**:
+  - Added `HubEvent::SystemLockRequested` and one-click **`Lock OS + Keep Agents Awake`** controls in the macOS Menu Bar, Ubuntu D-Bus tray, Ambient Display HUD, Overview hero banner, and Security tab: arms Keep-Awake (keeping CPU & network active for background Claude Code, Codex, Kimi, ZCode, Gemini, and OpenCode sessions) and immediately invokes native OS hardware lock (`SACLockScreenImmediate` on macOS / `loginctl lock-session` on Ubuntu).
+- **Windows Flagship Ghost Lock 100% Preserved**:
+  - Windows retains full `WDA_EXCLUDEFROMCAPTURE` Ghost Lock, `WH_KEYBOARD_LL`/`WH_MOUSE_LL` physical-vs-injected input splitting, Argon2id unlock, Dual-Process Watchdog, and `Ctrl+Alt+Del` Secure Desktop escalation unchanged.
+
 ## [0.4.3] - 2026-12-09
 
 ### Fixed & Changed (Honest Capability-Driven Lock & Unlock across macOS & Ubuntu)

@@ -5,8 +5,8 @@
 <h1 align="center">Veil</h1>
 
 <p align="center">
-  <strong>A pure-Rust Ghost-Surface runtime, AI Agent telemetry dashboard, and programmable Panel platform for Windows, macOS, and Ubuntu Linux</strong><br/>
-  <em>Keep Claude Code, Codex CLI, Cursor, Gemini CLI, and Computer-Use Agents running uninterrupted behind a live GPU lock screen — while your Remote Desktop &amp; CUA stay 100% unobstructed.</em>
+  <strong>A pure-Rust AI Agent Command Center, Multi-Instance Panel Runtime, and Windows Ghost Lock Screen</strong><br/>
+  <em>Live GPU desktop Panels &amp; full-screen Ambient Agent Dashboards across Windows, macOS, and Ubuntu Linux — plus kernel DWM Ghost Lock on Windows so Computer-Use Agents &amp; Remote Desktop run uninterrupted behind a locked screen.</em>
 </p>
 
 <p align="center">
@@ -66,9 +66,8 @@ Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Us
 curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash
 ```
 
-- **macOS (Apple Silicon `arm64` & Intel `x86_64`)**: Downloads the SHA-256 verified release tarball, installs native `/Applications/Veil.app` (with bundled `plugins/` & `integrations/`), and symlinks `~/.local/bin/veil` for CLI access.
-  - *First launch*: grant **Accessibility** & **Input Monitoring** in **System Settings → Privacy & Security** (Veil's Control Center shows a direct one-click button) so Ghost Lock can split physical HID input from Computer-Use Agent synthetic events.
-- **Ubuntu Linux (`x86_64`, X11 & Wayland)**: Installs into `~/.local/share/veil`, symlinks `~/.local/bin/veil`, and registers `~/.local/share/applications/veil.desktop`.
+- **macOS (Apple Silicon `arm64` & Intel `x86_64`)**: Downloads the SHA-256 verified release tarball, installs native `/Applications/Veil.app` (with bundled `plugins/` & `integrations/`), and creates `/usr/local/bin/veil` (or `~/.local/bin/veil`). **Zero Accessibility or Input Monitoring permissions required** — works immediately out of the box!
+- **Ubuntu Linux (`x86_64`, X11 & Wayland)**: Installs into `~/.local/share/veil`, symlinks `~/.local/bin/veil`, and registers `~/.local/share/applications/veil.desktop`. **Zero input-grab hooks required.**
 - Run `curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --uninstall` anytime to remove cleanly (user config in `~/.config/veil` or `~/Library/Application Support/io.veil-rs.veil` is preserved).
 
 ### Option B — One-Line Windows Install (Recommended, Zero Admin)
@@ -123,19 +122,20 @@ Your coding agent will automatically download Veil, wire its own official hook i
 
 Veil speaks directly to each OS's native windowing, power, tray, and input subsystems — never faking capabilities that a display server intentionally forbids:
 
-| Capability | Windows (Win32 + DWM) | macOS (AppKit + CoreGraphics + IOKit) | Ubuntu X11 (`x11rb` + D-Bus) | Ubuntu Wayland (`ksni` + systemd) |
+| Capability | Windows (Win32 + DWM — **Flagship**) | macOS (AppKit + IOKit — **Zero-Permission**) | Ubuntu X11 (`x11rb` + D-Bus — **Zero-Permission**) | Ubuntu Wayland (`ksni` + systemd — **Zero-Permission**) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Ghost Capture Exclusion (Remote Desktop / Screen Share Invisibility)** | **Full** (`WDA_EXCLUDEFROMCAPTURE` kernel DWM) | **Not supported on macOS 15+** (Apple deprecated `NSWindowSharingNone` under ScreenCaptureKit; full-screen Lock & Panels remain visible in modern Remote Desktop / screen shares) | **Not supported** (X11/PipeWire lacks client capture exclusion) | **Not supported** (Wayland security model) |
-| **Lock Screen Coverage & Input Lock** | Full Ghost (physical blocked, agent/RD passthrough) + Strict | Full-screen (`NSScreenSaverWindowLevel` covering Menu Bar & Dock) + `CGEventTap` input lock (local & remote type password directly to unlock) | Full-screen (`_NET_WM_STATE_FULLSCREEN`) + X11 keyboard grab | Full-screen + focused-window keyboard unlock |
-| **Background Coding Agents (Claude Code, Codex, Kimi, ZCode, Gemini, OpenCode)** | Full uninterrupted while locked | Full uninterrupted while locked | Full uninterrupted while locked | Full uninterrupted while locked |
-| **Panel Z-Order & Click-Through** | Full (`Topmost`/`Normal`/`Bottom`, `WS_EX_TRANSPARENT`) | Full (`NSWindowLevel`, `ignoresMouseEvents`, all Spaces) | Full (EWMH `_NET_WM_STATE`, XShape `SK::INPUT`) | Standard compositor windows |
+| **OS Privacy Permissions Required** | None (zero admin) | **None** (zero Accessibility / Input Monitoring prompts) | **None** | **None** |
+| **Ghost Lock (Capture Exclusion + Input Split)** | **Full** (`WDA_EXCLUDEFROMCAPTURE` + `WH_KEYBOARD_LL`/`WH_MOUSE_LL` `INJECTED` split + Argon2id + Dual Watchdog + `Ctrl+Alt+Del` Escalation) | **Not supported by macOS 15+** (ScreenCaptureKit ignores `NSWindowSharingNone`) | **Not supported by X11/PipeWire** | **Not supported by Wayland** |
+| **Full-Screen Surface** | **Ghost / Strict Lock Screen** (password-protected) | **Ambient Status Display** (zero-friction full-screen GPU dashboard; instant `Esc` or HUD exit) | **Ambient Status Display** (instant `Esc` or HUD exit) | **Ambient Status Display** (native compositor fullscreen; instant `Esc` or HUD exit) |
+| **One-Click Native OS Lock + Keep Agents Awake** | Built-in (`LockWorkStation` + Keep-Awake) | **`Lock OS + Keep Agents Awake`** (`IOPMAssertion` CPU/network awake + `SACLockScreenImmediate`) | **`Lock OS + Keep Agents Awake`** (`systemd-inhibit` + `loginctl lock-session`) | **`Lock OS + Keep Agents Awake`** (`systemd-inhibit` + `loginctl lock-session`) |
+| **Background Coding Agents (Claude Code, Codex, Kimi, ZCode, Gemini, OpenCode)** | Full uninterrupted while locked | Full uninterrupted while OS-locked or in Ambient Display | Full uninterrupted while OS-locked or in Ambient Display | Full uninterrupted while OS-locked or in Ambient Display |
+| **Multi-Instance Panels (Z-Order, Auto-Promote, Scoping)** | Full (`Topmost`/`Normal`/`Bottom`, click-through, capture exclusion) | Full (`NSWindowLevel`, `ignoresMouseEvents`, all Spaces) | Full (EWMH `_NET_WM_STATE`, XShape `SK::INPUT`) | Standard compositor windows |
 | **Menu Bar / System Tray** | Win32 Tray (`tray-icon`) | Native macOS Menu Bar (main-thread `NSStatusItem`) | Pure-Rust D-Bus `StatusNotifierItem` (`ksni`, zero GTK) | Pure-Rust D-Bus `StatusNotifierItem` (`ksni`, zero GTK) |
 | **Keep-Awake & Display Wake** | `SetThreadExecutionState` | `IOPMAssertion` (`IOKit`) | `systemd-inhibit` + `ScreenSaver` D-Bus | `systemd-inhibit` + `ScreenSaver` D-Bus |
-| **Hard Lock & Watchdog** | `LockWorkStation` + Dual Watchdog + Secure Desktop | `SACLockScreenImmediate` / `pmset` + Dual Watchdog | `loginctl lock-session` + Dual Watchdog | `loginctl lock-session` + Dual Watchdog |
 | **Theme-Synced Titlebar** | DWM Dark Mode + Caption RGB | `NSAppearance` + Transparent Titlebar | `_GTK_THEME_VARIANT` | Native compositor chrome |
 | **Launch at Login** | `HKCU\...\Run` | `~/Library/LaunchAgents/io.veil-rs.veil.plist` | `~/.config/autostart/veil.desktop` | `~/.config/autostart/veil.desktop` |
 
-> **Tip for macOS Remote Desktop power users:** If you want a separate desktop for Remote Desktop while keeping your physical monitor locked, pair a virtual display (e.g., BetterDisplay) with Veil's per-monitor `lock_monitors` setting so Veil locks only the physical display.
+> **Why Windows has Ghost Lock while macOS & Ubuntu focus on Zero-Permission Panels + Ambient Display + Native OS Lock:** Only Windows DWM enforces kernel-level client capture exclusion (`WDA_EXCLUDEFROMCAPTURE`) paired with hardware-vs-injected input splitting. Rather than fighting macOS TCC permissions or trapping Remote Desktop users behind an imperfect software lock, Veil on macOS & Ubuntu gives you zero-permission **Multi-Instance Panels**, a frictionless **`Esc`-to-exit Ambient Status Display**, and one-click **`Lock OS + Keep Agents Awake`** using each OS's own hardware-grade lock screen.
 
 ### 2. Two Orthogonal Composable Primitives (`Lock Screen` & Multi-Instance `Panels`)
 Both primitives share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`) renderer, themes, floating hover scrollbars, and plugins**:

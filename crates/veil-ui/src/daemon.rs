@@ -114,6 +114,7 @@ enum Message {
     #[cfg(target_os = "macos")]
     TrayPoll,
     OverlayFrame,
+    ExitAmbientDisplay,
     WindowOpened(window::Id),
     WindowConfigured(window::Id),
     WindowCloseRequested(window::Id),
@@ -523,7 +524,34 @@ impl VeilDaemon {
             .windows
             .values()
             .any(|r| matches!(r, WindowRole::RemoteUnlock));
-        if self.locked && !input_gate_active && !has_remote_unlock {
+        if self.locked && !self.supports_security_lock() {
+            if self.lock_blacked_out {
+                subs.push(iced::event::listen_with(|ev, _status, _win| match ev {
+                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                        ..
+                    }) => Some(Message::ExitAmbientDisplay),
+                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+                    | iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+                    | iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => {
+                        Some(Message::PhysicalKey(PhysicalKeyEvent::PhysicalActivity))
+                    }
+                    _ => None,
+                }));
+            } else {
+                subs.push(iced::event::listen_with(|ev, _status, _win| match ev {
+                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                        key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                        ..
+                    }) => Some(Message::ExitAmbientDisplay),
+                    iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. })
+                    | iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => {
+                        Some(Message::PhysicalKey(PhysicalKeyEvent::PhysicalActivity))
+                    }
+                    _ => None,
+                }));
+            }
+        } else if self.locked && !input_gate_active && !has_remote_unlock {
             subs.push(iced::event::listen_with(|ev, _status, _win| {
                 let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, text, .. }) = ev
                 else {
@@ -562,6 +590,17 @@ impl VeilDaemon {
                 self.hub
                     .dispatch_plugin_ui_action(plugin_id, action, serde_json::json!({}));
                 Task::none()
+            }
+            Message::SurfaceUi(SurfaceUiEvent::ExitAmbientDisplay)
+            | Message::ExitAmbientDisplay => {
+                if self.locked && !self.supports_security_lock() {
+                    self.exit_lock_with_intent(None)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::SurfaceUi(SurfaceUiEvent::SystemLockWithAwake) => {
+                self.engage_native_os_lock_with_awake()
             }
             Message::RemoteUnlockInputChanged(s) => {
                 self.remote_unlock_input = s;
@@ -832,6 +871,10 @@ impl VeilDaemon {
                     self.remote_unlock_is_error = false;
                     window::close(id)
                 }
+                Some(WindowRole::Surface {
+                    surface: SurfaceKind::Lock,
+                    ..
+                }) if !self.supports_security_lock() => self.exit_lock_with_intent(None),
                 _ => Task::none(),
             },
             Message::WindowClosed(id) => {
@@ -846,8 +889,14 @@ impl VeilDaemon {
                         })
                     )
                 {
-                    warn!("lock window closed unexpectedly while locked — triggering hard lock");
-                    let _ = self.backend.trigger_system_hard_lock();
+                    if self.supports_security_lock() {
+                        warn!(
+                            "lock window closed unexpectedly while locked — triggering hard lock"
+                        );
+                        let _ = self.backend.trigger_system_hard_lock();
+                    } else {
+                        return self.exit_lock_with_intent(None);
+                    }
                 }
                 Task::none()
             }
@@ -1456,7 +1505,15 @@ impl VeilDaemon {
                 self.last_unlocked_at = Instant::now();
                 let _ = self.config.save(&self.config_path);
                 let msg = if mins == 0 {
-                    "Idle Auto-Lock disabled".into()
+                    if self.supports_security_lock() {
+                        "Idle Auto-Lock disabled".into()
+                    } else {
+                        "Idle Auto-Display disabled".into()
+                    }
+                } else if !self.supports_security_lock() {
+                    format!(
+                        "Idle Auto-Display enabled: opens Ambient Display after {mins} min idle"
+                    )
                 } else if self.config.security.password_hash.is_none() {
                     format!(
                         "Idle Auto-Lock set to {mins} min (set a password in Security tab to activate)"
@@ -1868,7 +1925,7 @@ impl VeilDaemon {
                             let _ = self.config.save(&self.config_path);
                             self.manager_form.notice = Some((
                                 if enabled {
-                                    "Enabled automatic startup on Windows login".into()
+                                    "Enabled automatic startup on login".into()
                                 } else {
                                     "Disabled automatic startup".into()
                                 },
@@ -2172,6 +2229,7 @@ impl VeilDaemon {
                 Task::none()
             }
             ManagerAction::EngageRealLock(mode) => self.enter_lock(mode),
+            ManagerAction::SystemLockWithAwake => self.engage_native_os_lock_with_awake(),
             ManagerAction::PushDemoData => {
                 seed_demo_data(&self.hub);
                 self.refresh_cached_state();
@@ -3276,8 +3334,13 @@ impl VeilDaemon {
                 Task::none()
             }
             HubEvent::LockRequested { mode } => self.enter_lock(mode),
+            HubEvent::SystemLockRequested => self.engage_native_os_lock_with_awake(),
             HubEvent::UnlockRequested { password } => {
-                self.attempt_unlock_with_intent(&password, None)
+                if !self.supports_security_lock() {
+                    self.exit_lock_with_intent(None)
+                } else {
+                    self.attempt_unlock_with_intent(&password, None)
+                }
             }
             HubEvent::RemoteUnlockRequested { intent } => self.open_remote_unlock_window(intent),
             HubEvent::OpenManagerRequested => {
@@ -3300,6 +3363,8 @@ impl VeilDaemon {
             HubEvent::PreviewLockRequested => {
                 if !self.locked {
                     self.open_lock_preview_window(true)
+                } else if !self.supports_security_lock() {
+                    self.exit_lock_with_intent(None)
                 } else {
                     self.open_remote_unlock_window(UnlockIntent::UnlockOnly)
                 }
@@ -3508,7 +3573,8 @@ impl VeilDaemon {
             self.lock_blacked_out =
                 should_lock_screen_blackout(&self.config.display, idle_secs, timed_wake_active);
 
-            if self.config.security.fallback_lock_on_secure_desktop {
+            if self.supports_security_lock() && self.config.security.fallback_lock_on_secure_desktop
+            {
                 if self.backend.is_secure_desktop_active() {
                     if !self.secure_desktop_seen {
                         self.secure_desktop_seen = true;
@@ -3528,11 +3594,11 @@ impl VeilDaemon {
                 .as_secs();
             let effective_idle = os_idle.min(since_unlock);
             if effective_idle >= self.config.general.idle_auto_lock_secs
-                && self.config.security.password_hash.is_some()
+                && (!self.supports_security_lock() || self.config.security.password_hash.is_some())
             {
                 info!(
                     idle = effective_idle,
-                    "idle threshold reached — engaging Veil soft lock"
+                    "idle threshold reached — engaging Veil surface"
                 );
                 return self.enter_lock(self.config.general.default_lock_mode);
             }
@@ -3708,17 +3774,129 @@ impl VeilDaemon {
                 },
             );
             tasks.push(task.map(Message::WindowOpened));
-            // On Linux Wayland (no bottom-layer / X11 EWMH full-screen hints), request native
-            // compositor Fullscreen so the Lock surface covers GNOME top bar and Ubuntu Dock.
-            if cfg!(target_os = "linux") && !self.snapshot.status.capabilities.panel_bottom_layer {
-                tasks.push(window::set_mode(id, window::Mode::Fullscreen));
-            }
         }
 
         Task::batch(tasks)
     }
 
+    fn supports_security_lock(&self) -> bool {
+        self.snapshot.status.capabilities.ghost_capture_exclusion
+    }
+
+    fn engage_native_os_lock_with_awake(&mut self) -> Task<Message> {
+        let exit_task = if self.locked && !self.supports_security_lock() {
+            self.exit_lock_with_intent(None)
+        } else {
+            Task::none()
+        };
+
+        // Keep CPU & network awake while letting the OS lock the display hardware securely.
+        let _ = self.backend.set_keep_awake(true, false);
+        self.hub.set_keep_awake(true);
+        self.hub.push_log(LogEntry {
+            timestamp: Utc::now(),
+            source: "veil".into(),
+            level: LogLevel::Info,
+            message: "Keep-Awake armed (CPU & network active) · engaging native OS lock".into(),
+        });
+        self.refresh_cached_state();
+
+        if let Err(err) = self.backend.trigger_system_hard_lock() {
+            warn!(%err, "failed to trigger native OS lock");
+            self.manager_form.notice = Some((format!("Native OS lock failed: {err}"), true));
+        }
+        exit_task
+    }
+
     fn enter_lock(&mut self, mode: LockMode) -> Task<Message> {
+        if !self.supports_security_lock() {
+            // macOS & Ubuntu Linux: Zero-permission Ambient Status Display (instant Esc exit,
+            // no password required, no global input grab, no watchdog lockout risk).
+            if self.locked {
+                return self.exit_lock_with_intent(None);
+            }
+
+            let _ = self
+                .backend
+                .set_keep_awake(true, self.config.general.keep_awake_display);
+            self.backend.activate_app();
+
+            let drained: Vec<(window::Id, WindowRole)> = self.windows.drain().collect();
+            let mut tasks = Vec::with_capacity(drained.len());
+            for (id, role) in drained {
+                self.cleanup_window_geometry(id, Some(&role));
+                tasks.push(window::close(id));
+            }
+
+            let monitors = self.backend.list_monitors();
+            self.monitors = monitors.clone();
+            self.hub.set_monitors(monitors.len());
+            self.locked = true;
+            self.lock_mode = LockMode::Strict;
+            self.last_physical_activity = Instant::now();
+            self.lock_blacked_out = false;
+            self.timed_wake_until = None;
+            self.last_attention_count = self.snapshot.status.attention_count;
+            self.password_buf.clear();
+            self.auth_gate.reset();
+            self.secure_desktop_seen = false;
+            self.feedback = "Ambient Status Display · Press Esc or click Exit to return".into();
+            self.feedback_is_error = false;
+            self.hub.set_locked(true, LockMode::Strict, false);
+            self.hub.push_log(LogEntry {
+                timestamp: Utc::now(),
+                source: "veil".into(),
+                level: LogLevel::Info,
+                message: format!(
+                    "Entered Ambient Status Display across {} monitor(s)",
+                    monitors.len()
+                ),
+            });
+            self.refresh_cached_state();
+
+            for monitor in monitors {
+                let is_primary = monitor.is_primary;
+                let logical = logical_monitor_rect(&monitor);
+                let settings = window::Settings {
+                    size: Size::new(logical.width as f32, logical.height as f32),
+                    position: window::Position::Specific(Point::new(
+                        logical.x as f32,
+                        logical.y as f32,
+                    )),
+                    decorations: false,
+                    transparent: true,
+                    resizable: false,
+                    level: window::Level::AlwaysOnTop,
+                    exit_on_close_request: false,
+                    platform_specific: overlay_platform_specific(),
+                    ..Default::default()
+                };
+
+                let (id, task) = window::open(settings);
+                self.window_geometries.insert(id, GeometryCollector::new());
+                self.windows.insert(
+                    id,
+                    WindowRole::Surface {
+                        surface: SurfaceKind::Lock,
+                        instance_id: None,
+                        monitor,
+                        policy: SurfaceWindowPolicy::lock(LockMode::Strict),
+                    },
+                );
+                tasks.push(task.map(Message::WindowOpened));
+                if is_primary {
+                    tasks.push(window::gain_focus(id));
+                }
+                if cfg!(target_os = "linux")
+                    && !self.snapshot.status.capabilities.panel_bottom_layer
+                {
+                    tasks.push(window::set_mode(id, window::Mode::Fullscreen));
+                }
+            }
+
+            return Task::batch(tasks);
+        }
+
         if self.locked {
             return Task::none();
         }
@@ -3981,7 +4159,11 @@ impl VeilDaemon {
             timestamp: Utc::now(),
             source: "veil".into(),
             level: LogLevel::Success,
-            message: "Workspace unlocked".into(),
+            message: if self.supports_security_lock() {
+                "Workspace unlocked".into()
+            } else {
+                "Exited Ambient Status Display".into()
+            },
         });
         self.refresh_cached_state();
 
@@ -4014,6 +4196,10 @@ impl VeilDaemon {
                     self.perform_shutdown()
                 }
             };
+        }
+
+        if !self.supports_security_lock() {
+            return self.exit_lock_with_intent(Some(intent));
         }
 
         self.backend.activate_app();

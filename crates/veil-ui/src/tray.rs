@@ -73,6 +73,7 @@ struct TrayMenuIds {
     preview_lock: Option<MenuId>,
     lock_ghost: Option<MenuId>,
     lock_strict: Option<MenuId>,
+    system_lock: Option<MenuId>,
     panel_toggles: Vec<(MenuId, String)>,
     toggle_all_panels: Option<MenuId>,
     toggle_awake: Option<MenuId>,
@@ -102,36 +103,74 @@ fn build_tray_menu(
 ) -> (Menu, TrayMenuIds, String) {
     let menu = Menu::new();
     if locked {
-        let mode_label = match lock_mode {
-            LockMode::Ghost => "Ghost Mode",
-            LockMode::Strict => "Strict Mode",
-        };
-        let status_item = MenuItem::new(format!("[LOCKED] {mode_label} Active"), false, None);
-        let item_unlock_now = MenuItem::new("Unlock Veil (Enter Password)...", true, None);
-        let item_open_manager = MenuItem::new("Open Control Center (Unlock First)", true, None);
-        let item_quit = MenuItem::new("Quit Veil (Unlock First)", true, None);
+        #[cfg(target_os = "macos")]
+        {
+            let _ = lock_mode;
+            let status_item = MenuItem::new("[AMBIENT] Status Display Active", false, None);
+            let item_exit_display = MenuItem::new("Exit Ambient Display", true, None);
+            let item_system_lock = MenuItem::new("Lock OS + Keep Agents Awake", true, None);
+            let item_open_manager = MenuItem::new("Open Veil Control Center", true, None);
+            let item_quit = MenuItem::new("Quit Veil", true, None);
 
-        let _ = menu.append(&status_item);
-        let _ = menu.append(&item_unlock_now);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&item_open_manager);
-        let _ = menu.append(&item_quit);
+            let _ = menu.append(&status_item);
+            let _ = menu.append(&item_exit_display);
+            let _ = menu.append(&item_system_lock);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&item_open_manager);
+            let _ = menu.append(&item_quit);
 
-        let ids = TrayMenuIds {
-            setup_permissions: None,
-            unlock_now: Some(item_unlock_now.id().clone()),
-            open_manager: item_open_manager.id().clone(),
-            preview_lock: None,
-            lock_ghost: None,
-            lock_strict: None,
-            panel_toggles: Vec::new(),
-            toggle_all_panels: None,
-            toggle_awake: None,
-            reload: None,
-            quit: item_quit.id().clone(),
-        };
-        let tooltip = format!("Veil · LOCKED ({mode_label}) · Click to Unlock");
-        return (menu, ids, tooltip);
+            let ids = TrayMenuIds {
+                setup_permissions: None,
+                unlock_now: Some(item_exit_display.id().clone()),
+                open_manager: item_open_manager.id().clone(),
+                preview_lock: None,
+                lock_ghost: None,
+                lock_strict: None,
+                system_lock: Some(item_system_lock.id().clone()),
+                panel_toggles: Vec::new(),
+                toggle_all_panels: None,
+                toggle_awake: None,
+                reload: None,
+                quit: item_quit.id().clone(),
+            };
+            let tooltip = "Veil · Ambient Display Active · Click for Menu".to_string();
+            return (menu, ids, tooltip);
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let mode_label = match lock_mode {
+                LockMode::Ghost => "Ghost Mode",
+                LockMode::Strict => "Strict Mode",
+            };
+            let status_item = MenuItem::new(format!("[LOCKED] {mode_label} Active"), false, None);
+            let item_unlock_now = MenuItem::new("Unlock Veil (Enter Password)...", true, None);
+            let item_open_manager = MenuItem::new("Open Control Center (Unlock First)", true, None);
+            let item_quit = MenuItem::new("Quit Veil (Unlock First)", true, None);
+
+            let _ = menu.append(&status_item);
+            let _ = menu.append(&item_unlock_now);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&item_open_manager);
+            let _ = menu.append(&item_quit);
+
+            let ids = TrayMenuIds {
+                setup_permissions: None,
+                unlock_now: Some(item_unlock_now.id().clone()),
+                open_manager: item_open_manager.id().clone(),
+                preview_lock: None,
+                lock_ghost: None,
+                lock_strict: None,
+                system_lock: None,
+                panel_toggles: Vec::new(),
+                toggle_all_panels: None,
+                toggle_awake: None,
+                reload: None,
+                quit: item_quit.id().clone(),
+            };
+            let tooltip = format!("Veil · LOCKED ({mode_label}) · Click to Unlock");
+            return (menu, ids, tooltip);
+        }
     }
 
     let setup_permissions = if permissions_missing {
@@ -145,9 +184,12 @@ fn build_tray_menu(
     };
 
     let item_open_manager = MenuItem::new("Open Veil Control Center", true, None);
-    let item_preview_lock = MenuItem::new("Safe Preview Lock Screen", true, None);
     #[cfg(target_os = "windows")]
-    let (lock_ghost_id, lock_strict_id) = {
+    let item_preview_lock = MenuItem::new("Safe Preview Lock Screen", true, None);
+    #[cfg(target_os = "macos")]
+    let item_preview_lock = MenuItem::new("Ambient Display Preview", true, None);
+    #[cfg(target_os = "windows")]
+    let (lock_ghost_id, lock_strict_id, system_lock_id) = {
         let item_lock_ghost = MenuItem::new("Lock Screen (Ghost Mode)", true, None);
         let item_lock_strict = MenuItem::new("Lock Screen (Strict Mode)", true, None);
         let _ = menu.append(&item_open_manager);
@@ -159,25 +201,24 @@ fn build_tray_menu(
         (
             Some(item_lock_ghost.id().clone()),
             Some(item_lock_strict.id().clone()),
+            None,
         )
     };
     #[cfg(target_os = "macos")]
-    let (lock_ghost_id, lock_strict_id) = {
-        let item_lock = MenuItem::new(
-            if permissions_missing {
-                "Lock Screen · Setup Needed"
-            } else {
-                "Lock Screen"
-            },
-            true,
-            None,
-        );
+    let (lock_ghost_id, lock_strict_id, system_lock_id) = {
+        let item_ambient = MenuItem::new("Enter Ambient Display", true, None);
+        let item_system_lock = MenuItem::new("Lock OS + Keep Agents Awake", true, None);
         let _ = menu.append(&item_open_manager);
         let _ = menu.append(&item_preview_lock);
         let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&item_lock);
+        let _ = menu.append(&item_ambient);
+        let _ = menu.append(&item_system_lock);
         let _ = menu.append(&PredefinedMenuItem::separator());
-        (None, Some(item_lock.id().clone()))
+        (
+            None,
+            Some(item_ambient.id().clone()),
+            Some(item_system_lock.id().clone()),
+        )
     };
     let item_toggle_awake = MenuItem::new("Toggle Keep Awake", true, None);
     let item_reload = MenuItem::new(escape_menu_label("Reload Config & Theme"), true, None);
@@ -226,6 +267,7 @@ fn build_tray_menu(
         preview_lock: Some(item_preview_lock.id().clone()),
         lock_ghost: lock_ghost_id,
         lock_strict: lock_strict_id,
+        system_lock: system_lock_id,
         panel_toggles,
         toggle_all_panels,
         toggle_awake: Some(item_toggle_awake.id().clone()),
@@ -265,6 +307,8 @@ fn handle_menu_event(ev_id: &MenuId, ids: &TrayMenuIds, hub: &StateHub) -> bool 
         hub.emit(HubEvent::LockRequested {
             mode: LockMode::Strict,
         });
+    } else if ids.system_lock.as_ref().is_some_and(|id| id == ev_id) {
+        hub.emit(HubEvent::SystemLockRequested);
     } else if let Some((_, panel_id)) = ids.panel_toggles.iter().find(|(mid, _)| mid == ev_id) {
         hub.toggle_panel(panel_id);
     } else if ids.toggle_all_panels.as_ref().is_some_and(|id| id == ev_id) {
@@ -670,7 +714,7 @@ impl ksni::Tray for LinuxVeilTray {
 
     fn title(&self) -> String {
         if self.locked {
-            "Veil (LOCKED)".into()
+            "Veil (Ambient Display)".into()
         } else {
             "Veil".into()
         }
@@ -697,19 +741,15 @@ impl ksni::Tray for LinuxVeilTray {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
         if self.locked {
-            let mode_label = match self.lock_mode {
-                LockMode::Ghost => "Ghost Mode",
-                LockMode::Strict => "Strict Mode",
-            };
             return vec![
                 StandardItem {
-                    label: format!("[LOCKED] {mode_label} Active"),
+                    label: "[AMBIENT] Status Display Active".into(),
                     enabled: false,
                     ..Default::default()
                 }
                 .into(),
                 StandardItem {
-                    label: "Unlock Veil (Enter Password)...".into(),
+                    label: "Exit Ambient Display".into(),
                     activate: Box::new(|this: &mut Self| {
                         this.hub.emit(HubEvent::RemoteUnlockRequested {
                             intent: UnlockIntent::UnlockOnly,
@@ -718,9 +758,17 @@ impl ksni::Tray for LinuxVeilTray {
                     ..Default::default()
                 }
                 .into(),
+                StandardItem {
+                    label: "Lock OS + Keep Agents Awake".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        this.hub.emit(HubEvent::SystemLockRequested);
+                    }),
+                    ..Default::default()
+                }
+                .into(),
                 ksni::MenuItem::Separator,
                 StandardItem {
-                    label: "Open Control Center (Unlock First)".into(),
+                    label: "Open Veil Control Center".into(),
                     activate: Box::new(|this: &mut Self| {
                         this.hub.emit(HubEvent::RemoteUnlockRequested {
                             intent: UnlockIntent::OpenManager,
@@ -730,7 +778,7 @@ impl ksni::Tray for LinuxVeilTray {
                 }
                 .into(),
                 StandardItem {
-                    label: "Quit Veil (Unlock First)".into(),
+                    label: "Quit Veil".into(),
                     activate: Box::new(|this: &mut Self| {
                         this.hub.emit(HubEvent::RemoteUnlockRequested {
                             intent: UnlockIntent::Quit,
@@ -752,7 +800,7 @@ impl ksni::Tray for LinuxVeilTray {
             }
             .into(),
             StandardItem {
-                label: "Safe Preview Lock Screen".into(),
+                label: "Ambient Display Preview".into(),
                 activate: Box::new(|this: &mut Self| {
                     this.hub.emit(HubEvent::PreviewLockRequested);
                 }),
@@ -761,11 +809,19 @@ impl ksni::Tray for LinuxVeilTray {
             .into(),
             ksni::MenuItem::Separator,
             StandardItem {
-                label: "Lock Screen".into(),
+                label: "Enter Ambient Display".into(),
                 activate: Box::new(|this: &mut Self| {
                     this.hub.emit(HubEvent::LockRequested {
                         mode: LockMode::Strict,
                     });
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Lock OS + Keep Agents Awake".into(),
+                activate: Box::new(|this: &mut Self| {
+                    this.hub.emit(HubEvent::SystemLockRequested);
                 }),
                 ..Default::default()
             }
@@ -1000,7 +1056,18 @@ fn dispatch_hotkey_event(
     hub: &StateHub,
     default_mode: LockMode,
 ) {
-    if ev.state != HotKeyState::Pressed || hub.is_locked() {
+    if ev.state != HotKeyState::Pressed {
+        return;
+    }
+    let locked = hub.is_locked();
+    if locked {
+        // On macOS & Ubuntu (Ambient Status Display, no security lock), let the primary hotkey
+        // toggle Ambient Display off cleanly. On Windows, ignore all global hotkeys while locked.
+        if !hub.status().capabilities.ghost_capture_exclusion
+            && bound.lock.is_some_and(|h| h.id() == ev.id)
+        {
+            hub.emit(HubEvent::LockRequested { mode: default_mode });
+        }
         return;
     }
     if bound.lock.is_some_and(|h| h.id() == ev.id) {

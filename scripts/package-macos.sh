@@ -110,10 +110,6 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
-  <key>NSAccessibilityUsageDescription</key>
-  <string>Veil uses macOS Accessibility to intercept physical keyboard/mouse input during Ghost Lock while letting Computer-Use AI agents continue working.</string>
-  <key>NSInputMonitoringUsageDescription</key>
-  <string>Veil monitors physical keyboard input while locked so you can unlock with your password without leaking keystrokes to underlying windows.</string>
 </dict>
 </plist>
 EOF
@@ -151,8 +147,8 @@ stage_plugin "cyber-stage"    "" "layouts"
 cp -R "$REPO_ROOT/integrations" "$APP/Contents/Resources/integrations"
 rm -f "$APP/Contents/Resources/integrations/test-hooks.mjs"
 
-# Apply coherent ad-hoc bundle code signature so macOS TCC (Accessibility / Input Monitoring)
-# can reliably identify and bind permissions to io.veil-rs.veil.
+# Apply coherent ad-hoc bundle code signature so macOS LaunchServices & Gatekeepe
+# treat Veil.app and its bundled plugins as a clean, valid application bundle.
 if command -v codesign >/dev/null 2>&1; then
   echo "Signing bundled plugins and Veil.app (ad-hoc bundle signature)..."
   for bin in "$APP/Contents/Resources/plugins"/*/*; do

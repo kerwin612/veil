@@ -79,6 +79,7 @@ pub enum HubEvent {
     OpenManagerRequested,
     PermissionSetupRequested,
     PreviewLockRequested,
+    SystemLockRequested,
     PanelsChanged,
     PanelEditToggled {
         id: String,
