@@ -5,12 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Cross-platform OS guard abstraction and Windows Ghost Overlay implementation for Veil."
+description = "Cross-platform OS guard abstraction and native Windows / macOS / Ubuntu Linux backends for Veil."
 
 [lints]
 workspace = true
 
 [dependencies]
+png.workspace = true
 raw-window-handle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -19,3 +20,10 @@ veil-protocol.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+objc2 = "0.6"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["randr", "shape", "screensaver"] }

@@ -26,11 +26,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install Linux GUI dependencies
+      - name: Install Ubuntu Linux build dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libxkbcommon-dev
+          sudo apt-get install -y libxdo-dev libxkbcommon-dev
 
       - name: Check formatting
         run: cargo fmt --all -- --check

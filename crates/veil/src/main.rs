@@ -722,13 +722,19 @@ fn collect_plugin_dirs(config_path: &Path, cfg: &VeilConfig) -> Vec<PathBuf> {
     for extra in &cfg.plugins.extra_dirs {
         dirs.push(PathBuf::from(extra));
     }
-    // Also discover sibling `plugins/` folder next to executable or repo root (`../../plugins`).
+    // Also discover sibling `plugins/` folder next to executable, macOS `.app/Contents/Resources/plugins`,
+    // or repo root (`../../plugins`).
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         let sibling = dir.join("plugins");
         if sibling.is_dir() {
             dirs.push(sibling);
+        }
+        if let Some(resources_plugins) = dir.parent().map(|p| p.join("Resources").join("plugins"))
+            && resources_plugins.is_dir()
+        {
+            dirs.push(resources_plugins);
         }
         if let Some(repo_root) = dir.parent().and_then(|p| p.parent()) {
             let bundled = repo_root.join("plugins");

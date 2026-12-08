@@ -11,30 +11,94 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Portable Windows Release (x86_64)
+    name: Build Windows (x86_64)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install Rust stable toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Build release workspace (daemon + official plugins)
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release workspace
         run: cargo build --release --workspace
-
-      - name: Stage self-contained portable bundle
+      - name: Stage portable Windows bundle
         shell: pwsh
         run: |
-          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.1.0-dev" }
+          $tag = if ($env:GITHUB_REF_NAME -match '^v') { $env:GITHUB_REF_NAME } else { "v0.4.0-dev" }
           .\scripts\package-windows.ps1 -Version $tag -SkipBuild
-          Get-ChildItem dist/
+          Move-Item -Force dist/SHA256SUMS.txt dist/SHA256SUMS-windows-x86_64.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS-*.txt
 
+  build-macos:
+    name: Build macOS (Apple Silicon & Intel)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Build and stage macOS arm64 & x86_64 Veil.app bundles
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then TAG="v0.4.0-dev"; fi
+          chmod +x scripts/package-macos.sh
+          ./scripts/package-macos.sh --version "$TAG" --arch arm64 --target aarch64-apple-darwin
+          ./scripts/package-macos.sh --version "$TAG" --arch x86_64 --target x86_64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS-*.txt
+
+  build-linux:
+    name: Build Ubuntu Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Ubuntu Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxdo-dev libxkbcommon-dev
+      - name: Build and stage Ubuntu Linux bundle
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then TAG="v0.4.0-dev"; fi
+          chmod +x scripts/package-linux.sh
+          ./scripts/package-linux.sh --version "$TAG" --arch x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS-*.txt
+
+  publish-release:
+    name: Publish Multi-Platform Release
+    needs: [build-windows, build-macos, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+      - name: Combine unified SHA256SUMS.txt
+        run: |
+          cd release-artifacts
+          cat SHA256SUMS-*.txt | sort -k2 > SHA256SUMS.txt
+          rm -f SHA256SUMS-*.txt
+          ls -lh
+          cat SHA256SUMS.txt
       - name: Upload Release Assets
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           name: ${{ github.ref_name }}
           generate_release_notes: true
           files: |
-            dist/*.zip
-            dist/SHA256SUMS.txt
+            release-artifacts/*.zip
+            release-artifacts/*.tar.gz
+            release-artifacts/SHA256SUMS.txt

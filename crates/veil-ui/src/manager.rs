@@ -18,7 +18,7 @@ use veil_core::{
     BUILTIN_LOCK_DEFAULT, BUILTIN_PANEL_DEFAULT, ScreenCareMode, SurfaceModuleConfig, VeilConfig,
     VeilTheme,
 };
-use veil_platform::MonitorRect;
+use veil_platform::{MonitorRect, PlatformPermissionStatus};
 use veil_protocol::{
     ActiveLayoutsDto, AgentStatus, DashboardSnapshot, HotkeyStatusDto, LayoutSummaryDto, LockMode,
     LogLevel, ModuleSummaryDto, MonitorRole, OverlaySummaryDto, PanelPromoteTrigger,
@@ -219,6 +219,7 @@ pub enum ManagerAction {
     ClearDemoData,
     ClearCompletedAgents,
     ClearLogs,
+    OpenPermissionSettings,
     DismissNotice,
     Noop,
 }
@@ -321,6 +322,7 @@ pub struct ManagerViewData<'a> {
     pub panels: &'a [PanelRuntimeDto],
     pub plugins: &'a [PluginStatusDto],
     pub hotkey_status: &'a HotkeyStatusDto,
+    pub permissions: &'a PlatformPermissionStatus,
     pub has_demo_data: bool,
     pub config_path: &'a str,
 }
@@ -726,11 +728,20 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let lock_status_color = if password_set { pal.success } else { pal.warn };
-    let lock_status_label = if password_set {
+    let caps = &data.snapshot.status.capabilities;
+    let lock_status_color = if !password_set || !data.permissions.all_granted {
+        pal.warn
+    } else {
+        pal.success
+    };
+    let lock_status_label = if !password_set {
+        "Set Password First"
+    } else if !data.permissions.all_granted {
+        "Permission Required"
+    } else if caps.ghost_capture_exclusion {
         "Ghost Mode Ready"
     } else {
-        "Set Password First"
+        "Soft Lock Ready"
     };
     let display_count_label = if data.monitors.len() == 1 {
         "1 display".to_string()
@@ -3227,73 +3238,111 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         18.0,
     );
 
-    let startup_and_guards = card(
-        column![
-            text("STARTUP & SYSTEM GUARDS")
-                .size(11)
-                .font(FONT_SEMIBOLD)
-                .color(pal.text_muted),
-            space().height(10),
-            setting_row(
-                "Launch on Windows Startup",
-                "Starts Veil silently in the tray on sign-in (current user, no admin rights needed).",
-                styled_toggler(
-                    data.config.general.launch_at_startup,
-                    pal,
-                    ManagerAction::ToggleLaunchAtStartup,
-                ),
+    let caps = &data.snapshot.status.capabilities;
+    let (startup_title, startup_desc, awake_desc, watchdog_desc) = match caps.platform.as_str() {
+        "macos" => (
+            "Launch at macOS Login",
+            "Installs a user LaunchAgent (~/Library/LaunchAgents) to start Veil silently in the Menu Bar.",
+            "Holds an IOKit IOPMAssertion to prevent macOS sleep & idle lock while agents work.",
+            "Triggers macOS Lock Screen (⌘⌃Q) in <1ms if Veil crashes or is killed while locked.",
+        ),
+        "linux" => (
+            "Launch on Desktop Login",
+            "Writes ~/.config/autostart/veil.desktop to start Veil silently in the Ubuntu tray on login.",
+            "Uses systemd-inhibit to prevent Ubuntu sleep & idle screen lock while agents work.",
+            "Triggers `loginctl lock-session` in <1ms if Veil crashes or is killed while locked.",
+        ),
+        _ => (
+            "Launch on Windows Startup",
+            "Starts Veil silently in the tray on sign-in (current user, no admin rights needed).",
+            "Prevents Windows sleep & idle lock so CLI and Computer-Use agents never stall.",
+            "Triggers Windows Win+L in <1ms if Veil crashes or is killed while locked.",
+        ),
+    };
+
+    let mut guards_col = column![
+        text("STARTUP & SYSTEM GUARDS")
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text_muted),
+        space().height(10),
+        setting_row(
+            startup_title,
+            startup_desc,
+            styled_toggler(
+                data.config.general.launch_at_startup,
                 pal,
+                ManagerAction::ToggleLaunchAtStartup,
             ),
-            hairline(pal),
-            setting_row(
-                "Open Control Center on Launch",
-                "Turn OFF to start minimized directly into the system tray.",
-                styled_toggler(
-                    data.config.general.open_manager_on_start,
-                    pal,
-                    ManagerAction::ToggleOpenManagerOnStart,
-                ),
+            pal,
+        ),
+        hairline(pal),
+        setting_row(
+            "Open Control Center on Launch",
+            "Turn OFF to start minimized directly into the system tray.",
+            styled_toggler(
+                data.config.general.open_manager_on_start,
                 pal,
+                ManagerAction::ToggleOpenManagerOnStart,
             ),
-            hairline(pal),
-            setting_row(
-                "Keep Workstation Awake",
-                "Prevents Windows sleep & idle lock so CLI and Computer-Use agents never stall.",
-                styled_toggler(
-                    data.snapshot.status.keep_awake,
-                    pal,
-                    ManagerAction::ToggleKeepAwake,
-                ),
+            pal,
+        ),
+        hairline(pal),
+        setting_row(
+            "Keep Workstation Awake",
+            awake_desc,
+            styled_toggler(
+                data.snapshot.status.keep_awake,
                 pal,
+                ManagerAction::ToggleKeepAwake,
             ),
-            hairline(pal),
-            setting_row(
-                "Dual-Process Watchdog Fallback",
-                "Triggers Windows Win+L in <1ms if Veil crashes or is killed while locked.",
-                styled_toggler(
-                    data.config.security.fallback_lock_on_kill,
-                    pal,
-                    ManagerAction::ToggleWatchdogFallback,
-                ),
+            pal,
+        ),
+        hairline(pal),
+        setting_row(
+            "Dual-Process Watchdog Fallback",
+            watchdog_desc,
+            styled_toggler(
+                data.config.security.fallback_lock_on_kill,
                 pal,
+                ManagerAction::ToggleWatchdogFallback,
             ),
-            hairline(pal),
-            setting_row(
-                "Ctrl+Alt+Del Secure Desktop Escalation",
-                "Escalates immediately to OS Win+L if someone opens the Secure Desktop while locked.",
-                styled_toggler(
-                    data.config.security.fallback_lock_on_secure_desktop,
-                    pal,
-                    ManagerAction::ToggleSecureDesktopFallback,
-                ),
+            pal,
+        ),
+    ]
+    .spacing(12);
+
+    if caps.secure_desktop_detection {
+        guards_col = guards_col.push(hairline(pal)).push(setting_row(
+            "Ctrl+Alt+Del Secure Desktop Escalation",
+            "Escalates immediately to OS Win+L if someone opens the Secure Desktop while locked.",
+            styled_toggler(
+                data.config.security.fallback_lock_on_secure_desktop,
                 pal,
+                ManagerAction::ToggleSecureDesktopFallback,
             ),
-        ]
-        .spacing(12)
-        .into(),
-        pal,
-        18.0,
-    );
+            pal,
+        ));
+    }
+
+    if !data.permissions.all_granted {
+        let guidance = data.permissions.guidance.as_deref().unwrap_or(
+            "Grant OS Accessibility & Input Monitoring permissions so Veil can intercept physical input during Lock Screen.",
+        );
+        guards_col = guards_col.push(hairline(pal)).push(setting_row(
+            "OS Privacy Permissions",
+            guidance,
+            styled_button(
+                "Open System Settings",
+                ButtonTone::Tinted(pal.warn),
+                pal,
+                ManagerAction::OpenPermissionSettings,
+            ),
+            pal,
+        ));
+    }
+
+    let startup_and_guards = card(guards_col.into(), pal, 18.0);
 
     let hk = data.hotkey_status;
     let hotkeys_card = card(

@@ -4,6 +4,28 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
+### Added
+- **Native macOS Support (`arm64` Apple Silicon & `x86_64` Intel)**:
+  - Implemented `MacOsBackend` (`crates/veil-platform/src/macos_impl.rs`) via `objc2` AppKit + CoreGraphics / ApplicationServices / IOKit FFI:
+    - **Ghost Surface Windowing**: `NSWindow.setSharingType(NSWindowSharingNone)` capture exclusion, dynamic `NSWindowLevel` (`ScreenSaver` / `Floating` / `Normal` / `Desktop`), `ignoresMouseEvents` click-through, live `alphaValue`, cross-Space `NSWindowCollectionBehavior`, and no-focus-steal `orderFrontRegardless` / `orderBack:`.
+    - **Physical vs. Agent Input Splitting**: CoreGraphics `CGEventTap` separating kernel HID hardware events (`src_pid == 0`) from user-space Computer-Use Agent synthetic events, automatic timeout re-enable, and Unicode key translation.
+    - **Permission Diagnostics**: Live `AXIsProcessTrusted()` + `CGPreflightListenEventAccess()` inspection with a one-click **Open System Settings** button in Control Center (`Privacy & Security → Accessibility / Input Monitoring`).
+    - **Native Desktop Integration**: `IOPMAssertion` Keep-Awake & `IOPMAssertionDeclareUserActivity` display wake, `NSAppearance` (`Aqua` / `DarkAqua`) + transparent titlebar theme sync, `NSPasteboard` PNG clipboard copy, `~/Library/LaunchAgents/io.veil-rs.veil.plist` login auto-start, `SACLockScreenImmediate` instant hard lock (with `pmset displaysleepnow` fallback), and `Veil.app/Contents/Resources/plugins` auto-discovery.
+  - Implemented main-thread **`MainThreadTrayHost`** (`crates/veil-ui/src/tray.rs` & `daemon.rs`) polled inside `VeilDaemon` so AppKit `NSStatusItem` + `NSMenu` runs safely on the macOS main thread alongside `iced`/`winit`.
+- **Native Ubuntu Linux Support (`x86_64`, X11 & Wayland)**:
+  - Implemented `LinuxBackend` (`crates/veil-platform/src/linux_impl.rs`) with automatic X11 vs. Wayland session detection:
+    - **X11 (`x11rb`)**: XRandR multi-monitor enumeration, EWMH `_NET_WM_STATE` dynamic Z-order (`ABOVE` / `BELOW` / `STICKY` / `SKIP_TASKBAR` / `FULLSCREEN`), `_NET_WM_WINDOW_OPACITY`, XShape `SK::INPUT` true click-through panels, `_GTK_THEME_VARIANT` light/dark titlebar sync, live bounds/cursor queries, MIT-SCREEN-SAVER idle duration, and X11 keyboard grab lock gate.
+    - **Wayland**: Honest `PlatformCapabilitiesDto` reporting, clean non-blocking fallback paired with Iced keyboard unlock listener in `VeilDaemon`, and `wl-copy` PNG clipboard support.
+    - **Shared Ubuntu Desktop Integration**: `systemd-inhibit` RAII Keep-Awake, `org.freedesktop.ScreenSaver.SimulateUserActivity` display wake, `~/.config/autostart/veil.desktop` auto-start, `xdg-open`, and `loginctl lock-session` hard lock.
+  - Replaced GTK-based tray dependency on Linux with pure-Rust D-Bus **`StatusNotifierItem`** (`ksni 0.3`, zero GTK / `libayatana-appindicator3` dependency), working out of the box on both Ubuntu GNOME and KDE across X11 and Wayland.
+- **Cross-Platform Packaging, One-Line Installer & Multi-OS Release Pipeline**:
+  - Added `scripts/package-macos.sh` (native `Veil.app` bundle + `Info.plist` + bundled plugins & integrations), `scripts/package-linux.sh` (Ubuntu `.tar.gz` + `veil.desktop`), and unified `install.sh` (one-line curl installer for macOS `arm64`/`x86_64` & Ubuntu `x86_64` with SHA-256 verification and `--uninstall` / `--archive` offline mode).
+  - Upgraded `.github/workflows/release.yml` to build and publish all 4 native bundles (`windows-x86_64.zip`, `macos-arm64.tar.gz`, `macos-x86_64.tar.gz`, `linux-x86_64.tar.gz`) with a unified `SHA256SUMS.txt`, and simplified `.github/workflows/ci.yml` Ubuntu deps by removing GTK.
+- **Platform-Aware Control Center UX**:
+  - Control Center dynamically adapts labels for Windows, macOS, and Ubuntu Linux, hides Windows-only `Ctrl+Alt+Del Secure Desktop Escalation` on non-Windows platforms, displays macOS `Permission Required` guidance with `Open System Settings`, and honestly distinguishes `Ghost Mode Ready` vs. `Soft Lock Ready`.
+
 ## [0.3.2] - 2026-12-08
 
 ### Added

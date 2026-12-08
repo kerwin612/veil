@@ -5,7 +5,7 @@
 <h1 align="center">Veil</h1>
 
 <p align="center">
-  <strong>A pure-Rust Ghost-Surface runtime, AI Agent telemetry dashboard, and programmable Panel platform for Windows</strong><br/>
+  <strong>A pure-Rust Ghost-Surface runtime, AI Agent telemetry dashboard, and programmable Panel platform for Windows, macOS, and Ubuntu Linux</strong><br/>
   <em>Keep Claude Code, Codex CLI, Cursor, Gemini CLI, and Computer-Use Agents running uninterrupted behind a live GPU lock screen — while your Remote Desktop &amp; CUA stay 100% unobstructed.</em>
 </p>
 
@@ -60,22 +60,35 @@ Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Us
 
 ## Installation & Quick Start
 
-### Option A — One-Line Windows Install (Recommended, Zero Admin)
+### Option A — One-Line macOS & Ubuntu Linux Install (Recommended)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash
+```
+
+- **macOS (Apple Silicon `arm64` & Intel `x86_64`)**: Downloads the SHA-256 verified release tarball, installs native `/Applications/Veil.app` (with bundled `plugins/` & `integrations/`), and symlinks `~/.local/bin/veil` for CLI access.
+  - *First launch*: grant **Accessibility** & **Input Monitoring** in **System Settings → Privacy & Security** (Veil's Control Center shows a direct one-click button) so Ghost Lock can split physical HID input from Computer-Use Agent synthetic events.
+- **Ubuntu Linux (`x86_64`, X11 & Wayland)**: Installs into `~/.local/share/veil`, symlinks `~/.local/bin/veil`, and registers `~/.local/share/applications/veil.desktop`.
+- Run `curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --uninstall` anytime to remove cleanly (user config in `~/.config/veil` or `~/Library/Application Support/io.veil-rs.veil` is preserved).
+
+### Option B — One-Line Windows Install (Recommended, Zero Admin)
 
 ```powershell
 irm https://raw.githubusercontent.com/kerwin612/veil/main/install.ps1 | iex
 ```
 
-Downloads the latest verified GitHub Release (`SHA256SUMS.txt` checked), installs into `%LOCALAPPDATA%\Veil`, adds `veil` to your user `PATH`, and creates a Start Menu shortcut. Run `.\install.ps1 -Uninstall` anytime to remove cleanly (user config & third-party plugins in `%APPDATA%\veil-rs\veil` are preserved).
+Downloads the latest verified GitHub Release (`SHA256SUMS.txt` checked), installs into `%LOCALAPPDATA%\Veil`, adds `veil` to your user `PATH`, registers in Windows Installed Apps (zero admin), and creates a Start Menu shortcut. Run `.\install.ps1 -Uninstall` anytime to remove cleanly (user config & third-party plugins in `%APPDATA%\veil-rs\veil` are preserved).
 
-> **Offline / Proxy / Restricted CDN install:** If you downloaded the release ZIP manually (or are on a network where GitHub release-asset CDNs are blocked), pass `-ZipPath` directly to `install.ps1`:
-> ```powershell
-> .\install.ps1 -ZipPath .\veil-vX.Y.Z-windows-x86_64.zip
-> ```
+> **Offline / Proxy / Restricted CDN install:** If you downloaded the release archive manually, pass `-ZipPath` to `install.ps1` (Windows) or `--archive ./veil-....tar.gz` to `install.sh` (macOS / Ubuntu).
 
-### Option B — Portable ZIP Bundle (Zero-Install)
+### Option C — Portable Bundles (Zero-Install)
 
-Download `veil-vX.Y.Z-windows-x86_64.zip` from [GitHub Releases](https://github.com/kerwin612/veil/releases), extract to any folder, and double-click `veil.exe`. Every official plugin lives in its own self-contained `plugins/<id>/` folder (same format as community plugins — drag in to install, delete to remove):
+Download the archive for your OS from [GitHub Releases](https://github.com/kerwin612/veil/releases):
+- `veil-vX.Y.Z-windows-x86_64.zip` — extract and launch `veil.exe`
+- `veil-vX.Y.Z-macos-arm64.tar.gz` / `veil-vX.Y.Z-macos-x86_64.tar.gz` — drag `Veil.app` into `/Applications`
+- `veil-vX.Y.Z-linux-x86_64.tar.gz` — extract and run `./veil`
+
+Every official plugin lives in its own self-contained `plugins/<id>/` folder (same format as community plugins — drag in to install, delete to remove):
 
 ```text
 Veil/
@@ -92,7 +105,7 @@ Veil/
 └── integrations/                   # Official Agent-side push hooks (Claude Code, Codex, Gemini, Cursor, OpenCode)
 ```
 
-### Option C — 1-Line Setup Inside Your AI Coding Agent (Windows & WSL2)
+### Option D — 1-Line Setup Inside Your AI Coding Agent (Windows, macOS & Linux/WSL2)
 
 Paste **one prompt** directly into **Claude Code** (or see prompts for [Gemini CLI, Cursor, OpenCode, and Codex CLI](integrations/INSTALL_PROMPTS.md)):
 
@@ -106,7 +119,22 @@ Your coding agent will automatically download Veil, wire its own official hook i
 
 ## Core Capabilities
 
-### 1. Two Orthogonal Composable Primitives (`Lock Screen` & Multi-Instance `Panels`)
+### 1. Native Cross-Platform Capability Matrix
+
+Veil speaks directly to each OS's native windowing, power, tray, and input subsystems — never faking capabilities that a display server intentionally forbids:
+
+| Capability | Windows (Win32 + DWM) | macOS (AppKit + CoreGraphics + IOKit) | Ubuntu X11 (`x11rb` + D-Bus) | Ubuntu Wayland (`ksni` + systemd) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Capture Exclusion (Ghost Overlay)** | Full (`WDA_EXCLUDEFROMCAPTURE`) | Full (`NSWindowSharingNone`) | Soft Lock (X11 compositors lack OS exclusion) | Soft Lock (Wayland security model) |
+| **Physical vs. Agent Input Split** | Full (`WH_*_LL` `INJECTED` flag) | Full (`CGEventTap` HID vs. synthetic PID) | X11 keyboard grab lock gate | Focused-window keyboard unlock |
+| **Panel Z-Order & Click-Through** | Full (`Topmost`/`Normal`/`Bottom`, `WS_EX_TRANSPARENT`) | Full (`NSWindowLevel`, `ignoresMouseEvents`, all Spaces) | Full (EWMH `_NET_WM_STATE`, XShape `SK::INPUT`) | Standard compositor windows |
+| **Menu Bar / System Tray** | Win32 Tray (`tray-icon`) | Native macOS Menu Bar (main-thread `NSStatusItem`) | Pure-Rust D-Bus `StatusNotifierItem` (`ksni`, zero GTK) | Pure-Rust D-Bus `StatusNotifierItem` (`ksni`, zero GTK) |
+| **Keep-Awake & Display Wake** | `SetThreadExecutionState` | `IOPMAssertion` (`IOKit`) | `systemd-inhibit` + `ScreenSaver` D-Bus | `systemd-inhibit` + `ScreenSaver` D-Bus |
+| **Hard Lock & Watchdog** | `LockWorkStation` + Dual Watchdog | `SACLockScreenImmediate` / `pmset` + Dual Watchdog | `loginctl lock-session` + Dual Watchdog | `loginctl lock-session` + Dual Watchdog |
+| **Theme-Synced Titlebar** | DWM Dark Mode + Caption RGB | `NSAppearance` + Transparent Titlebar | `_GTK_THEME_VARIANT` | Native compositor chrome |
+| **Launch at Login** | `HKCU\...\Run` | `~/Library/LaunchAgents/io.veil-rs.veil.plist` | `~/.config/autostart/veil.desktop` | `~/.config/autostart/veil.desktop` |
+
+### 2. Two Orthogonal Composable Primitives (`Lock Screen` & Multi-Instance `Panels`)
 Both primitives share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`) renderer, themes, floating hover scrollbars, and plugins**:
 
 - **`Lock Screen` (Ghost Overlay Privacy Shield)**
@@ -117,14 +145,14 @@ Both primitives share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`) re
   - Create as many independent Panel instances as you want (`Panel 1` for Claude Code, `Panel 2` for Codex CLI, `Panel 3` as a large-print Notice Board, etc.) — each with its own **Base Z-Order** (`Topmost`, `Normal`, `Bottom`), **Visibility Lifecycle** (`Manual`, `Always On`, `Auto on Activity`), **Declarative Auto-Promote** (float a `Bottom` panel to `Topmost` without stealing focus when `Attention`/`Failed`/`Spotlight` triggers fire, then sink back after `demote_after_secs`), optional **Dedicated Global Hotkey** (alongside the global `Toggle All Panels` shortcut and dynamic per-panel system tray toggles), live glass opacity, click-through toggle, capture exclusion, and **Free Drag & Resize Edit Mode + Pin Lock**.
 - **Composable Modules & Fine-Grained `ModuleScope` Routing**: Reorder (`↑`/`↓`), duplicate (`+ Dup`), and scope any built-in or plugin `[[modules]]` independently per Lock monitor or Panel by `namespace`, `key_filter` (`claude-*`, `owner`, `a*,b*`), `agent_source`, `agent_id_prefix`, `agent_tag`, or `widget_id_prefix` with instant hot-reload.
 
-### 2. Two Clearly Separated Extension Ecosystems
+### 3. Two Clearly Separated Extension Ecosystems
 
 | Ecosystem | Location | Runs Inside | Purpose |
 | :--- | :--- | :--- | :--- |
 | **Veil Plugins** | [`plugins/`](plugins/) + [`crates/veil-sdk/`](crates/veil-sdk/README.md) | Supervised by Veil's microkernel (`stdin/stdout` JSON-RPC) | Render GPU `PixelCanvas` animations, custom layouts (`[[layouts]]`), composable modules (`[[modules]]`), hardware telemetry, or passive process discovery. Any language works (see [`examples/python-plugin/`](examples/python-plugin/README.md)). |
 | **Agent Integrations** | [`integrations/`](integrations/README.md) | Inside **Claude Code, Gemini CLI, Cursor, OpenCode, Codex CLI, Kimi Code, ZCode, WorkBuddy / CodeBuddy, Qoder, Qwen Code, Trae** | Native agent hooks/plugins & Skills that **push** exact tool executions, approval prompts (`WaitingAttention`), and turn completions (`Done`) to Veil's loopback HTTP API (or WSL2 Interop Named Pipe). |
 
-### 3. Official Bundled Veil Plugins (100% Dogfooding, Zero Kernel Bloat)
+### 4. Official Bundled Veil Plugins (100% Dogfooding, Zero Kernel Bloat)
 - **[`plugins/http-gateway/`](plugins/http-gateway/README.md)** — Least-privilege loopback HTTP/1.1 bridge (`127.0.0.1:17420`, `bus.publish` + `display.wake` by default; `panel.control` & `panel.manage` declared as opt-in `optional_permissions` that stay off until explicitly user-granted in Control Center or `veil plugin grant`). Can be enabled or disabled in one click.
 - **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — Passive Windows + WSL2 AI coding agent & local Ollama discovery (`veil-sdk`) covering Claude Code, Codex CLI, Gemini CLI, Cursor, OpenCode, **Kimi Code (CLI & Desktop)**, **ZCode**, **WorkBuddy / CodeBuddy**, **Qoder**, **Qwen Code**, **Trae**, **Tongyi Lingma**, **Baidu Comate**, Windsurf, Kiro, and Aider — automatically yielding to richer Agent-side push integrations to prevent duplicate cards.
 - **[`plugins/system-metrics/`](plugins/system-metrics/README.md)** — Host CPU, Memory, and per-volume Disk space monitoring (`std/widgets` & `custom/system-metrics`).
@@ -137,20 +165,21 @@ Both primitives share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`) re
 
 ## Build & Package from Source
 
-```powershell
-# 1. Build daemon + all official bundled plugins
+```bash
+# 1. Build daemon + all official bundled plugins (Windows / macOS / Ubuntu Linux)
 cargo build --release --workspace
 
-# 2. Launch Veil (single-instance guard + auto-discovers bundled plugins/)
-Start-Process .\target\release\veil.exe
+# 2. Optional: package native release bundles (same artifacts as GitHub Releases)
+# Windows (PowerShell):  .\scripts\package-windows.ps1 -SkipBuild
+# macOS (Bash):          ./scripts/package-macos.sh --skip-build
+# Ubuntu Linux (Bash):   ./scripts/package-linux.sh --skip-build
 
-# 3. Optional: package the exact same portable ZIP + SHA256SUMS.txt used by GitHub Releases
-.\scripts\package-windows.ps1 -SkipBuild
-
-# 4. Optional CLI setup & self-check
-.\target\release\veil.exe passwd
-.\target\release\veil.exe doctor --verify-watchdog
+# 3. Optional CLI setup & self-check
+./target/release/veil passwd
+./target/release/veil doctor --verify-watchdog
 ```
+
+> **Ubuntu build prerequisites:** `sudo apt-get install -y libxdo-dev libxkbcommon-dev` (no GTK / AppIndicator packages required — Veil's tray uses pure-Rust D-Bus `ksni`).
 
 Produces:
 - `target/release/veil.exe` (microkernel daemon, Watchdog, Control Center, GPU renderer, and CLI)

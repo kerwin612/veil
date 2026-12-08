@@ -1,17 +1,24 @@
-//! Cross-platform OS guard abstraction for Veil.
+//! Cross-platform OS guard abstraction for Veil (Windows, native macOS, native Ubuntu Linux).
 
 pub mod traits;
 
 #[cfg(target_os = "windows")]
 mod windows_impl;
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
+mod macos_impl;
+
+#[cfg(target_os = "linux")]
+mod linux_impl;
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 mod unix_impl;
 
 use std::sync::Arc;
 pub use traits::{
     AppWindowTheme, InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
-    SurfaceWindowPolicy, clamp_bounds_to_monitors, format_launch_at_startup_command,
+    PlatformPermissionStatus, SurfaceWindowPolicy, clamp_bounds_to_monitors,
+    format_launch_at_startup_command,
 };
 
 /// Create the platform-native backend for the current OS.
@@ -20,7 +27,15 @@ pub fn default_backend() -> Arc<dyn PlatformBackend> {
     {
         Arc::new(windows_impl::WindowsBackend::new())
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        Arc::new(macos_impl::MacOsBackend::new())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(linux_impl::LinuxBackend::new())
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     {
         Arc::new(unix_impl::UnixBackend::new())
     }

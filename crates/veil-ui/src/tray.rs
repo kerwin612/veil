@@ -1,16 +1,28 @@
-//! System tray icon, quick-action menu, and hot-reloadable multi-hotkey thread
-//! with live registration / conflict reporting back to `StateHub`.
+//! Cross-platform system tray icon, dynamic per-panel quick-action menu, and
+//! hot-reloadable global hotkeys with live registration / conflict reporting back to `StateHub`.
+//!
+//! Platform architecture:
+//! - **Windows**: Dedicated background thread hosting `tray-icon` + `global-hotkey` + Win32 message pump.
+//! - **macOS**: Main-thread `MainThreadTrayHost` polled inside `VeilDaemon` (AppKit requires `NSStatusItem`
+//!   & `NSMenu` on the main thread alongside `winit`/`iced`).
+//! - **Ubuntu Linux**: Pure-Rust D-Bus `StatusNotifierItem` (`ksni`, zero GTK dependency, works on both
+//!   Ubuntu GNOME AppIndicators & KDE/Wayland/X11) + `global-hotkey` on X11.
 
 use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
     hotkey::{Code, HotKey, Modifiers},
 };
 use std::collections::BTreeMap;
+#[cfg(not(target_os = "macos"))]
 use std::thread;
+#[cfg(not(target_os = "macos"))]
 use std::time::Duration;
 use tracing::{info, warn};
+#[cfg(target_os = "windows")]
+use tray_icon::MouseButtonState;
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 use tray_icon::{
-    Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
+    Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
 };
 use veil_core::{HubEvent, StateHub, UnlockIntent};
@@ -27,19 +39,6 @@ struct BoundHotkeys {
     lock: Option<HotKey>,
     panels: Option<HotKey>,
     per_panel: Vec<(String, HotKey)>,
-}
-
-struct TrayMenuIds {
-    unlock_now: Option<MenuId>,
-    open_manager: MenuId,
-    preview_lock: Option<MenuId>,
-    lock_ghost: Option<MenuId>,
-    lock_strict: Option<MenuId>,
-    panel_toggles: Vec<(MenuId, String)>,
-    toggle_all_panels: Option<MenuId>,
-    toggle_awake: Option<MenuId>,
-    reload: Option<MenuId>,
-    quit: MenuId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +61,25 @@ fn snapshot_panels(panels: &[PanelRuntimeDto]) -> Vec<PanelMenuSnapshot> {
         .collect()
 }
 
+// ============================================================================
+// Shared tray-icon menu builder (Windows & macOS)
+// ============================================================================
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+struct TrayMenuIds {
+    unlock_now: Option<MenuId>,
+    open_manager: MenuId,
+    preview_lock: Option<MenuId>,
+    lock_ghost: Option<MenuId>,
+    lock_strict: Option<MenuId>,
+    panel_toggles: Vec<(MenuId, String)>,
+    toggle_all_panels: Option<MenuId>,
+    toggle_awake: Option<MenuId>,
+    reload: Option<MenuId>,
+    quit: MenuId,
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn escape_menu_label(label: &str) -> String {
     // Win32 native menus treat a single `&` as a mnemonic accelerator prefix and hide it.
     #[cfg(target_os = "windows")]
@@ -74,6 +92,7 @@ fn escape_menu_label(label: &str) -> String {
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "macos"))]
 fn build_tray_menu(
     locked: bool,
     lock_mode: LockMode,
@@ -175,20 +194,267 @@ fn build_tray_menu(
         reload: Some(item_reload.id().clone()),
         quit: item_quit.id().clone(),
     };
+    #[cfg(target_os = "macos")]
+    let tooltip = "Veil · Click for Menu".to_string();
+    #[cfg(not(target_os = "macos"))]
     let tooltip = "Veil · Left-click for Control Center · Right-click for Menu".to_string();
     (menu, ids, tooltip)
 }
 
-/// Spawn a dedicated background thread hosting the OS tray icon and hot-reloadable global hotkeys.
-pub fn spawn_tray_and_hotkey(hub: StateHub, hotkeys: TrayHotkeys, default_mode: LockMode) {
-    let _ = thread::Builder::new()
-        .name("veil-tray".into())
-        .spawn(move || {
-            run_tray_thread(hub, hotkeys, default_mode);
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn handle_menu_event(ev_id: &MenuId, ids: &TrayMenuIds, hub: &StateHub) -> bool {
+    if ids.unlock_now.as_ref().is_some_and(|id| id == ev_id) {
+        hub.emit(HubEvent::RemoteUnlockRequested {
+            intent: UnlockIntent::UnlockOnly,
         });
+    } else if *ev_id == ids.open_manager {
+        if hub.is_locked() {
+            hub.emit(HubEvent::RemoteUnlockRequested {
+                intent: UnlockIntent::OpenManager,
+            });
+        } else {
+            hub.emit(HubEvent::OpenManagerRequested);
+        }
+    } else if ids.preview_lock.as_ref().is_some_and(|id| id == ev_id) {
+        hub.emit(HubEvent::PreviewLockRequested);
+    } else if ids.lock_ghost.as_ref().is_some_and(|id| id == ev_id) {
+        hub.emit(HubEvent::LockRequested {
+            mode: LockMode::Ghost,
+        });
+    } else if ids.lock_strict.as_ref().is_some_and(|id| id == ev_id) {
+        hub.emit(HubEvent::LockRequested {
+            mode: LockMode::Strict,
+        });
+    } else if let Some((_, panel_id)) = ids.panel_toggles.iter().find(|(mid, _)| mid == ev_id) {
+        hub.toggle_panel(panel_id);
+    } else if ids.toggle_all_panels.as_ref().is_some_and(|id| id == ev_id) {
+        hub.toggle_all_panels();
+    } else if ids.toggle_awake.as_ref().is_some_and(|id| id == ev_id) {
+        let current = hub.status().keep_awake;
+        hub.set_keep_awake(!current);
+    } else if ids.reload.as_ref().is_some_and(|id| id == ev_id) {
+        hub.emit(HubEvent::ConfigReloadRequested);
+    } else if *ev_id == ids.quit {
+        if hub.is_locked() {
+            hub.emit(HubEvent::RemoteUnlockRequested {
+                intent: UnlockIntent::Quit,
+            });
+        } else {
+            hub.emit(HubEvent::ShutdownRequested);
+            return true;
+        }
+    }
+    false
 }
 
-fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: LockMode) {
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn build_shield_icon() -> Icon {
+    const SIZE: u32 = 32;
+    let rgba = crate::design::build_app_icon_rgba(SIZE);
+    Icon::from_rgba(rgba, SIZE, SIZE).expect("valid tray icon")
+}
+
+// ============================================================================
+// Public Entry Points: Background Thread (Windows / Linux) & Main Thread (macOS)
+// ============================================================================
+
+/// Spawn the background tray/hotkey thread on Windows and Linux.
+/// On macOS this is a no-op because AppKit requires `MainThreadTrayHost` on the main thread.
+pub fn spawn_tray_and_hotkey(hub: StateHub, hotkeys: TrayHotkeys, default_mode: LockMode) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = thread::Builder::new()
+            .name("veil-tray".into())
+            .spawn(move || {
+                run_windows_tray_thread(hub, hotkeys, default_mode);
+            });
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = thread::Builder::new()
+            .name("veil-tray-linux".into())
+            .spawn(move || {
+                run_linux_tray_thread(hub, hotkeys, default_mode);
+            });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (hub, hotkeys, default_mode);
+    }
+}
+
+/// Main-thread tray & hotkey host polled inside `VeilDaemon`.
+/// Active on macOS (AppKit main thread requirement); zero-cost no-op on Windows & Linux.
+#[cfg(target_os = "macos")]
+pub struct MainThreadTrayHost {
+    hub: StateHub,
+    default_mode: LockMode,
+    tray: Option<TrayIcon>,
+    ids: TrayMenuIds,
+    hotkey_manager: Option<GlobalHotKeyManager>,
+    bound: BoundHotkeys,
+    hub_rx: tokio::sync::broadcast::Receiver<HubEvent>,
+    last_locked: bool,
+    last_lock_mode: LockMode,
+    last_panels: Vec<PanelMenuSnapshot>,
+    current_hotkeys: TrayHotkeys,
+}
+
+#[cfg(target_os = "macos")]
+impl MainThreadTrayHost {
+    pub fn new(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: LockMode) -> Self {
+        let initial_status = hub.status();
+        let last_locked = initial_status.locked;
+        let last_lock_mode = initial_status.lock_mode;
+        let last_panels = snapshot_panels(&hub.list_panels());
+        let (initial_menu, ids, initial_tooltip) =
+            build_tray_menu(last_locked, last_lock_mode, &last_panels);
+
+        let icon = build_shield_icon();
+        let tray = match TrayIconBuilder::new()
+            .with_menu(Box::new(initial_menu))
+            .with_menu_on_left_click(true)
+            .with_tooltip(initial_tooltip)
+            .with_icon(icon)
+            .build()
+        {
+            Ok(t) => Some(t),
+            Err(err) => {
+                warn!(%err, "failed to create macOS Menu Bar status item");
+                None
+            }
+        };
+
+        let hotkey_manager = GlobalHotKeyManager::new().ok();
+        let mut bound = BoundHotkeys::default();
+        rebind_hotkeys(
+            &hotkey_manager,
+            &mut bound,
+            &initial_hotkeys,
+            &last_panels,
+            &hub,
+        );
+        let hub_rx = hub.subscribe();
+
+        Self {
+            hub,
+            default_mode,
+            tray,
+            ids,
+            hotkey_manager,
+            bound,
+            hub_rx,
+            last_locked,
+            last_lock_mode,
+            last_panels,
+            current_hotkeys: initial_hotkeys,
+        }
+    }
+
+    /// Poll menu clicks, global hotkeys, and live lock/panel menu updates on the macOS main thread.
+    pub fn poll(&mut self) {
+        let cur_status = self.hub.status();
+        let cur_panels = snapshot_panels(&self.hub.list_panels());
+        let panel_hotkeys_changed = cur_panels
+            .iter()
+            .map(|p| (&p.id, &p.hotkey))
+            .ne(self.last_panels.iter().map(|p| (&p.id, &p.hotkey)));
+        if cur_status.locked != self.last_locked
+            || cur_status.lock_mode != self.last_lock_mode
+            || cur_panels != self.last_panels
+        {
+            self.last_locked = cur_status.locked;
+            self.last_lock_mode = cur_status.lock_mode;
+            self.last_panels = cur_panels;
+            let (next_menu, next_ids, next_tooltip) =
+                build_tray_menu(self.last_locked, self.last_lock_mode, &self.last_panels);
+            self.ids = next_ids;
+            if let Some(t) = self.tray.as_ref() {
+                t.set_menu(Some(Box::new(next_menu)));
+                let _ = t.set_tooltip(Some(next_tooltip));
+            }
+            if panel_hotkeys_changed {
+                rebind_hotkeys(
+                    &self.hotkey_manager,
+                    &mut self.bound,
+                    &self.current_hotkeys,
+                    &self.last_panels,
+                    &self.hub,
+                );
+            }
+        }
+
+        loop {
+            match self.hub_rx.try_recv() {
+                Ok(HubEvent::HotkeysUpdated {
+                    lock_hotkey,
+                    panels_hotkey,
+                }) => {
+                    self.current_hotkeys = TrayHotkeys {
+                        lock_hotkey,
+                        panels_hotkey,
+                    };
+                    rebind_hotkeys(
+                        &self.hotkey_manager,
+                        &mut self.bound,
+                        &self.current_hotkeys,
+                        &self.last_panels,
+                        &self.hub,
+                    );
+                }
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+
+        let tray_rx = TrayIconEvent::receiver();
+        while let Ok(ev) = tray_rx.try_recv() {
+            if let TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } = ev
+            {
+                if self.hub.is_locked() {
+                    self.hub.emit(HubEvent::RemoteUnlockRequested {
+                        intent: UnlockIntent::OpenManager,
+                    });
+                } else {
+                    self.hub.emit(HubEvent::OpenManagerRequested);
+                }
+            }
+        }
+
+        let menu_rx = MenuEvent::receiver();
+        while let Ok(ev) = menu_rx.try_recv() {
+            let _ = handle_menu_event(&ev.id, &self.ids, &self.hub);
+        }
+
+        let hotkey_rx = GlobalHotKeyEvent::receiver();
+        while let Ok(ev) = hotkey_rx.try_recv() {
+            dispatch_hotkey_event(&ev, &self.bound, &self.hub, self.default_mode);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct MainThreadTrayHost;
+
+#[cfg(not(target_os = "macos"))]
+impl MainThreadTrayHost {
+    pub fn new(_hub: StateHub, _initial_hotkeys: TrayHotkeys, _default_mode: LockMode) -> Self {
+        Self
+    }
+
+    pub fn poll(&mut self) {}
+}
+
+// ============================================================================
+// Windows Background Tray Thread
+// ============================================================================
+
+#[cfg(target_os = "windows")]
+fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: LockMode) {
     let initial_status = hub.status();
     let mut last_locked = initial_status.locked;
     let mut last_lock_mode = initial_status.lock_mode;
@@ -198,7 +464,7 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
         build_tray_menu(last_locked, last_lock_mode, &last_panels);
 
     let icon = build_shield_icon();
-    let tray = match TrayIconBuilder::new()
+    let tray: Option<TrayIcon> = match TrayIconBuilder::new()
         .with_menu(Box::new(initial_menu))
         .with_menu_on_left_click(false)
         .with_tooltip(initial_tooltip)
@@ -228,10 +494,8 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
     let hotkey_rx = GlobalHotKeyEvent::receiver();
 
     loop {
-        #[cfg(target_os = "windows")]
         pump_windows_messages();
 
-        // Sync tray menu & tooltip immediately whenever lock state or panels change.
         let cur_status = hub.status();
         let cur_panels = snapshot_panels(&hub.list_panels());
         let panel_hotkeys_changed = cur_panels
@@ -263,7 +527,6 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
             }
         }
 
-        // Check for hot-reloadable shortcut updates from Control Center.
         loop {
             match hub_rx.try_recv() {
                 Ok(HubEvent::HotkeysUpdated {
@@ -311,71 +574,379 @@ fn run_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: Lo
         }
 
         while let Ok(ev) = menu_rx.try_recv() {
-            if ids.unlock_now.as_ref().is_some_and(|id| *id == ev.id) {
-                hub.emit(HubEvent::RemoteUnlockRequested {
-                    intent: UnlockIntent::UnlockOnly,
-                });
-            } else if ev.id == ids.open_manager {
-                if hub.is_locked() {
-                    hub.emit(HubEvent::RemoteUnlockRequested {
-                        intent: UnlockIntent::OpenManager,
-                    });
-                } else {
-                    hub.emit(HubEvent::OpenManagerRequested);
-                }
-            } else if ids.preview_lock.as_ref().is_some_and(|id| *id == ev.id) {
-                hub.emit(HubEvent::PreviewLockRequested);
-            } else if ids.lock_ghost.as_ref().is_some_and(|id| *id == ev.id) {
-                hub.emit(HubEvent::LockRequested {
-                    mode: LockMode::Ghost,
-                });
-            } else if ids.lock_strict.as_ref().is_some_and(|id| *id == ev.id) {
-                hub.emit(HubEvent::LockRequested {
-                    mode: LockMode::Strict,
-                });
-            } else if let Some((_, panel_id)) =
-                ids.panel_toggles.iter().find(|(mid, _)| *mid == ev.id)
-            {
-                hub.toggle_panel(panel_id);
-            } else if ids
-                .toggle_all_panels
-                .as_ref()
-                .is_some_and(|id| *id == ev.id)
-            {
-                hub.toggle_all_panels();
-            } else if ids.toggle_awake.as_ref().is_some_and(|id| *id == ev.id) {
-                let current = hub.status().keep_awake;
-                hub.set_keep_awake(!current);
-            } else if ids.reload.as_ref().is_some_and(|id| *id == ev.id) {
-                hub.emit(HubEvent::ConfigReloadRequested);
-            } else if ev.id == ids.quit {
-                if hub.is_locked() {
-                    hub.emit(HubEvent::RemoteUnlockRequested {
-                        intent: UnlockIntent::Quit,
-                    });
-                } else {
-                    hub.emit(HubEvent::ShutdownRequested);
-                    return;
-                }
+            if handle_menu_event(&ev.id, &ids, &hub) {
+                return;
             }
         }
 
         while let Ok(ev) = hotkey_rx.try_recv() {
-            if ev.state != HotKeyState::Pressed || hub.is_locked() {
-                continue;
-            }
-            if bound.lock.is_some_and(|h| h.id() == ev.id) {
-                hub.emit(HubEvent::LockRequested { mode: default_mode });
-            } else if bound.panels.is_some_and(|h| h.id() == ev.id) {
-                hub.toggle_all_panels();
-            } else if let Some((panel_id, _)) =
-                bound.per_panel.iter().find(|(_, h)| h.id() == ev.id)
-            {
-                hub.toggle_panel(panel_id);
-            }
+            dispatch_hotkey_event(&ev, &bound, &hub, default_mode);
         }
 
         thread::sleep(Duration::from_millis(10));
+    }
+}
+
+// ============================================================================
+// Ubuntu Linux Pure-Rust D-Bus StatusNotifierItem (`ksni`) + X11 Global Hotkeys
+// ============================================================================
+
+#[cfg(target_os = "linux")]
+struct LinuxVeilTray {
+    hub: StateHub,
+    locked: bool,
+    lock_mode: LockMode,
+    panels: Vec<PanelMenuSnapshot>,
+    icon_argb32: Vec<u8>,
+}
+
+#[cfg(target_os = "linux")]
+impl ksni::Tray for LinuxVeilTray {
+    fn id(&self) -> String {
+        "io.veil-rs.veil".into()
+    }
+
+    fn title(&self) -> String {
+        if self.locked {
+            "Veil (LOCKED)".into()
+        } else {
+            "Veil".into()
+        }
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        vec![ksni::Icon {
+            width: 32,
+            height: 32,
+            data: self.icon_argb32.clone(),
+        }]
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        if self.hub.is_locked() {
+            self.hub.emit(HubEvent::RemoteUnlockRequested {
+                intent: UnlockIntent::OpenManager,
+            });
+        } else {
+            self.hub.emit(HubEvent::OpenManagerRequested);
+        }
+    }
+
+    fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
+        use ksni::menu::*;
+        if self.locked {
+            let mode_label = match self.lock_mode {
+                LockMode::Ghost => "Ghost Mode",
+                LockMode::Strict => "Strict Mode",
+            };
+            return vec![
+                StandardItem {
+                    label: format!("[LOCKED] {mode_label} Active"),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Unlock Veil (Enter Password)...".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        this.hub.emit(HubEvent::RemoteUnlockRequested {
+                            intent: UnlockIntent::UnlockOnly,
+                        });
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                ksni::MenuItem::Separator,
+                StandardItem {
+                    label: "Open Control Center (Unlock First)".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        this.hub.emit(HubEvent::RemoteUnlockRequested {
+                            intent: UnlockIntent::OpenManager,
+                        });
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+                StandardItem {
+                    label: "Quit Veil (Unlock First)".into(),
+                    activate: Box::new(|this: &mut Self| {
+                        this.hub.emit(HubEvent::RemoteUnlockRequested {
+                            intent: UnlockIntent::Quit,
+                        });
+                    }),
+                    ..Default::default()
+                }
+                .into(),
+            ];
+        }
+
+        let mut items: Vec<ksni::MenuItem<Self>> = vec![
+            StandardItem {
+                label: "Open Veil Control Center".into(),
+                activate: Box::new(|this: &mut Self| {
+                    this.hub.emit(HubEvent::OpenManagerRequested);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Safe Preview Lock Screen".into(),
+                activate: Box::new(|this: &mut Self| {
+                    this.hub.emit(HubEvent::PreviewLockRequested);
+                }),
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+            StandardItem {
+                label: "Lock Screen".into(),
+                activate: Box::new(|this: &mut Self| {
+                    this.hub.emit(HubEvent::LockRequested {
+                        mode: LockMode::Strict,
+                    });
+                }),
+                ..Default::default()
+            }
+            .into(),
+            ksni::MenuItem::Separator,
+        ];
+
+        if self.panels.is_empty() {
+            items.push(
+                StandardItem {
+                    label: "No Panels Configured".into(),
+                    enabled: false,
+                    ..Default::default()
+                }
+                .into(),
+            );
+        } else {
+            for p in &self.panels {
+                let verb = if p.visible { "Hide" } else { "Show" };
+                let label = match p.hotkey.as_deref() {
+                    Some(hk) if !hk.is_empty() => format!("{verb} {} ({hk})", p.title),
+                    _ => format!("{verb} {}", p.title),
+                };
+                let pid = p.id.clone();
+                items.push(
+                    StandardItem {
+                        label,
+                        activate: Box::new(move |this: &mut Self| {
+                            this.hub.toggle_panel(&pid);
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            if self.panels.len() > 1 {
+                let any_visible = self.panels.iter().any(|p| p.visible);
+                items.push(
+                    StandardItem {
+                        label: if any_visible {
+                            "Hide All Panels".into()
+                        } else {
+                            "Show All Panels".into()
+                        },
+                        activate: Box::new(|this: &mut Self| {
+                            this.hub.toggle_all_panels();
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+        }
+
+        items.push(ksni::MenuItem::Separator);
+        items.push(
+            StandardItem {
+                label: "Toggle Keep Awake".into(),
+                activate: Box::new(|this: &mut Self| {
+                    let cur = this.hub.status().keep_awake;
+                    this.hub.set_keep_awake(!cur);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+        items.push(
+            StandardItem {
+                label: "Reload Config & Theme".into(),
+                activate: Box::new(|this: &mut Self| {
+                    this.hub.emit(HubEvent::ConfigReloadRequested);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+        items.push(ksni::MenuItem::Separator);
+        items.push(
+            StandardItem {
+                label: "Quit Veil".into(),
+                activate: Box::new(|this: &mut Self| {
+                    if this.hub.is_locked() {
+                        this.hub.emit(HubEvent::RemoteUnlockRequested {
+                            intent: UnlockIntent::Quit,
+                        });
+                    } else {
+                        this.hub.emit(HubEvent::ShutdownRequested);
+                    }
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+        items
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn build_argb32_shield_icon() -> Vec<u8> {
+    const SIZE: u32 = 32;
+    let rgba = crate::design::build_app_icon_rgba(SIZE);
+    let mut argb = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        argb.push(px[3]); // A
+        argb.push(px[0]); // R
+        argb.push(px[1]); // G
+        argb.push(px[2]); // B
+    }
+    argb
+}
+
+#[cfg(target_os = "linux")]
+fn run_linux_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: LockMode) {
+    use ksni::blocking::TrayMethods;
+
+    let initial_status = hub.status();
+    let mut last_locked = initial_status.locked;
+    let mut last_lock_mode = initial_status.lock_mode;
+    let mut last_panels = snapshot_panels(&hub.list_panels());
+    let mut current_hotkeys = initial_hotkeys;
+
+    let tray_service = LinuxVeilTray {
+        hub: hub.clone(),
+        locked: last_locked,
+        lock_mode: last_lock_mode,
+        panels: last_panels.clone(),
+        icon_argb32: build_argb32_shield_icon(),
+    };
+    let handle = match tray_service.spawn() {
+        Ok(h) => Some(h),
+        Err(err) => {
+            warn!(%err, "failed to register Linux D-Bus StatusNotifierItem tray");
+            None
+        }
+    };
+
+    let hotkey_manager = GlobalHotKeyManager::new().ok();
+    let mut bound = BoundHotkeys::default();
+    rebind_hotkeys(
+        &hotkey_manager,
+        &mut bound,
+        &current_hotkeys,
+        &last_panels,
+        &hub,
+    );
+
+    let mut hub_rx = hub.subscribe();
+    let hotkey_rx = GlobalHotKeyEvent::receiver();
+
+    loop {
+        let cur_status = hub.status();
+        let cur_panels = snapshot_panels(&hub.list_panels());
+        let panel_hotkeys_changed = cur_panels
+            .iter()
+            .map(|p| (&p.id, &p.hotkey))
+            .ne(last_panels.iter().map(|p| (&p.id, &p.hotkey)));
+        if cur_status.locked != last_locked
+            || cur_status.lock_mode != last_lock_mode
+            || cur_panels != last_panels
+        {
+            last_locked = cur_status.locked;
+            last_lock_mode = cur_status.lock_mode;
+            last_panels = cur_panels;
+            if let Some(h) = handle.as_ref() {
+                let locked_copy = last_locked;
+                let mode_copy = last_lock_mode;
+                let panels_copy = last_panels.clone();
+                h.update(move |tray: &mut LinuxVeilTray| {
+                    tray.locked = locked_copy;
+                    tray.lock_mode = mode_copy;
+                    tray.panels = panels_copy;
+                });
+            }
+            if panel_hotkeys_changed {
+                rebind_hotkeys(
+                    &hotkey_manager,
+                    &mut bound,
+                    &current_hotkeys,
+                    &last_panels,
+                    &hub,
+                );
+            }
+        }
+
+        loop {
+            match hub_rx.try_recv() {
+                Ok(HubEvent::HotkeysUpdated {
+                    lock_hotkey,
+                    panels_hotkey,
+                }) => {
+                    current_hotkeys = TrayHotkeys {
+                        lock_hotkey,
+                        panels_hotkey,
+                    };
+                    rebind_hotkeys(
+                        &hotkey_manager,
+                        &mut bound,
+                        &current_hotkeys,
+                        &last_panels,
+                        &hub,
+                    );
+                }
+                Ok(HubEvent::ShutdownRequested) => {
+                    if !hub.is_locked() {
+                        if let Some(h) = handle {
+                            h.shutdown();
+                        }
+                        return;
+                    }
+                }
+                Ok(_) => continue,
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(_) => break,
+            }
+        }
+
+        while let Ok(ev) = hotkey_rx.try_recv() {
+            dispatch_hotkey_event(&ev, &bound, &hub, default_mode);
+        }
+
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// ============================================================================
+// Shared Hotkey Registration & Parsing
+// ============================================================================
+
+fn dispatch_hotkey_event(
+    ev: &GlobalHotKeyEvent,
+    bound: &BoundHotkeys,
+    hub: &StateHub,
+    default_mode: LockMode,
+) {
+    if ev.state != HotKeyState::Pressed || hub.is_locked() {
+        return;
+    }
+    if bound.lock.is_some_and(|h| h.id() == ev.id) {
+        hub.emit(HubEvent::LockRequested { mode: default_mode });
+    } else if bound.panels.is_some_and(|h| h.id() == ev.id) {
+        hub.toggle_all_panels();
+    } else if let Some((panel_id, _)) = bound.per_panel.iter().find(|(_, h)| h.id() == ev.id) {
+        hub.toggle_panel(panel_id);
     }
 }
 
@@ -473,7 +1044,7 @@ fn pump_windows_messages() {
     }
 }
 
-/// Parse simple hotkey strings like `Ctrl+Alt+L`, `Ctrl+Alt+H`, `Ctrl+Shift+K`.
+/// Parse simple hotkey strings like `Ctrl+Alt+L`, `Cmd+Option+L`, `Ctrl+Shift+K`.
 pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
     let mut mods = Modifiers::empty();
     let mut code: Option<Code> = None;
@@ -481,9 +1052,9 @@ pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
     for part in spec.split('+').map(|s| s.trim().to_ascii_lowercase()) {
         match part.as_str() {
             "ctrl" | "control" => mods |= Modifiers::CONTROL,
-            "alt" | "option" => mods |= Modifiers::ALT,
+            "alt" | "option" | "opt" => mods |= Modifiers::ALT,
             "shift" => mods |= Modifiers::SHIFT,
-            "win" | "super" | "meta" | "cmd" => mods |= Modifiers::META,
+            "win" | "super" | "meta" | "cmd" | "command" => mods |= Modifiers::META,
             "a" => code = Some(Code::KeyA),
             "b" => code = Some(Code::KeyB),
             "c" => code = Some(Code::KeyC),
@@ -541,10 +1112,4 @@ pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
         if mods.is_empty() { None } else { Some(mods) },
         key,
     ))
-}
-
-fn build_shield_icon() -> Icon {
-    const SIZE: u32 = 32;
-    let rgba = crate::design::build_app_icon_rgba(SIZE);
-    Icon::from_rgba(rgba, SIZE, SIZE).expect("valid tray icon")
 }

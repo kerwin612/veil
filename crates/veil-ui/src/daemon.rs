@@ -17,7 +17,7 @@ use crate::overlay::{
     hit_test_anchor,
 };
 use crate::share::{ShareOptions, save_and_copy_shot, screenshots_dir};
-use crate::tray::{TrayHotkeys, spawn_tray_and_hotkey};
+use crate::tray::{MainThreadTrayHost, TrayHotkeys, spawn_tray_and_hotkey};
 use crate::view::{SurfaceUiEvent, ViewContext, render_surface};
 use crate::watcher::spawn_config_watcher;
 use chrono::{Local, Utc};
@@ -41,7 +41,8 @@ use veil_core::{
 };
 use veil_platform::{
     AppWindowTheme, InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
-    SurfaceWindowPolicy, clamp_bounds_to_monitors, format_launch_at_startup_command,
+    PlatformPermissionStatus, SurfaceWindowPolicy, clamp_bounds_to_monitors,
+    format_launch_at_startup_command,
 };
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, HotkeyStatusDto,
@@ -110,6 +111,8 @@ enum Message {
     },
     ClosePreview,
     Tick,
+    #[cfg(target_os = "macos")]
+    TrayPoll,
     OverlayFrame,
     WindowOpened(window::Id),
     WindowConfigured(window::Id),
@@ -191,6 +194,9 @@ struct VeilDaemon {
     input_gate: Option<Box<dyn InputGateGuard>>,
     key_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<PhysicalKeyEvent>>>>,
     key_tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    main_thread_tray: MainThreadTrayHost,
+    permissions: PlatformPermissionStatus,
 }
 
 /// Launch the Iced 0.14 daemon (blocks until shutdown).
@@ -279,6 +285,15 @@ impl VeilDaemon {
             !rt.start_minimized && !rt.lock_immediately && rt.config.general.open_manager_on_start;
         let manager_form = ManagerFormState::from_config(&rt.config);
         let config_path_display = rt.config_path.display().to_string();
+        let main_thread_tray = MainThreadTrayHost::new(
+            rt.hub.clone(),
+            TrayHotkeys {
+                lock_hotkey: rt.config.general.lock_hotkey.clone(),
+                panels_hotkey: rt.config.general.panels_hotkey.clone(),
+            },
+            rt.config.general.default_lock_mode,
+        );
+        let permissions = rt.backend.check_permissions();
 
         let mut app = Self {
             config_path: rt.config_path,
@@ -340,6 +355,8 @@ impl VeilDaemon {
             input_gate: None,
             key_rx: Arc::new(Mutex::new(Some(key_rx))),
             key_tx,
+            main_thread_tray,
+            permissions,
         };
 
         app.refresh_cached_state();
@@ -482,6 +499,34 @@ impl VeilDaemon {
         let close_sub = window::close_events().map(Message::WindowClosed);
 
         let mut subs = vec![tick, hub_sub, key_sub, close_req, close_sub];
+        #[cfg(target_os = "macos")]
+        {
+            subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::TrayPoll));
+        }
+        if self.locked && !self.snapshot.status.capabilities.human_vs_agent_input_split {
+            subs.push(iced::event::listen_with(|ev, _status, _win| {
+                let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, text, .. }) = ev
+                else {
+                    return None;
+                };
+                match key {
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter) => {
+                        Some(Message::PhysicalKey(PhysicalKeyEvent::Enter))
+                    }
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Backspace) => {
+                        Some(Message::PhysicalKey(PhysicalKeyEvent::Backspace))
+                    }
+                    iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape) => {
+                        Some(Message::PhysicalKey(PhysicalKeyEvent::Clear))
+                    }
+                    _ => text
+                        .as_deref()
+                        .and_then(|s| s.chars().next())
+                        .filter(|c| !c.is_control())
+                        .map(|c| Message::PhysicalKey(PhysicalKeyEvent::Char(c))),
+                }
+            }));
+        }
         if self.has_active_overlay_window() {
             subs.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::OverlayFrame));
         }
@@ -704,6 +749,11 @@ impl VeilDaemon {
             }
             Message::ClosePreview => self.close_preview_windows(),
             Message::Tick => self.handle_tick(),
+            #[cfg(target_os = "macos")]
+            Message::TrayPoll => {
+                self.main_thread_tray.poll();
+                Task::none()
+            }
             Message::OverlayFrame => {
                 self.handle_overlay_frame();
                 Task::none()
@@ -807,6 +857,7 @@ impl VeilDaemon {
                     panels: &self.panels_list,
                     plugins: &self.plugins_list,
                     hotkey_status: &self.hotkey_status,
+                    permissions: &self.permissions,
                     has_demo_data: has_demo_data(&self.snapshot),
                     config_path: &self.config_path_display,
                 })
@@ -2144,6 +2195,10 @@ impl VeilDaemon {
                 self.refresh_cached_state();
                 Task::none()
             }
+            ManagerAction::OpenPermissionSettings => {
+                let _ = self.backend.open_permission_settings();
+                Task::none()
+            }
             ManagerAction::DismissNotice => {
                 self.manager_form.notice = None;
                 Task::none()
@@ -3309,6 +3364,7 @@ impl VeilDaemon {
             self.hub.sweep_expired();
             let panels_ticked = self.hub.tick_panels();
             self.sync_surface_geometries();
+            self.permissions = self.backend.check_permissions();
             self.refresh_cached_state();
             if panels_ticked && !self.locked {
                 let sync_task = self.sync_unlocked_surfaces();

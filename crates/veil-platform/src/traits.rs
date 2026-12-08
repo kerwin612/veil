@@ -128,6 +128,30 @@ impl Default for AppWindowTheme {
     }
 }
 
+/// Live OS-level security permission check (primarily macOS Accessibility & Input Monitoring).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlatformPermissionStatus {
+    /// Whether all required OS permissions for Lock Screen & input gating are granted.
+    pub all_granted: bool,
+    /// Accessibility permission (macOS `AXIsProcessTrusted`; always `true` on Windows/Linux).
+    pub accessibility_granted: bool,
+    /// Input Monitoring / Listen Event permission (macOS `CGPreflightListenEventAccess`; always `true` on Windows/Linux).
+    pub input_monitoring_granted: bool,
+    /// Human-readable guidance shown in Control Center when a permission is missing.
+    pub guidance: Option<String>,
+}
+
+impl Default for PlatformPermissionStatus {
+    fn default() -> Self {
+        Self {
+            all_granted: true,
+            accessibility_granted: true,
+            input_monitoring_granted: true,
+            guidance: None,
+        }
+    }
+}
+
 /// Clamp a saved `(x, y, width, height)` rectangle so it remains reachable on at least one
 /// currently connected monitor (prevents losing HUD/Desktop after unplugging a secondary display).
 pub fn clamp_bounds_to_monitors(
@@ -168,6 +192,16 @@ pub fn clamp_bounds_to_monitors(
 pub trait PlatformBackend: Send + Sync {
     /// Report honest runtime capabilities for the current OS / desktop environment.
     fn capabilities(&self) -> PlatformCapabilitiesDto;
+
+    /// Return live OS permission state (e.g. macOS Accessibility / Input Monitoring).
+    fn check_permissions(&self) -> PlatformPermissionStatus {
+        PlatformPermissionStatus::default()
+    }
+
+    /// Open OS privacy/permission settings directly to the relevant pane (e.g. macOS System Settings).
+    fn open_permission_settings(&self) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("open_permission_settings"))
+    }
 
     /// Enumerate all connected monitors in virtual desktop coordinates.
     fn list_monitors(&self) -> Vec<MonitorRect>;

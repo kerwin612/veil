@@ -21,11 +21,16 @@ raw-window-handle.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tray-icon.workspace = true
 veil-core.workspace = true
 veil-platform.workspace = true
 veil-protocol.workspace = true
 veil-watchdog.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", features = ["blocking"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
