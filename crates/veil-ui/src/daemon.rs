@@ -518,7 +518,12 @@ impl VeilDaemon {
         {
             subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::TrayPoll));
         }
-        if self.locked && !self.snapshot.status.capabilities.human_vs_agent_input_split {
+        let input_gate_active = self.input_gate.as_ref().is_some_and(|g| g.is_active());
+        let has_remote_unlock = self
+            .windows
+            .values()
+            .any(|r| matches!(r, WindowRole::RemoteUnlock));
+        if self.locked && !input_gate_active && !has_remote_unlock {
             subs.push(iced::event::listen_with(|ev, _status, _win| {
                 let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key, text, .. }) = ev
                 else {
@@ -796,10 +801,13 @@ impl VeilDaemon {
                     }
                     Some(WindowRole::RemoteUnlock) => {
                         let win_theme = self.app_window_theme();
+                        let above_lock = !self.snapshot.status.capabilities.ghost_capture_exclusion;
                         Task::batch([
                             window::run(id, move |win| {
                                 if let Ok(handle) = win.window_handle() {
                                     let _ = backend.style_app_window(handle.as_raw(), win_theme);
+                                    let _ = backend
+                                        .configure_unlock_window(handle.as_raw(), above_lock);
                                 }
                                 Message::WindowConfigured(id)
                             }),
@@ -3391,11 +3399,18 @@ impl VeilDaemon {
         self.last_physical_activity = Instant::now();
         self.lock_blacked_out = false;
 
+        let has_remote_unlock = self
+            .windows
+            .values()
+            .any(|r| matches!(r, WindowRole::RemoteUnlock));
         match ev {
             PhysicalKeyEvent::PhysicalActivity => Task::none(),
             PhysicalKeyEvent::Char(ch) => {
                 if self.password_buf.len() < 128 {
                     self.password_buf.push(ch);
+                }
+                if has_remote_unlock && self.remote_unlock_input.len() < 128 {
+                    self.remote_unlock_input.push(ch);
                 }
                 self.feedback = "Enter to unlock · Esc to clear".into();
                 self.feedback_is_error = false;
@@ -3403,10 +3418,16 @@ impl VeilDaemon {
             }
             PhysicalKeyEvent::Backspace => {
                 self.password_buf.pop();
+                if has_remote_unlock {
+                    self.remote_unlock_input.pop();
+                }
                 Task::none()
             }
             PhysicalKeyEvent::Clear => {
                 self.password_buf.clear();
+                if has_remote_unlock {
+                    self.remote_unlock_input.clear();
+                }
                 self.feedback = "Input cleared".into();
                 self.feedback_is_error = false;
                 Task::none()
@@ -3417,8 +3438,14 @@ impl VeilDaemon {
                 Task::none()
             }
             PhysicalKeyEvent::Enter => {
-                let candidate = std::mem::take(&mut self.password_buf);
-                self.attempt_unlock_with_intent(&candidate, None)
+                let candidate = if has_remote_unlock && !self.remote_unlock_input.is_empty() {
+                    self.password_buf.clear();
+                    std::mem::take(&mut self.remote_unlock_input)
+                } else {
+                    std::mem::take(&mut self.password_buf)
+                };
+                let intent = has_remote_unlock.then_some(self.remote_unlock_intent);
+                self.attempt_unlock_with_intent(&candidate, intent)
             }
         }
     }
@@ -3681,6 +3708,11 @@ impl VeilDaemon {
                 },
             );
             tasks.push(task.map(Message::WindowOpened));
+            // On Linux Wayland (no bottom-layer / X11 EWMH full-screen hints), request native
+            // compositor Fullscreen so the Lock surface covers GNOME top bar and Ubuntu Dock.
+            if cfg!(target_os = "linux") && !self.snapshot.status.capabilities.panel_bottom_layer {
+                tasks.push(window::set_mode(id, window::Mode::Fullscreen));
+            }
         }
 
         Task::batch(tasks)
@@ -3730,6 +3762,15 @@ impl VeilDaemon {
             });
             return self.open_manager_window();
         }
+
+        // Capability-driven Lock mode: platforms without OS capture exclusion (macOS 15+, Ubuntu)
+        // must never enable Ghost click-through / key passthrough behind a visible opaque Lock Screen,
+        // so both local and Remote Desktop users can type their password directly to unlock.
+        let mode = if self.snapshot.status.capabilities.ghost_capture_exclusion {
+            mode
+        } else {
+            LockMode::Strict
+        };
 
         let _ = self
             .backend
@@ -3792,7 +3833,13 @@ impl VeilDaemon {
         self.secure_desktop_seen = false;
         self.feedback = match mode {
             LockMode::Ghost => "Physical input locked · Agent input passing through".into(),
-            LockMode::Strict => "Strict lock active · All input blocked".into(),
+            LockMode::Strict => {
+                if self.snapshot.status.capabilities.ghost_capture_exclusion {
+                    "Strict lock active · All input blocked".into()
+                } else {
+                    "Screen locked · Type your password and press Enter to unlock".into()
+                }
+            }
         };
         self.feedback_is_error = false;
         self.hub.set_locked(true, mode, watchdog_armed);
@@ -3837,6 +3884,11 @@ impl VeilDaemon {
                 },
             );
             tasks.push(task.map(Message::WindowOpened));
+            // On Linux Wayland (no bottom-layer / X11 EWMH full-screen hints), request native
+            // compositor Fullscreen so the Lock surface covers GNOME top bar and Ubuntu Dock.
+            if cfg!(target_os = "linux") && !self.snapshot.status.capabilities.panel_bottom_layer {
+                tasks.push(window::set_mode(id, window::Mode::Fullscreen));
+            }
         }
 
         Task::batch(tasks)
@@ -3990,16 +4042,22 @@ impl VeilDaemon {
             }
         }
 
-        // Normal Z-order (NOT AlwaysOnTop) and NO WDA_EXCLUDEFROMCAPTURE:
-        // - Behind the physical HWND_TOPMOST lock shield on the local monitor (safe against passersby).
-        // - 100% visible & interactive over Remote Desktop where the Ghost lock shield is excluded.
+        // On platforms with capture exclusion (Windows), RemoteUnlock stays at Normal Z-order
+        // behind the physical Ghost lock shield while remaining visible over Remote Desktop.
+        // On platforms without capture exclusion (macOS 15+, Ubuntu), elevate above the Lock Screen
+        // so the unlock dialog is never hidden behind it.
+        let level = if self.snapshot.status.capabilities.ghost_capture_exclusion {
+            window::Level::Normal
+        } else {
+            window::Level::AlwaysOnTop
+        };
         let settings = window::Settings {
             size: Size::new(450.0, 268.0),
             position: window::Position::Centered,
             decorations: true,
             transparent: false,
             resizable: false,
-            level: window::Level::Normal,
+            level,
             icon: window::icon::from_rgba(build_app_icon_rgba(32), 32, 32).ok(),
             exit_on_close_request: false,
             ..Default::default()

@@ -125,14 +125,17 @@ Veil speaks directly to each OS's native windowing, power, tray, and input subsy
 
 | Capability | Windows (Win32 + DWM) | macOS (AppKit + CoreGraphics + IOKit) | Ubuntu X11 (`x11rb` + D-Bus) | Ubuntu Wayland (`ksni` + systemd) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Capture Exclusion (Ghost Overlay)** | Full (`WDA_EXCLUDEFROMCAPTURE`) | Full (`NSWindowSharingNone`) | Soft Lock (X11 compositors lack OS exclusion) | Soft Lock (Wayland security model) |
-| **Physical vs. Agent Input Split** | Full (`WH_*_LL` `INJECTED` flag) | Full (`CGEventTap` HID vs. synthetic PID) | X11 keyboard grab lock gate | Focused-window keyboard unlock |
+| **Ghost Capture Exclusion (Remote Desktop / Screen Share Invisibility)** | **Full** (`WDA_EXCLUDEFROMCAPTURE` kernel DWM) | **Not supported on macOS 15+** (Apple deprecated `NSWindowSharingNone` under ScreenCaptureKit; full-screen Lock & Panels remain visible in modern Remote Desktop / screen shares) | **Not supported** (X11/PipeWire lacks client capture exclusion) | **Not supported** (Wayland security model) |
+| **Lock Screen Coverage & Input Lock** | Full Ghost (physical blocked, agent/RD passthrough) + Strict | Full-screen (`NSScreenSaverWindowLevel` covering Menu Bar & Dock) + `CGEventTap` input lock (local & remote type password directly to unlock) | Full-screen (`_NET_WM_STATE_FULLSCREEN`) + X11 keyboard grab | Full-screen + focused-window keyboard unlock |
+| **Background Coding Agents (Claude Code, Codex, Kimi, ZCode, Gemini, OpenCode)** | Full uninterrupted while locked | Full uninterrupted while locked | Full uninterrupted while locked | Full uninterrupted while locked |
 | **Panel Z-Order & Click-Through** | Full (`Topmost`/`Normal`/`Bottom`, `WS_EX_TRANSPARENT`) | Full (`NSWindowLevel`, `ignoresMouseEvents`, all Spaces) | Full (EWMH `_NET_WM_STATE`, XShape `SK::INPUT`) | Standard compositor windows |
 | **Menu Bar / System Tray** | Win32 Tray (`tray-icon`) | Native macOS Menu Bar (main-thread `NSStatusItem`) | Pure-Rust D-Bus `StatusNotifierItem` (`ksni`, zero GTK) | Pure-Rust D-Bus `StatusNotifierItem` (`ksni`, zero GTK) |
 | **Keep-Awake & Display Wake** | `SetThreadExecutionState` | `IOPMAssertion` (`IOKit`) | `systemd-inhibit` + `ScreenSaver` D-Bus | `systemd-inhibit` + `ScreenSaver` D-Bus |
-| **Hard Lock & Watchdog** | `LockWorkStation` + Dual Watchdog | `SACLockScreenImmediate` / `pmset` + Dual Watchdog | `loginctl lock-session` + Dual Watchdog | `loginctl lock-session` + Dual Watchdog |
+| **Hard Lock & Watchdog** | `LockWorkStation` + Dual Watchdog + Secure Desktop | `SACLockScreenImmediate` / `pmset` + Dual Watchdog | `loginctl lock-session` + Dual Watchdog | `loginctl lock-session` + Dual Watchdog |
 | **Theme-Synced Titlebar** | DWM Dark Mode + Caption RGB | `NSAppearance` + Transparent Titlebar | `_GTK_THEME_VARIANT` | Native compositor chrome |
 | **Launch at Login** | `HKCU\...\Run` | `~/Library/LaunchAgents/io.veil-rs.veil.plist` | `~/.config/autostart/veil.desktop` | `~/.config/autostart/veil.desktop` |
+
+> **Tip for macOS Remote Desktop power users:** If you want a separate desktop for Remote Desktop while keeping your physical monitor locked, pair a virtual display (e.g., BetterDisplay) with Veil's per-monitor `lock_monitors` setting so Veil locks only the physical display.
 
 ### 2. Two Orthogonal Composable Primitives (`Lock Screen` & Multi-Instance `Panels`)
 Both primitives share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`) renderer, themes, floating hover scrollbars, and plugins**:

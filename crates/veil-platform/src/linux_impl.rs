@@ -37,8 +37,8 @@ use x11rb::protocol::randr::ConnectionExt as RandrExt;
 use x11rb::protocol::screensaver::ConnectionExt as ScreenSaverExt;
 use x11rb::protocol::shape::{self, ConnectionExt as ShapeExt};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ClipOrdering, ConnectionExt as _, EventMask, GrabMode, PropMode,
-    Rectangle, Window,
+    AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, EventMask,
+    GrabMode, PropMode, Rectangle, StackMode, Window,
 };
 use x11rb::rust_connection::RustConnection;
 
@@ -519,6 +519,35 @@ impl PlatformBackend for LinuxBackend {
             );
             let _ = conn.flush();
         }
+        Ok(())
+    }
+
+    fn configure_unlock_window(
+        &self,
+        handle: RawWindowHandle,
+        above_lock: bool,
+    ) -> Result<(), PlatformError> {
+        if !above_lock || self.session != LinuxSession::X11 {
+            return Ok(());
+        }
+        let Some(win) = extract_x11_window(handle) else {
+            return Ok(());
+        };
+        let Ok((conn, screen_num)) = RustConnection::connect(None) else {
+            return Ok(());
+        };
+        let root = conn.setup().roots[screen_num].root;
+        if let Some(a_above) = intern_atom(&conn, "_NET_WM_STATE_ABOVE") {
+            send_wm_state(&conn, root, win, 1, a_above, 0);
+        }
+        if let Some(a_sticky) = intern_atom(&conn, "_NET_WM_STATE_STICKY") {
+            send_wm_state(&conn, root, win, 1, a_sticky, 0);
+        }
+        if let Some(a_skip_tb) = intern_atom(&conn, "_NET_WM_STATE_SKIP_TASKBAR") {
+            send_wm_state(&conn, root, win, 1, a_skip_tb, 0);
+        }
+        let _ = conn.configure_window(win, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+        let _ = conn.flush();
         Ok(())
     }
 

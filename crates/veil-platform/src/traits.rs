@@ -262,6 +262,17 @@ pub trait PlatformBackend: Send + Sync {
         Ok(())
     }
 
+    /// Position the `RemoteUnlock` modal relative to Lock Screen surfaces.
+    /// On platforms without capture exclusion (macOS 15+, Ubuntu), `above_lock = true` elevates
+    /// the unlock dialog above the full-screen Lock Screen so it is never hidden behind it.
+    fn configure_unlock_window(
+        &self,
+        _handle: RawWindowHandle,
+        _above_lock: bool,
+    ) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
     /// Read current OS window rectangle `(x, y, width, height)` for persisting dragged/resized bounds.
     fn get_window_bounds(&self, _handle: RawWindowHandle) -> Option<(i32, i32, u32, u32)> {
         None

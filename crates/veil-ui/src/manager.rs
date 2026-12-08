@@ -743,12 +743,17 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     } else if caps.ghost_capture_exclusion {
         "Ghost Mode Ready"
     } else {
-        "Soft Lock Ready"
+        "Lock Screen Ready"
     };
     let display_count_label = if data.monitors.len() == 1 {
         "1 display".to_string()
     } else {
         format!("{} displays", data.monitors.len().max(1))
+    };
+    let default_lock_mode = if caps.ghost_capture_exclusion {
+        LockMode::Ghost
+    } else {
+        LockMode::Strict
     };
     let lock_cta = if !password_set {
         styled_button(
@@ -769,7 +774,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
             "Engage Lock",
             ButtonTone::Tinted(pal.warn),
             pal,
-            ManagerAction::EngageRealLock(LockMode::Ghost),
+            ManagerAction::EngageRealLock(default_lock_mode),
         )
     };
 
@@ -1196,13 +1201,13 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         };
 
         let perm_subtitle = data.permissions.guidance.as_deref().unwrap_or(
-            "Approve Veil in System Settings → Privacy & Security so Ghost Lock can intercept physical keyboard/mouse input while letting AI agents run unobstructed.",
+            "Approve Veil in System Settings → Privacy & Security so the full-screen Lock Screen can intercept keyboard/mouse input while keeping your Mac awake for background AI coding agents.",
         );
         let perm_card = container(
             column![
                 row![
                     status_dot(pal.warn, 8.0),
-                    text("System Permissions Required for Ghost Lock")
+                    text("System Permissions Required for Lock Screen")
                         .size(14)
                         .font(FONT_BOLD)
                         .color(pal.text),
@@ -1228,14 +1233,14 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 .color(pal.text_secondary),
                 perm_row(
                     "Accessibility",
-                    "Allows Veil to intercept physical input and protect Ghost Lock windows.",
+                    "Allows Veil to intercept keyboard/mouse input and protect full-screen Lock windows.",
                     ax_ok,
                     "Grant Accessibility",
                     PermissionKind::Accessibility,
                 ),
                 perm_row(
                     "Input Monitoring",
-                    "Allows Veil to read physical unlock keystrokes without leaking them to background apps.",
+                    "Allows Veil to capture unlock keystrokes cleanly without leaking them to background apps.",
                     im_ok,
                     "Grant Input Monitoring",
                     PermissionKind::InputMonitoring,
@@ -2175,14 +2180,23 @@ fn render_surface_panels_tab<'a>(
                 pal,
             ),
             hairline(pal),
-            setting_row(
-                "Hide from Screen Capture & Sharing",
-                "Excludes this panel from screenshots, OBS, and screen sharing (keep OFF to see it in Remote Desktop).",
-                styled_toggler(spec.capture_excluded, pal, move |v| {
-                    ManagerAction::TogglePanelCaptureExcluded(pid_ce.clone(), v)
-                }),
-                pal,
-            ),
+            if data.snapshot.status.capabilities.ghost_capture_exclusion {
+                setting_row(
+                    "Hide from Screen Capture & Sharing",
+                    "Excludes this panel from screenshots, OBS, and screen sharing (keep OFF to see it in Remote Desktop).",
+                    styled_toggler(spec.capture_excluded, pal, move |v| {
+                        ManagerAction::TogglePanelCaptureExcluded(pid_ce.clone(), v)
+                    }),
+                    pal,
+                )
+            } else {
+                setting_row(
+                    "Hide from Screen Capture & Sharing",
+                    "Unavailable on macOS 15+ (ScreenCaptureKit) and Ubuntu (PipeWire/X11) — only Windows DWM enforces client-side capture exclusion.",
+                    badge("Windows Only", pal.text_muted),
+                    pal,
+                )
+            },
             hairline(pal),
             setting_row(
                 "Allow Plugin Orchestration",

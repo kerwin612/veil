@@ -4,6 +4,21 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-09
+
+### Fixed & Changed (Honest Capability-Driven Lock & Unlock across macOS & Ubuntu)
+- **Honest Platform Boundary Alignment (macOS 15+ & Ubuntu)**:
+  - Updated `MacOsBackend::capabilities()` to honestly report `ghost_capture_exclusion: false` / `ghost_input_passthrough: false` / `human_vs_agent_input_split: false`, reflecting Apple's official deprecation of `NSWindowSharingNone` under modern ScreenCaptureKit & Remote Desktop pipelines.
+  - Unified capability-driven Lock behavior in `VeilDaemon::enter_lock`: on all platforms without OS capture exclusion (**both macOS and Ubuntu Linux**), Lock Screen cleanly uses `LockMode::Strict` (non-click-through, direct password+Enter unlock from both local and Remote Desktop keyboards) instead of enabling phantom click-through or key passthrough behind a visible opaque Lock Screen.
+- **True Full-Screen Lock Coverage (macOS & Ubuntu Wayland)**:
+  - In `MacOsBackend::configure_surface_window`, expanded Lock windows to full `NSScreen.frame` bounds *after* elevating to `NSScreenSaverWindowLevel` (`1000`), fixing AppKit's `constrainFrameRect` clamping that previously left the macOS Menu Bar and Dock exposed above the Lock Screen.
+  - On Ubuntu Wayland, Lock windows now request native compositor `Fullscreen` mode to cleanly cover the GNOME top bar and Ubuntu Dock.
+- **Visible `RemoteUnlock` Dialog Above Lock Screen (macOS & Ubuntu X11/Wayland)**:
+  - Added `PlatformBackend::configure_unlock_window(handle, above_lock)` so on platforms without capture exclusion (macOS & Ubuntu), `RemoteUnlock` floats strictly above the Lock Screen (`NS_SCREEN_SAVER_WINDOW_LEVEL + 1` on macOS; `_NET_WM_STATE_ABOVE` + `StackMode::ABOVE` on Ubuntu X11; `AlwaysOnTop` on Wayland), while keeping Windows's hidden-behind-Lock Remote Desktop behavior intact.
+  - Fixed `VeilDaemon::subscription()` Wayland keyboard fallback to avoid duplicating or intercepting input when a native input gate or `RemoteUnlock` dialog is active, and mirrored `PhysicalKeyEvent` into `RemoteUnlock` with full `UnlockIntent` preservation.
+- **Honest Tray, Control Center & Documentation Copy**:
+  - macOS Menu Bar tray now shows a clean single `Lock Screen` action (matching Ubuntu) while Windows retains `Ghost Mode` + `Strict Mode`; Control Center shows `Lock Screen Ready` and marks Panel capture exclusion clearly as `Windows Only` on macOS/Ubuntu; updated `README.md` 3-OS Capability Matrix.
+
 ## [0.4.2] - 2026-12-08
 
 ### Fixed (macOS TCC Accessibility Reliability)

@@ -146,34 +146,42 @@ fn build_tray_menu(
 
     let item_open_manager = MenuItem::new("Open Veil Control Center", true, None);
     let item_preview_lock = MenuItem::new("Safe Preview Lock Screen", true, None);
-    let item_lock_ghost = MenuItem::new(
-        if permissions_missing {
-            "Lock Screen (Ghost Mode · Setup Needed)"
-        } else {
-            "Lock Screen (Ghost Mode)"
-        },
-        true,
-        None,
-    );
-    let item_lock_strict = MenuItem::new(
-        if permissions_missing {
-            "Lock Screen (Strict Mode · Setup Needed)"
-        } else {
-            "Lock Screen (Strict Mode)"
-        },
-        true,
-        None,
-    );
+    #[cfg(target_os = "windows")]
+    let (lock_ghost_id, lock_strict_id) = {
+        let item_lock_ghost = MenuItem::new("Lock Screen (Ghost Mode)", true, None);
+        let item_lock_strict = MenuItem::new("Lock Screen (Strict Mode)", true, None);
+        let _ = menu.append(&item_open_manager);
+        let _ = menu.append(&item_preview_lock);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&item_lock_ghost);
+        let _ = menu.append(&item_lock_strict);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        (
+            Some(item_lock_ghost.id().clone()),
+            Some(item_lock_strict.id().clone()),
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let (lock_ghost_id, lock_strict_id) = {
+        let item_lock = MenuItem::new(
+            if permissions_missing {
+                "Lock Screen · Setup Needed"
+            } else {
+                "Lock Screen"
+            },
+            true,
+            None,
+        );
+        let _ = menu.append(&item_open_manager);
+        let _ = menu.append(&item_preview_lock);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&item_lock);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        (None, Some(item_lock.id().clone()))
+    };
     let item_toggle_awake = MenuItem::new("Toggle Keep Awake", true, None);
     let item_reload = MenuItem::new(escape_menu_label("Reload Config & Theme"), true, None);
     let item_quit = MenuItem::new("Quit Veil", true, None);
-
-    let _ = menu.append(&item_open_manager);
-    let _ = menu.append(&item_preview_lock);
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&item_lock_ghost);
-    let _ = menu.append(&item_lock_strict);
-    let _ = menu.append(&PredefinedMenuItem::separator());
 
     let mut panel_toggles = Vec::new();
     let mut toggle_all_panels = None;
@@ -216,8 +224,8 @@ fn build_tray_menu(
         unlock_now: None,
         open_manager: item_open_manager.id().clone(),
         preview_lock: Some(item_preview_lock.id().clone()),
-        lock_ghost: Some(item_lock_ghost.id().clone()),
-        lock_strict: Some(item_lock_strict.id().clone()),
+        lock_ghost: lock_ghost_id,
+        lock_strict: lock_strict_id,
         panel_toggles,
         toggle_all_panels,
         toggle_awake: Some(item_toggle_awake.id().clone()),

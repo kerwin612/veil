@@ -529,17 +529,17 @@ impl PlatformBackend for MacOsBackend {
         PlatformCapabilitiesDto {
             platform: "macos".into(),
             keep_awake: true,
-            ghost_capture_exclusion: true,
-            ghost_input_passthrough: true,
-            human_vs_agent_input_split: true,
+            ghost_capture_exclusion: false,
+            ghost_input_passthrough: false,
+            human_vs_agent_input_split: false,
             secure_desktop_detection: false,
             system_hard_lock_fallback: true,
             dual_process_watchdog: true,
             panel_surfaces: true,
             panel_bottom_layer: true,
             notes: vec![
-                "Native macOS AppKit NSWindow.sharingType = .none + CoreGraphics CGEventTap physical/injected split + IOKit IOPMAssertion.".into(),
-                "Grant Accessibility & Input Monitoring permissions in System Settings → Privacy & Security for Ghost Lock input interception.".into(),
+                "Native macOS AppKit full-screen Lock (NSScreenSaverWindowLevel covering Menu Bar & Dock) + CoreGraphics CGEventTap input lock + IOKit IOPMAssertion Keep-Awake.".into(),
+                "macOS 15+ ScreenCaptureKit and modern Remote Desktop tools ignore Apple's legacy NSWindowSharingNone flag, so Lock & Panels remain visible in screen shares; background CLI/IDE Coding Agents run uninterrupted.".into(),
             ],
         }
     }
@@ -807,6 +807,23 @@ impl PlatformBackend for MacOsBackend {
                 | NS_WINDOW_COLLECTION_FULL_SCREEN_AUXILIARY;
             let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
 
+            // For Lock Screen, expand the window frame to the full NSScreen bounds AFTER elevating
+            // to `NS_SCREEN_SAVER_WINDOW_LEVEL` so AppKit does not clamp it below the Menu Bar or Dock.
+            if policy.surface == SurfaceKind::Lock {
+                let mut screen: *mut AnyObject = msg_send![ns_window, screen];
+                if screen.is_null()
+                    && let Some(ns_screen_cls) = AnyClass::get(c"NSScreen")
+                {
+                    screen = msg_send![ns_screen_cls, mainScreen];
+                }
+                if !screen.is_null() {
+                    let full_frame: CGRect = msg_send![screen, frame];
+                    if full_frame.size.width > 0.0 && full_frame.size.height > 0.0 {
+                        let _: () = msg_send![ns_window, setFrame: full_frame, display: Bool::YES];
+                    }
+                }
+            }
+
             if policy.surface == SurfaceKind::Panel
                 && policy.z_order == PanelZOrder::Bottom
                 && !policy.editable
@@ -860,6 +877,28 @@ impl PlatformBackend for MacOsBackend {
                     let _: () = msg_send![ns_window, setBackgroundColor: color];
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn configure_unlock_window(
+        &self,
+        handle: RawWindowHandle,
+        above_lock: bool,
+    ) -> Result<(), PlatformError> {
+        if !above_lock {
+            return Ok(());
+        }
+        unsafe {
+            let ns_window = ns_window_from_handle(handle)?;
+            // Place RemoteUnlock strictly above the NSScreenSaverWindowLevel Lock Screen so it is
+            // always visible and interactive on macOS.
+            let _: () = msg_send![ns_window, setLevel: NS_SCREEN_SAVER_WINDOW_LEVEL + 1];
+            let _: () = msg_send![ns_window, setSharingType: 1usize];
+            let behavior: usize = NS_WINDOW_COLLECTION_CAN_JOIN_ALL_SPACES
+                | NS_WINDOW_COLLECTION_FULL_SCREEN_AUXILIARY;
+            let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
+            let _: () = msg_send![ns_window, orderFrontRegardless];
         }
         Ok(())
     }
