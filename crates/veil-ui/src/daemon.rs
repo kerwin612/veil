@@ -40,8 +40,8 @@ use veil_core::{
     default_lock_modules, default_lock_secondary_modules, hash_password,
 };
 use veil_platform::{
-    AppWindowTheme, InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
-    PlatformPermissionStatus, SurfaceWindowPolicy, clamp_bounds_to_monitors,
+    AppWindowTheme, InputGateGuard, MonitorRect, PermissionKind, PhysicalKeyEvent, PlatformBackend,
+    PlatformError, PlatformPermissionStatus, SurfaceWindowPolicy, clamp_bounds_to_monitors,
     format_launch_at_startup_command,
 };
 use veil_protocol::{
@@ -224,7 +224,7 @@ pub fn run_daemon(runtime: DaemonRuntime) -> iced::Result {
 
     let init_slot = Arc::new(Mutex::new(Some(runtime)));
 
-    iced::daemon(
+    let app = iced::daemon(
         move || {
             let rt = init_slot
                 .lock()
@@ -239,8 +239,17 @@ pub fn run_daemon(runtime: DaemonRuntime) -> iced::Result {
     .title(VeilDaemon::title)
     .theme(VeilDaemon::theme)
     .style(VeilDaemon::style)
-    .subscription(VeilDaemon::subscription)
-    .run()
+    .subscription(VeilDaemon::subscription);
+
+    #[cfg(not(target_os = "windows"))]
+    let app = app
+        .font(crate::design::INTER_LIGHT_TTF)
+        .font(crate::design::INTER_REGULAR_TTF)
+        .font(crate::design::INTER_SEMIBOLD_TTF)
+        .font(crate::design::INTER_BOLD_TTF)
+        .default_font(crate::design::FONT_UI);
+
+    app.run()
 }
 
 impl VeilDaemon {
@@ -285,6 +294,12 @@ impl VeilDaemon {
             !rt.start_minimized && !rt.lock_immediately && rt.config.general.open_manager_on_start;
         let manager_form = ManagerFormState::from_config(&rt.config);
         let config_path_display = rt.config_path.display().to_string();
+        let permissions = rt.backend.check_permissions();
+        #[cfg(target_os = "macos")]
+        {
+            let icon_rgba = build_app_icon_rgba(256);
+            rt.backend.set_application_icon(&icon_rgba, 256, 256);
+        }
         let main_thread_tray = MainThreadTrayHost::new(
             rt.hub.clone(),
             TrayHotkeys {
@@ -292,8 +307,8 @@ impl VeilDaemon {
                 panels_hotkey: rt.config.general.panels_hotkey.clone(),
             },
             rt.config.general.default_lock_mode,
+            !permissions.all_granted,
         );
-        let permissions = rt.backend.check_permissions();
 
         let mut app = Self {
             config_path: rt.config_path,
@@ -751,7 +766,7 @@ impl VeilDaemon {
             Message::Tick => self.handle_tick(),
             #[cfg(target_os = "macos")]
             Message::TrayPoll => {
-                self.main_thread_tray.poll();
+                self.main_thread_tray.poll(!self.permissions.all_granted);
                 Task::none()
             }
             Message::OverlayFrame => {
@@ -2195,8 +2210,38 @@ impl VeilDaemon {
                 self.refresh_cached_state();
                 Task::none()
             }
-            ManagerAction::OpenPermissionSettings => {
-                let _ = self.backend.open_permission_settings();
+            ManagerAction::RequestPermission(kind) => {
+                let _ = self.backend.request_permission(kind);
+                self.permissions = self.backend.check_permissions();
+                let label = match kind {
+                    PermissionKind::Accessibility => "Accessibility",
+                    PermissionKind::InputMonitoring => "Input Monitoring",
+                    PermissionKind::AllMissing => "Accessibility & Input Monitoring",
+                };
+                self.manager_form.notice = Some((
+                    format!(
+                        "Triggered OS authorization for {label}. Enable Veil in System Settings → Privacy & Security (relaunch Veil if macOS prompts for Input Monitoring)."
+                    ),
+                    false,
+                ));
+                Task::none()
+            }
+            ManagerAction::RecheckPermissions => {
+                self.permissions = self.backend.check_permissions();
+                if self.permissions.all_granted {
+                    self.manager_form.notice = Some((
+                        "All OS permissions granted — Ghost Mode is ready!".into(),
+                        false,
+                    ));
+                } else {
+                    self.manager_form.notice = Some((
+                        self.permissions
+                            .guidance
+                            .clone()
+                            .unwrap_or_else(|| "OS permissions are still pending.".into()),
+                        false,
+                    ));
+                }
                 Task::none()
             }
             ManagerAction::DismissNotice => {
@@ -2748,6 +2793,7 @@ impl VeilDaemon {
     }
 
     fn open_manager_window(&mut self) -> Task<Message> {
+        self.backend.activate_app();
         self.monitors = self.backend.list_monitors();
         self.hub.set_monitors(self.monitors.len());
         self.refresh_cached_state();
@@ -2775,6 +2821,7 @@ impl VeilDaemon {
     }
 
     fn open_lock_preview_window(&mut self, is_primary: bool) -> Task<Message> {
+        self.backend.activate_app();
         self.open_lock_preview_for_monitor(is_primary, None)
     }
 
@@ -3223,6 +3270,16 @@ impl VeilDaemon {
                     self.open_remote_unlock_window(UnlockIntent::OpenManager)
                 }
             }
+            HubEvent::PermissionSetupRequested => {
+                let _ = self.backend.request_permission(PermissionKind::AllMissing);
+                self.permissions = self.backend.check_permissions();
+                self.manager_form.tab = ManagerTab::Overview;
+                self.manager_form.notice = Some((
+                    "Approve Veil in System Settings → Privacy & Security (Accessibility & Input Monitoring) to enable Ghost Lock.".into(),
+                    false,
+                ));
+                self.open_manager_window()
+            }
             HubEvent::PreviewLockRequested => {
                 if !self.locked {
                     self.open_lock_preview_window(true)
@@ -3643,6 +3700,28 @@ impl VeilDaemon {
             return self.open_manager_window();
         }
 
+        // Passive OS permission flow (e.g. macOS Accessibility & Input Monitoring):
+        // instead of failing silently with a cryptic toast, proactively trigger the OS native
+        // authorization dialog + open System Settings and surface Control Center's setup checklist.
+        self.permissions = self.backend.check_permissions();
+        if !self.permissions.all_granted {
+            let _ = self.backend.request_permission(PermissionKind::AllMissing);
+            self.manager_form.tab = ManagerTab::Overview;
+            self.manager_form.notice = Some((
+                "Permission required before locking: approve Veil in System Settings → Privacy & Security (Accessibility & Input Monitoring), then engage Lock Screen again.".into(),
+                false,
+            ));
+            self.hub.push_log(LogEntry {
+                timestamp: Utc::now(),
+                source: "security".into(),
+                level: LogLevel::Warn,
+                message: self.permissions.guidance.clone().unwrap_or_else(|| {
+                    "Lock Screen paused: OS privacy permissions required.".into()
+                }),
+            });
+            return self.open_manager_window();
+        }
+
         let _ = self
             .backend
             .set_keep_awake(true, self.config.general.keep_awake_display);
@@ -3876,6 +3955,7 @@ impl VeilDaemon {
             };
         }
 
+        self.backend.activate_app();
         self.remote_unlock_intent = intent;
         self.remote_unlock_input.clear();
         self.remote_unlock_is_error = false;

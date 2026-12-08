@@ -128,6 +128,17 @@ impl Default for AppWindowTheme {
     }
 }
 
+/// Targeted OS permission request category (primarily macOS Privacy & Security).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionKind {
+    /// Prompt for any missing permission(s) and open the first missing Settings pane.
+    AllMissing,
+    /// Prompt for Accessibility (`AXIsProcessTrustedWithOptions`) and open Accessibility settings.
+    Accessibility,
+    /// Prompt for Input Monitoring (`CGRequestListenEventAccess`) and open Input Monitoring settings.
+    InputMonitoring,
+}
+
 /// Live OS-level security permission check (primarily macOS Accessibility & Input Monitoring).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformPermissionStatus {
@@ -202,6 +213,20 @@ pub trait PlatformBackend: Send + Sync {
     fn open_permission_settings(&self) -> Result<(), PlatformError> {
         Err(PlatformError::Unsupported("open_permission_settings"))
     }
+
+    /// Trigger the OS-native permission prompt (e.g. macOS Accessibility / Input Monitoring dialogs)
+    /// and navigate directly to the corresponding privacy pane.
+    fn request_permission(&self, _kind: PermissionKind) -> Result<(), PlatformError> {
+        self.open_permission_settings()
+    }
+
+    /// Bring the application process to the foreground (critical on macOS when opening windows from
+    /// the Menu Bar status item while another app is active).
+    fn activate_app(&self) {}
+
+    /// Apply a runtime RGBA8 application icon (e.g. macOS Dock / App Switcher icon when launched
+    /// outside a `.app` bundle).
+    fn set_application_icon(&self, _rgba: &[u8], _width: u32, _height: u32) {}
 
     /// Enumerate all connected monitors in virtual desktop coordinates.
     fn list_monitors(&self) -> Vec<MonitorRect>;

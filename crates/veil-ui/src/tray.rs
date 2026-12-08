@@ -67,6 +67,7 @@ fn snapshot_panels(panels: &[PanelRuntimeDto]) -> Vec<PanelMenuSnapshot> {
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 struct TrayMenuIds {
+    setup_permissions: Option<MenuId>,
     unlock_now: Option<MenuId>,
     open_manager: MenuId,
     preview_lock: Option<MenuId>,
@@ -97,6 +98,7 @@ fn build_tray_menu(
     locked: bool,
     lock_mode: LockMode,
     panels: &[PanelMenuSnapshot],
+    permissions_missing: bool,
 ) -> (Menu, TrayMenuIds, String) {
     let menu = Menu::new();
     if locked {
@@ -116,6 +118,7 @@ fn build_tray_menu(
         let _ = menu.append(&item_quit);
 
         let ids = TrayMenuIds {
+            setup_permissions: None,
             unlock_now: Some(item_unlock_now.id().clone()),
             open_manager: item_open_manager.id().clone(),
             preview_lock: None,
@@ -131,10 +134,36 @@ fn build_tray_menu(
         return (menu, ids, tooltip);
     }
 
+    let setup_permissions = if permissions_missing {
+        let item = MenuItem::new("[!] Grant Permissions Required...", true, None);
+        let id = item.id().clone();
+        let _ = menu.append(&item);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        Some(id)
+    } else {
+        None
+    };
+
     let item_open_manager = MenuItem::new("Open Veil Control Center", true, None);
     let item_preview_lock = MenuItem::new("Safe Preview Lock Screen", true, None);
-    let item_lock_ghost = MenuItem::new("Lock Screen (Ghost Mode)", true, None);
-    let item_lock_strict = MenuItem::new("Lock Screen (Strict Mode)", true, None);
+    let item_lock_ghost = MenuItem::new(
+        if permissions_missing {
+            "Lock Screen (Ghost Mode · Setup Needed)"
+        } else {
+            "Lock Screen (Ghost Mode)"
+        },
+        true,
+        None,
+    );
+    let item_lock_strict = MenuItem::new(
+        if permissions_missing {
+            "Lock Screen (Strict Mode · Setup Needed)"
+        } else {
+            "Lock Screen (Strict Mode)"
+        },
+        true,
+        None,
+    );
     let item_toggle_awake = MenuItem::new("Toggle Keep Awake", true, None);
     let item_reload = MenuItem::new(escape_menu_label("Reload Config & Theme"), true, None);
     let item_quit = MenuItem::new("Quit Veil", true, None);
@@ -183,6 +212,7 @@ fn build_tray_menu(
     let _ = menu.append(&item_quit);
 
     let ids = TrayMenuIds {
+        setup_permissions,
         unlock_now: None,
         open_manager: item_open_manager.id().clone(),
         preview_lock: Some(item_preview_lock.id().clone()),
@@ -203,7 +233,9 @@ fn build_tray_menu(
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn handle_menu_event(ev_id: &MenuId, ids: &TrayMenuIds, hub: &StateHub) -> bool {
-    if ids.unlock_now.as_ref().is_some_and(|id| id == ev_id) {
+    if ids.setup_permissions.as_ref().is_some_and(|id| id == ev_id) {
+        hub.emit(HubEvent::PermissionSetupRequested);
+    } else if ids.unlock_now.as_ref().is_some_and(|id| id == ev_id) {
         hub.emit(HubEvent::RemoteUnlockRequested {
             intent: UnlockIntent::UnlockOnly,
         });
@@ -297,18 +329,28 @@ pub struct MainThreadTrayHost {
     last_locked: bool,
     last_lock_mode: LockMode,
     last_panels: Vec<PanelMenuSnapshot>,
+    last_permissions_missing: bool,
     current_hotkeys: TrayHotkeys,
 }
 
 #[cfg(target_os = "macos")]
 impl MainThreadTrayHost {
-    pub fn new(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: LockMode) -> Self {
+    pub fn new(
+        hub: StateHub,
+        initial_hotkeys: TrayHotkeys,
+        default_mode: LockMode,
+        permissions_missing: bool,
+    ) -> Self {
         let initial_status = hub.status();
         let last_locked = initial_status.locked;
         let last_lock_mode = initial_status.lock_mode;
         let last_panels = snapshot_panels(&hub.list_panels());
-        let (initial_menu, ids, initial_tooltip) =
-            build_tray_menu(last_locked, last_lock_mode, &last_panels);
+        let (initial_menu, ids, initial_tooltip) = build_tray_menu(
+            last_locked,
+            last_lock_mode,
+            &last_panels,
+            permissions_missing,
+        );
 
         let icon = build_shield_icon();
         let tray = match TrayIconBuilder::new()
@@ -347,12 +389,13 @@ impl MainThreadTrayHost {
             last_locked,
             last_lock_mode,
             last_panels,
+            last_permissions_missing: permissions_missing,
             current_hotkeys: initial_hotkeys,
         }
     }
 
     /// Poll menu clicks, global hotkeys, and live lock/panel menu updates on the macOS main thread.
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self, permissions_missing: bool) {
         let cur_status = self.hub.status();
         let cur_panels = snapshot_panels(&self.hub.list_panels());
         let panel_hotkeys_changed = cur_panels
@@ -362,12 +405,18 @@ impl MainThreadTrayHost {
         if cur_status.locked != self.last_locked
             || cur_status.lock_mode != self.last_lock_mode
             || cur_panels != self.last_panels
+            || permissions_missing != self.last_permissions_missing
         {
             self.last_locked = cur_status.locked;
             self.last_lock_mode = cur_status.lock_mode;
             self.last_panels = cur_panels;
-            let (next_menu, next_ids, next_tooltip) =
-                build_tray_menu(self.last_locked, self.last_lock_mode, &self.last_panels);
+            self.last_permissions_missing = permissions_missing;
+            let (next_menu, next_ids, next_tooltip) = build_tray_menu(
+                self.last_locked,
+                self.last_lock_mode,
+                &self.last_panels,
+                self.last_permissions_missing,
+            );
             self.ids = next_ids;
             if let Some(t) = self.tray.as_ref() {
                 t.set_menu(Some(Box::new(next_menu)));
@@ -442,11 +491,16 @@ pub struct MainThreadTrayHost;
 
 #[cfg(not(target_os = "macos"))]
 impl MainThreadTrayHost {
-    pub fn new(_hub: StateHub, _initial_hotkeys: TrayHotkeys, _default_mode: LockMode) -> Self {
+    pub fn new(
+        _hub: StateHub,
+        _initial_hotkeys: TrayHotkeys,
+        _default_mode: LockMode,
+        _permissions_missing: bool,
+    ) -> Self {
         Self
     }
 
-    pub fn poll(&mut self) {}
+    pub fn poll(&mut self, _permissions_missing: bool) {}
 }
 
 // ============================================================================
@@ -461,7 +515,7 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
     let mut last_panels = snapshot_panels(&hub.list_panels());
     let mut current_hotkeys = initial_hotkeys;
     let (initial_menu, mut ids, initial_tooltip) =
-        build_tray_menu(last_locked, last_lock_mode, &last_panels);
+        build_tray_menu(last_locked, last_lock_mode, &last_panels, false);
 
     let icon = build_shield_icon();
     let tray: Option<TrayIcon> = match TrayIconBuilder::new()
@@ -510,7 +564,7 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
             last_lock_mode = cur_status.lock_mode;
             last_panels = cur_panels;
             let (next_menu, next_ids, next_tooltip) =
-                build_tray_menu(last_locked, last_lock_mode, &last_panels);
+                build_tray_menu(last_locked, last_lock_mode, &last_panels, false);
             ids = next_ids;
             if let Some(t) = tray.as_ref() {
                 t.set_menu(Some(Box::new(next_menu)));

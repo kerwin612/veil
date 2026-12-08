@@ -16,8 +16,8 @@ mod unix_impl;
 
 use std::sync::Arc;
 pub use traits::{
-    AppWindowTheme, InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
-    PlatformPermissionStatus, SurfaceWindowPolicy, clamp_bounds_to_monitors,
+    AppWindowTheme, InputGateGuard, MonitorRect, PermissionKind, PhysicalKeyEvent, PlatformBackend,
+    PlatformError, PlatformPermissionStatus, SurfaceWindowPolicy, clamp_bounds_to_monitors,
     format_launch_at_startup_command,
 };
 

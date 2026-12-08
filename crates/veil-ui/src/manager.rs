@@ -3,8 +3,8 @@
 //! theme gallery, Plugin & permission grant manager, Security & Hotkeys, and Activity Log.
 
 use crate::design::{
-    ButtonTone, FONT_BOLD, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette, badge, card,
-    card_shadow, chip, close_icon, hairline, hotkey_keycaps, lighten, mix, permission_chip,
+    ButtonTone, FONT_BOLD, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, FONT_UI, Palette, badge,
+    card, card_shadow, chip, close_icon, hairline, hotkey_keycaps, lighten, mix, permission_chip,
     setting_row, status_dot, styled_button, styled_input, styled_scrollable,
     styled_scrollable_with_id, styled_slider, styled_toggler, to_color, veil_logo, with_alpha,
 };
@@ -18,7 +18,7 @@ use veil_core::{
     BUILTIN_LOCK_DEFAULT, BUILTIN_PANEL_DEFAULT, ScreenCareMode, SurfaceModuleConfig, VeilConfig,
     VeilTheme,
 };
-use veil_platform::{MonitorRect, PlatformPermissionStatus};
+use veil_platform::{MonitorRect, PermissionKind, PlatformPermissionStatus};
 use veil_protocol::{
     ActiveLayoutsDto, AgentStatus, DashboardSnapshot, HotkeyStatusDto, LayoutSummaryDto, LockMode,
     LogLevel, ModuleSummaryDto, MonitorRole, OverlaySummaryDto, PanelPromoteTrigger,
@@ -219,7 +219,8 @@ pub enum ManagerAction {
     ClearDemoData,
     ClearCompletedAgents,
     ClearLogs,
-    OpenPermissionSettings,
+    RequestPermission(PermissionKind),
+    RecheckPermissions,
     DismissNotice,
     Noop,
 }
@@ -533,11 +534,9 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
             indicator,
             text(label)
                 .size(13)
-                .font(if active {
-                    FONT_SEMIBOLD
-                } else {
-                    iced::Font::DEFAULT
-                })
+                .font(if active { FONT_SEMIBOLD } else { FONT_UI })
+                .line_height(text::LineHeight::Relative(1.15))
+                .align_y(iced::alignment::Vertical::Center)
                 .color(if active { pal.text } else { pal.text_secondary }),
             space().width(Length::Fill),
         ]
@@ -595,6 +594,8 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
             text("Keep-Awake")
                 .size(12)
                 .font(FONT_SEMIBOLD)
+                .line_height(text::LineHeight::Relative(1.15))
+                .align_y(iced::alignment::Vertical::Center)
                 .color(pal.text)
                 .wrapping(text::Wrapping::None),
             space().width(Length::Fill),
@@ -748,19 +749,26 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     } else {
         format!("{} displays", data.monitors.len().max(1))
     };
-    let lock_cta = if password_set {
-        styled_button(
-            "Engage Lock",
-            ButtonTone::Tinted(pal.warn),
-            pal,
-            ManagerAction::EngageRealLock(LockMode::Ghost),
-        )
-    } else {
+    let lock_cta = if !password_set {
         styled_button(
             "Set Password →",
             ButtonTone::Tinted(pal.warn),
             pal,
             ManagerAction::SelectTab(ManagerTab::Security),
+        )
+    } else if !data.permissions.all_granted {
+        styled_button(
+            "Grant Permissions →",
+            ButtonTone::Tinted(pal.warn),
+            pal,
+            ManagerAction::RequestPermission(PermissionKind::AllMissing),
+        )
+    } else {
+        styled_button(
+            "Engage Lock",
+            ButtonTone::Tinted(pal.warn),
+            pal,
+            ManagerAction::EngageRealLock(LockMode::Ghost),
         )
     };
 
@@ -1126,9 +1134,133 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         18.0,
     );
 
-    column![header, lock_banner, kpis, panels_card, feed_card]
-        .spacing(16)
+    let mut page = Column::new().spacing(16).width(Length::Fill).push(header);
+
+    if !data.permissions.all_granted {
+        let ax_ok = data.permissions.accessibility_granted;
+        let im_ok = data.permissions.input_monitoring_granted;
+
+        let perm_row = |title: &'static str,
+                        desc: &'static str,
+                        granted: bool,
+                        btn_label: &'static str,
+                        kind: PermissionKind| {
+            let dot_col = if granted { pal.success } else { pal.warn };
+            let mut r = row![
+                status_dot(dot_col, 7.0),
+                column![
+                    row![
+                        text(title)
+                            .size(13)
+                            .font(FONT_SEMIBOLD)
+                            .color(pal.text)
+                            .wrapping(text::Wrapping::None),
+                        badge(if granted { "Granted" } else { "Required" }, dot_col),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                    text(desc).size(11.5).color(pal.text_muted),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+
+            if !granted {
+                r = r.push(styled_button(
+                    btn_label,
+                    ButtonTone::Tinted(pal.warn),
+                    pal,
+                    ManagerAction::RequestPermission(kind),
+                ));
+            }
+            container(r)
+                .padding(Padding::from([10, 12]))
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(with_alpha(pal.elevated, 0.55).into()),
+                    border: Border {
+                        color: if granted {
+                            with_alpha(pal.success, 0.28)
+                        } else {
+                            with_alpha(pal.warn, 0.35)
+                        },
+                        width: 1.0,
+                        radius: 10.0.into(),
+                    },
+                    ..Default::default()
+                })
+        };
+
+        let perm_card = container(
+            column![
+                row![
+                    status_dot(pal.warn, 8.0),
+                    text("System Permissions Required for Ghost Lock")
+                        .size(14)
+                        .font(FONT_BOLD)
+                        .color(pal.text),
+                    space().width(Length::Fill),
+                    styled_button(
+                        "Re-check",
+                        ButtonTone::Ghost,
+                        pal,
+                        ManagerAction::RecheckPermissions,
+                    ),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+                text(
+                    "Approve Veil in System Settings → Privacy & Security so Ghost Lock can intercept physical keyboard/mouse input while letting AI agents run unobstructed."
+                )
+                .size(12)
+                .color(pal.text_secondary),
+                perm_row(
+                    "Accessibility",
+                    "Allows Veil to intercept physical input and protect Ghost Lock windows.",
+                    ax_ok,
+                    "Grant Accessibility",
+                    PermissionKind::Accessibility,
+                ),
+                perm_row(
+                    "Input Monitoring",
+                    "Allows Veil to read physical unlock keystrokes without leaking them to background apps.",
+                    im_ok,
+                    "Grant Input Monitoring",
+                    PermissionKind::InputMonitoring,
+                ),
+                text(
+                    "Status refreshes automatically once enabled. macOS may require relaunching Veil after enabling Input Monitoring."
+                )
+                .size(11)
+                .color(pal.text_muted),
+            ]
+            .spacing(10)
+            .width(Length::Fill),
+        )
+        .padding(16.0)
         .width(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(mix(pal.surface, pal.warn, if pal.is_light { 0.05 } else { 0.08 }).into()),
+            border: Border {
+                color: with_alpha(pal.warn, 0.45),
+                width: 1.0,
+                radius: pal.radius.into(),
+            },
+            shadow: card_shadow(pal),
+            ..Default::default()
+        });
+
+        page = page.push(perm_card);
+    }
+
+    page.push(lock_banner)
+        .push(kpis)
+        .push(panels_card)
+        .push(feed_card)
         .into()
 }
 
@@ -1151,15 +1283,16 @@ fn render_surfaces<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         let active = data.form.surface_sub == sub;
         seg = seg.push(
             button(
-                text(label)
-                    .size(13)
-                    .font(if active {
-                        FONT_SEMIBOLD
-                    } else {
-                        iced::Font::DEFAULT
-                    })
-                    .color(if active { pal.text } else { pal.text_secondary })
-                    .wrapping(text::Wrapping::None),
+                container(
+                    text(label)
+                        .size(13)
+                        .font(if active { FONT_SEMIBOLD } else { FONT_UI })
+                        .line_height(text::LineHeight::Relative(1.15))
+                        .align_y(iced::alignment::Vertical::Center)
+                        .color(if active { pal.text } else { pal.text_secondary })
+                        .wrapping(text::Wrapping::None),
+                )
+                .align_y(Alignment::Center),
             )
             .padding(Padding::from([8, 18]))
             .style(move |_t, status| {
@@ -1645,11 +1778,9 @@ fn render_surface_panels_tab<'a>(
                     status_dot(dot_color, 7.0),
                     text(p.spec.title.as_str())
                         .size(12)
-                        .font(if active {
-                            FONT_SEMIBOLD
-                        } else {
-                            iced::Font::DEFAULT
-                        })
+                        .font(if active { FONT_SEMIBOLD } else { FONT_UI })
+                        .line_height(text::LineHeight::Relative(1.15))
+                        .align_y(iced::alignment::Vertical::Center)
                         .color(if active { pal.text } else { pal.text_secondary })
                         .wrapping(text::Wrapping::None),
                 ]
@@ -3333,10 +3464,10 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
             "OS Privacy Permissions",
             guidance,
             styled_button(
-                "Open System Settings",
+                "Request & Open Settings",
                 ButtonTone::Tinted(pal.warn),
                 pal,
-                ManagerAction::OpenPermissionSettings,
+                ManagerAction::RequestPermission(PermissionKind::AllMissing),
             ),
             pal,
         ));
@@ -3956,19 +4087,20 @@ fn render_lock_display_content_card<'a>(
     let mut monitor_tabs = Row::new().spacing(6).align_y(Alignment::Center);
     let make_monitor_tab = |label: String, is_selected: bool, tab_target: LockMonitorTarget| {
         button(
-            text(label)
-                .size(12)
-                .font(if is_selected {
-                    FONT_SEMIBOLD
-                } else {
-                    iced::Font::DEFAULT
-                })
-                .color(if is_selected {
-                    pal.text
-                } else {
-                    pal.text_secondary
-                })
-                .wrapping(text::Wrapping::None),
+            container(
+                text(label)
+                    .size(12)
+                    .font(if is_selected { FONT_SEMIBOLD } else { FONT_UI })
+                    .line_height(text::LineHeight::Relative(1.15))
+                    .align_y(iced::alignment::Vertical::Center)
+                    .color(if is_selected {
+                        pal.text
+                    } else {
+                        pal.text_secondary
+                    })
+                    .wrapping(text::Wrapping::None),
+            )
+            .align_y(Alignment::Center),
         )
         .padding(Padding::from([6, 12]))
         .style(move |_t, status| {

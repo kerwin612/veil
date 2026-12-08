@@ -14,8 +14,8 @@
 //!   and instant Lock Screen (`SACLockScreenImmediate` with `pmset displaysleepnow` fallback).
 
 use crate::traits::{
-    AppWindowTheme, InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
-    PlatformPermissionStatus, SurfaceWindowPolicy,
+    AppWindowTheme, InputGateGuard, MonitorRect, PermissionKind, PhysicalKeyEvent, PlatformBackend,
+    PlatformError, PlatformPermissionStatus, SurfaceWindowPolicy,
 };
 use objc2::encode::{Encode, Encoding};
 use objc2::msg_send;
@@ -139,6 +139,17 @@ type CGEventTapCallBack = unsafe extern "C" fn(
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFRunLoopCommonModes: CFStringRef;
+    static kCFBooleanTrue: *const c_void;
+    static kCFTypeDictionaryKeyCallBacks: u8;
+    static kCFTypeDictionaryValueCallBacks: u8;
+    fn CFDictionaryCreate(
+        allocator: CFAllocatorRef,
+        keys: *const *const c_void,
+        values: *const *const c_void,
+        num_values: CFIndex,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> *const c_void;
     fn CFStringCreateWithCString(
         alloc: CFAllocatorRef,
         c_str: *const c_char,
@@ -171,6 +182,7 @@ unsafe extern "C" {
     fn CGDisplayModeRelease(mode: *const c_void);
 
     fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
     fn CGEventTapCreate(
         tap: u32,
         place: u32,
@@ -196,7 +208,9 @@ unsafe extern "C" {
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXIsProcessTrusted() -> bool;
+    fn AXIsProcessTrustedWithOptions(options: *const c_void) -> bool;
 }
 
 #[link(name = "IOKit", kind = "framework")]
@@ -453,6 +467,30 @@ fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, Plat
     Ok(out)
 }
 
+fn prompt_accessibility_permission() {
+    unsafe {
+        let key = kAXTrustedCheckOptionPrompt;
+        let val = kCFBooleanTrue;
+        let dict = CFDictionaryCreate(
+            null_mut(),
+            &key,
+            &val,
+            1,
+            (&raw const kCFTypeDictionaryKeyCallBacks).cast::<c_void>(),
+            (&raw const kCFTypeDictionaryValueCallBacks).cast::<c_void>(),
+        );
+        if !dict.is_null() {
+            let _ = AXIsProcessTrustedWithOptions(dict);
+            CFRelease(dict);
+        }
+    }
+}
+
+fn open_macos_privacy_pane(pane: &str) {
+    let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+    let _ = Command::new("open").arg(url).spawn();
+}
+
 impl PlatformBackend for MacOsBackend {
     fn capabilities(&self) -> PlatformCapabilitiesDto {
         PlatformCapabilitiesDto {
@@ -501,13 +539,80 @@ impl PlatformBackend for MacOsBackend {
     }
 
     fn open_permission_settings(&self) -> Result<(), PlatformError> {
-        let url = if unsafe { !AXIsProcessTrusted() } {
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-        } else {
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-        };
-        let _ = Command::new("open").arg(url).spawn();
+        self.request_permission(PermissionKind::AllMissing)
+    }
+
+    fn request_permission(&self, kind: PermissionKind) -> Result<(), PlatformError> {
+        match kind {
+            PermissionKind::Accessibility => {
+                prompt_accessibility_permission();
+                open_macos_privacy_pane("Privacy_Accessibility");
+            }
+            PermissionKind::InputMonitoring => {
+                unsafe {
+                    let _ = CGRequestListenEventAccess();
+                }
+                open_macos_privacy_pane("Privacy_ListenEvent");
+            }
+            PermissionKind::AllMissing => {
+                let ax = unsafe { AXIsProcessTrusted() };
+                let im = unsafe { CGPreflightListenEventAccess() };
+                if !ax {
+                    prompt_accessibility_permission();
+                }
+                if !im {
+                    unsafe {
+                        let _ = CGRequestListenEventAccess();
+                    }
+                }
+                if !ax {
+                    open_macos_privacy_pane("Privacy_Accessibility");
+                } else if !im {
+                    open_macos_privacy_pane("Privacy_ListenEvent");
+                } else {
+                    open_macos_privacy_pane("Privacy_Accessibility");
+                }
+            }
+        }
         Ok(())
+    }
+
+    fn activate_app(&self) {
+        unsafe {
+            if let Some(app_cls) = AnyClass::get(c"NSApplication") {
+                let app: *mut AnyObject = msg_send![app_cls, sharedApplication];
+                if !app.is_null() {
+                    let _: () = msg_send![app, activateIgnoringOtherApps: Bool::YES];
+                }
+            }
+        }
+    }
+
+    fn set_application_icon(&self, rgba: &[u8], width: u32, height: u32) {
+        let Ok(png_bytes) = encode_rgba_png(rgba, width, height) else {
+            return;
+        };
+        unsafe {
+            if let Some(app_cls) = AnyClass::get(c"NSApplication")
+                && let Some(data_cls) = AnyClass::get(c"NSData")
+                && let Some(img_cls) = AnyClass::get(c"NSImage")
+            {
+                let app: *mut AnyObject = msg_send![app_cls, sharedApplication];
+                let ns_data: *mut AnyObject = msg_send![
+                    data_cls,
+                    dataWithBytes: png_bytes.as_ptr().cast::<c_void>(),
+                    length: png_bytes.len()
+                ];
+                if !app.is_null() && !ns_data.is_null() {
+                    let alloc: *mut AnyObject = msg_send![img_cls, alloc];
+                    let img: *mut AnyObject = msg_send![alloc, initWithData: ns_data];
+                    if !img.is_null() {
+                        let _: () = msg_send![app, setApplicationIconImage: img];
+                        let _: () = msg_send![img, release];
+                    }
+                }
+            }
+        }
     }
 
     fn list_monitors(&self) -> Vec<MonitorRect> {

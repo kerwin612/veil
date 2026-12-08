@@ -77,6 +77,7 @@ pub enum HubEvent {
         payload: serde_json::Value,
     },
     OpenManagerRequested,
+    PermissionSetupRequested,
     PreviewLockRequested,
     PanelsChanged,
     PanelEditToggled {

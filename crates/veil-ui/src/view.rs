@@ -2,8 +2,9 @@
 //! Uses Veil's unified typography, glowing status indicators, shadows, and thin scrollbars.
 
 use crate::design::{
-    ButtonTone, FONT_BOLD, FONT_LIGHT, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, Palette,
-    badge, chip, status_dot, styled_button, styled_scrollable, to_color, veil_logo, with_alpha,
+    ButtonTone, FONT_BOLD, FONT_LIGHT, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, FONT_UI,
+    Palette, badge, chip, status_dot, styled_button, styled_scrollable, to_color, veil_logo,
+    with_alpha,
 };
 use crate::overlay::{AnchorBox, GeometryCollector};
 use chrono::{DateTime, Local, Utc};
@@ -349,7 +350,7 @@ fn render_node<'a>(
             } else if *size <= 12.0 {
                 FONT_SEMIBOLD
             } else {
-                iced::Font::DEFAULT
+                FONT_UI
             };
             text(rendered).size(*size).font(font).color(col).into()
         }
@@ -3136,11 +3137,7 @@ fn render_stage_slot<'a>(
                 } else {
                     14.0
                 })
-                .font(if item.pinned {
-                    FONT_SEMIBOLD
-                } else {
-                    iced::Font::DEFAULT
-                })
+                .font(if item.pinned { FONT_SEMIBOLD } else { FONT_UI })
                 .color(pal.text),
         );
     }

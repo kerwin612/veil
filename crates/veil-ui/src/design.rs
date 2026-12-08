@@ -13,26 +13,46 @@ use iced::{
 use veil_core::{Rgba, VeilTheme};
 use veil_protocol::PluginPermission;
 
+/// Embedded Inter v4.1 static weights (SIL OFL 1.1) for macOS & Linux.
+/// Inter's OpenType vertical metrics are engineered with `top_gap == descent` (`+0.000em` drift),
+/// eliminating the upward baseline bias of macOS `.SF NS` / `Helvetica` in `cosmic-text`.
+#[cfg(not(target_os = "windows"))]
+pub const INTER_LIGHT_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Light.ttf");
+#[cfg(not(target_os = "windows"))]
+pub const INTER_REGULAR_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+#[cfg(not(target_os = "windows"))]
+pub const INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+#[cfg(not(target_os = "windows"))]
+pub const INTER_BOLD_TTF: &[u8] = include_bytes!("../assets/fonts/Inter-Bold.ttf");
+
+#[cfg(target_os = "windows")]
+pub const FONT_UI: Font = Font::DEFAULT;
+#[cfg(not(target_os = "windows"))]
+pub const FONT_UI: Font = Font::with_name("Inter");
+
 pub const FONT_LIGHT: Font = Font {
     weight: font::Weight::Light,
-    ..Font::DEFAULT
+    ..FONT_UI
 };
 
 pub const FONT_SEMIBOLD: Font = Font {
     weight: font::Weight::Semibold,
-    ..Font::DEFAULT
+    ..FONT_UI
 };
 
 pub const FONT_BOLD: Font = Font {
     weight: font::Weight::Bold,
-    ..Font::DEFAULT
+    ..FONT_UI
 };
 
+#[cfg(target_os = "macos")]
+pub const FONT_MONO: Font = Font::with_name("Menlo");
+#[cfg(not(target_os = "macos"))]
 pub const FONT_MONO: Font = Font::MONOSPACE;
 
 pub const FONT_MONO_SEMIBOLD: Font = Font {
     weight: font::Weight::Semibold,
-    ..Font::MONOSPACE
+    ..FONT_MONO
 };
 
 /// Theme-derived concrete color tokens used across all windows and widgets.
@@ -330,8 +350,11 @@ pub fn badge<'a, M: 'a>(label: impl Into<String>, color: Color) -> Element<'a, M
             .size(11)
             .font(FONT_SEMIBOLD)
             .color(color)
+            .line_height(text::LineHeight::Relative(1.15))
+            .align_y(iced::alignment::Vertical::Center)
             .wrapping(text::Wrapping::None),
     )
+    .align_y(Alignment::Center)
     .padding(Padding::from([3, 9]))
     .style(move |_| container::Style {
         background: Some(bg.into()),
@@ -352,8 +375,11 @@ pub fn chip<'a, M: 'a>(label: impl Into<String>, pal: Palette) -> Element<'a, M>
             .size(11)
             .font(FONT_MONO)
             .color(pal.text_secondary)
+            .line_height(text::LineHeight::Relative(1.15))
+            .align_y(iced::alignment::Vertical::Center)
             .wrapping(text::Wrapping::None),
     )
+    .align_y(Alignment::Center)
     .padding(Padding::from([3, 8]))
     .style(move |_| container::Style {
         background: Some(with_alpha(pal.elevated, 0.9).into()),
@@ -376,8 +402,11 @@ pub fn hotkey_keycaps<'a, M: 'a>(spec: &str, pal: Palette) -> Element<'a, M> {
                 .size(11)
                 .font(FONT_MONO_SEMIBOLD)
                 .color(pal.text)
+                .line_height(text::LineHeight::Relative(1.15))
+                .align_y(iced::alignment::Vertical::Center)
                 .wrapping(text::Wrapping::None),
         )
+        .align_y(Alignment::Center)
         .padding(Padding::from([2, 7]))
         .style(move |_| container::Style {
             background: Some(pal.elevated.into()),
@@ -488,11 +517,16 @@ pub fn styled_button<'a, M: Clone + 'a>(
     };
 
     button(
-        text(label.into())
-            .size(13)
-            .font(FONT_SEMIBOLD)
-            .color(text_col)
-            .wrapping(text::Wrapping::None),
+        container(
+            text(label.into())
+                .size(13)
+                .font(FONT_SEMIBOLD)
+                .color(text_col)
+                .line_height(text::LineHeight::Relative(1.15))
+                .align_y(iced::alignment::Vertical::Center)
+                .wrapping(text::Wrapping::None),
+        )
+        .align_y(Alignment::Center),
     )
     .padding(Padding::from([8, 14]))
     .style(move |_theme, status| button_style(&tone, pal, status))
@@ -587,7 +621,7 @@ pub fn styled_input<'a, M: Clone + 'a>(
         .secure(secure)
         .padding(Padding::from([10, 14]))
         .size(13)
-        .font(if secure { FONT_MONO } else { Font::DEFAULT })
+        .font(if secure { FONT_MONO } else { FONT_UI })
         .style(move |_theme, status| {
             let (bg, border_col, border_w) = match status {
                 text_input::Status::Active => (pal.input_bg, pal.border_subtle, 1.0),
@@ -645,7 +679,7 @@ pub fn styled_submit_input<'a, M: Clone + 'a>(
         .secure(secure)
         .padding(Padding::from([10, 14]))
         .size(13)
-        .font(if secure { FONT_MONO } else { Font::DEFAULT })
+        .font(if secure { FONT_MONO } else { FONT_UI })
         .style(move |_theme, status| {
             let (bg, border_col, border_w) = match status {
                 text_input::Status::Active => (pal.input_bg, pal.border_subtle, 1.0),

@@ -61,6 +61,24 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/plugins"
 cp "$RELEASE_DIR/veil" "$APP/Contents/MacOS/veil"
 chmod +x "$APP/Contents/MacOS/veil"
 
+# Build native multi-resolution macOS App Icon (Veil.icns) for Finder, Dock & Launchpad
+ICON_SRC="$REPO_ROOT/assets/veil-1024.png"
+if [[ ! -f "$ICON_SRC" ]]; then
+  ICON_SRC="$REPO_ROOT/assets/veil-256.png"
+fi
+if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1 && [[ -f "$ICON_SRC" ]]; then
+  ICONSET_DIR="$STAGE/Veil.iconset"
+  rm -rf "$ICONSET_DIR"
+  mkdir -p "$ICONSET_DIR"
+  for sz in 16 32 128 256 512; do
+    sips -z "$sz" "$sz" "$ICON_SRC" --out "$ICONSET_DIR/icon_${sz}x${sz}.png" >/dev/null
+    sz2=$((sz * 2))
+    sips -z "$sz2" "$sz2" "$ICON_SRC" --out "$ICONSET_DIR/icon_${sz}x${sz}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET_DIR" -o "$APP/Contents/Resources/Veil.icns"
+  rm -rf "$ICONSET_DIR"
+fi
+
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -72,6 +90,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <string>Veil</string>
   <key>CFBundleExecutable</key>
   <string>veil</string>
+  <key>CFBundleIconFile</key>
+  <string>Veil</string>
   <key>CFBundleIdentifier</key>
   <string>io.veil-rs.veil</string>
   <key>CFBundleInfoDictionaryVersion</key>

@@ -4,6 +4,21 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
+### Fixed & Improved (Native macOS Polish)
+- **Native macOS App Icon (`Veil.icns`) in Launchpad, Finder & Dock**:
+  - Generated a supersampled `1024×1024` Retina source icon (`assets/veil-1024.png`), updated `scripts/package-macos.sh` to compile multi-resolution `Veil.icns` (`16`..`512@2x`) via `sips` + `iconutil` and declare `CFBundleIconFile` in `Veil.app/Contents/Info.plist`.
+  - Updated `install.sh` to touch `/Applications/Veil.app` and refresh LaunchServices (`lsregister -f`) after install, and added runtime `NSApplication.setApplicationIconImage:` in `MacOsBackend` so CLI/dev launches also display the Veil icon in Dock and Command-Tab.
+- **Mathematically Centered Single-Line Typography on macOS & Linux**:
+  - Bundled official static **Inter v4.1** weights (`Light`, `Regular`, `SemiBold`, `Bold`, SIL OFL 1.1) as the default UI font on macOS & Linux (`top_gap == descent`, `0.000em` vertical drift — fixing the `+0.186em` upward baseline shift of macOS `.SF NS` / `Helvetica` in `cosmic-text`) and switched macOS monospace font to `Menlo`.
+  - Tightened single-line `line_height(1.15)` and vertical centering across buttons, badges, chips, hotkey keycaps, sidebar items, and segmented tabs (`design.rs`, `manager.rs`, `view.rs`).
+- **Active & Passive Native macOS System Permission Flows**:
+  - Implemented `AXIsProcessTrustedWithOptions(kAXTrustedCheckOptionPrompt = true)` and `CGRequestListenEventAccess()` in `MacOsBackend::request_permission`, triggering Apple's native system authorization prompts and automatically registering `Veil.app` in **System Settings → Privacy & Security → Accessibility / Input Monitoring** (plus direct navigation to the exact missing pane).
+  - Added `[NSApp activateIgnoringOtherApps:YES]` (`PlatformBackend::activate_app`) so clicking Menu Bar items reliably brings Control Center, Lock Preview, and Remote Unlock windows to the foreground.
+  - **Passive flow**: Clicking Lock Screen (from Menu Bar tray, Hotkey, or Control Center) when permissions are missing now immediately triggers macOS's native authorization prompt, opens Privacy & Security, brings Control Center to front on `Overview`, and shows clear actionable guidance instead of failing silently with a corner error toast.
+  - **Active flow**: Added a prominent **System Permissions Required for Ghost Lock** setup checklist card at the top of `Overview` with independent live status badges and one-click `Grant Accessibility` / `Grant Input Monitoring` / `Re-check` controls, plus a `[!] Grant Permissions Required...` top entry in the macOS Menu Bar dropdown whenever permissions are pending.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

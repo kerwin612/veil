@@ -88,8 +88,10 @@ if [[ "$PLATFORM" == "macos" ]]; then
   pkill -x veil 2>/dev/null || true
   rm -rf "$APP_DST"
   cp -R "$EXTRACT_DIR/Veil.app" "$APP_DST"
-  # Remove quarantine attribute if downloaded via curl/browser
+  # Remove quarantine attribute if downloaded via curl/browser & refresh Launchpad/Finder icon cache
   xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
+  touch "$APP_DST"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP_DST" >/dev/null 2>&1 || true
 
   if [[ -w "/usr/local/bin" ]]; then
     BIN_LINK="/usr/local/bin/veil"
