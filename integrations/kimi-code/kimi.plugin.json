@@ -1,0 +1,31 @@
+{
+  "name": "veil-telemetry",
+  "version": "0.1.0",
+  "description": "Official Veil telemetry plugin for Kimi Code — streams live session status, tool calls, permission alerts, failures, and turn completions to Veil.",
+  "author": "Veil Contributors",
+  "license": "MIT OR Apache-2.0",
+  "keywords": ["veil", "telemetry", "hooks", "dashboard", "notifications"],
+  "interface": {
+    "displayName": "Veil Telemetry",
+    "shortDescription": "Live Kimi Code session telemetry on Veil Lock Screen and Panels"
+  },
+  "skills": "./skills/",
+  "hooks": [
+    { "event": "SessionStart", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "UserPromptSubmit", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "TurnStarted", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "PreToolUse", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "PostToolUse", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "PostToolUseFailure", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "PermissionRequest", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "PermissionResult", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "Notification", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "TaskStarted", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "SubagentStart", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "SubagentStop", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "Stop", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "StopFailure", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "Interrupt", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 },
+    { "event": "SessionEnd", "command": "node ./hooks/veil-agent-hook.mjs --source kimi-code --title \"Kimi Code\"", "timeout": 3 }
+  ]
+}

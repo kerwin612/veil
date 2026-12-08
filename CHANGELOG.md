@@ -4,6 +4,12 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Native Kimi Code Plugin & Default Lifecycle Telemetry**:
+  - Added self-contained `integrations/kimi-code/kimi.plugin.json` with native lifecycle hooks and the Veil Skill, covering session/turn starts, prompts, tool success/failure, permission request/result, notifications, tasks, subagents, completion/failure/interrupt, and session cleanup.
+  - `integrations/install.mjs --agent kimi-code` now installs TOML lifecycle hooks by default (opt out with `--without-hooks` or `--skill-only`), upgrades older Veil hook configurations idempotently, and preserves unrelated Kimi hooks.
+  - Kimi `Stop` events now surface the final response text, while permission results and subagent activity resume accurate live status.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added

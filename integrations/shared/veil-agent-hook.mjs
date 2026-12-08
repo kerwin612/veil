@@ -161,6 +161,7 @@ async function main() {
       postJson("/api/v1/rpc", { type: "remove_agent", id: agentId }),
       postJson("/api/v1/rpc", { type: "remove_channel", namespace: "stage", key: agentId }),
       postJson("/api/v1/rpc", { type: "remove_channel", namespace: "notice", key: agentId }),
+      postJson("/api/v1/rpc", { type: "remove_channel", namespace: "terminal", key: agentId }),
     ]);
     return;
   }
@@ -180,6 +181,7 @@ async function main() {
     case "UserPromptSubmit":
     case "TurnStarted":
     case "TaskStarted":
+    case "SubagentStart":
       status = "running";
       step = ev.prompt ? `Prompt: ${truncate(ev.prompt, 84)}` : "Reasoning on user prompt...";
       break;
@@ -212,6 +214,10 @@ async function main() {
       logLevel = "warn";
       logMessage = `${title} needs approval for ${toolSummary}`;
       break;
+    case "PermissionResult":
+      status = "running";
+      step = "Permission response received · continuing";
+      break;
     case "Notification": {
       const ntype = String(ev.notification_type || ev.type || "");
       const msg = truncate(ev.message || ev.title || "Needs your attention", 90);
@@ -236,7 +242,9 @@ async function main() {
     case "SubagentStop":
       status = "done";
       progress = 100.0;
-      step = eventName === "SubagentStop" ? "Subagent task finished" : "Turn complete · awaiting next prompt";
+      step = eventName === "SubagentStop"
+        ? "Subagent task finished"
+        : truncate(ev.response_text || "Turn complete · awaiting next prompt", 110);
       logLevel = "success";
       logMessage = `${title} finished turn`;
       break;

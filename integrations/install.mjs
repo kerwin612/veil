@@ -8,7 +8,7 @@
  *   node integrations/install.mjs --agent cursor
  *   node integrations/install.mjs --agent opencode
  *   node integrations/install.mjs --agent codex-cli
- *   node integrations/install.mjs --agent kimi-code [--with-hooks]
+ *   node integrations/install.mjs --agent kimi-code [--without-hooks]
  *   node integrations/install.mjs --agent zcode
  *   node integrations/install.mjs --agent workbuddy
  *   node integrations/install.mjs --agent qoder
@@ -35,12 +35,14 @@ const VEIL_INT_DIR = path.join(HOME, ".veil", "integrations");
 function parseArgs() {
   const args = process.argv.slice(2);
   let agent = null;
-  let withHooks = false;
+  let withHooks = true;
   for (let i = 0; i < args.length; i++) {
     if ((args[i] === "--agent" || args[i] === "-a") && args[i + 1]) {
       agent = args[++i].toLowerCase();
     } else if (args[i] === "--with-hooks") {
       withHooks = true;
+    } else if (args[i] === "--without-hooks" || args[i] === "--skill-only") {
+      withHooks = false;
     } else if (!args[i].startsWith("-") && !agent) {
       agent = args[i].toLowerCase();
     }
@@ -135,7 +137,7 @@ function wireClaudeStyleJsonHooks(settingsPath, agentSlug, displayTitle, extraRo
   return scriptPath;
 }
 
-function installKimiCode(withHooks = false) {
+function installKimiCode(withHooks = true) {
   // Always install the Veil Skill to Kimi's native skill discovery paths (`~/.agents/skills/veil/SKILL.md`
   // confirmed in Issue #7, plus `~/.kimi-code/skills/veil/SKILL.md`), and stage the hook script.
   const sharedSkill = copySkill(path.join(HOME, ".agents", "skills", "veil"));
@@ -149,21 +151,42 @@ function installKimiCode(withHooks = false) {
     const cfgPath = path.join(HOME, ".kimi-code", "config.toml");
     ensureDir(path.dirname(cfgPath));
     let content = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
-    if (!content.includes("veil-agent-hook.mjs")) {
+    const events = [
+      "SessionStart",
+      "UserPromptSubmit",
+      "TurnStarted",
+      "PreToolUse",
+      "PostToolUse",
+      "PostToolUseFailure",
+      "PermissionRequest",
+      "PermissionResult",
+      "Notification",
+      "TaskStarted",
+      "SubagentStart",
+      "SubagentStop",
+      "Stop",
+      "StopFailure",
+      "Interrupt",
+      "SessionEnd",
+    ];
+    const blocks = content.split(/\n(?=\[\[hooks\]\])/);
+    const missing = events.filter((event) => !blocks.some((block) =>
+      block.includes("veil-agent-hook.mjs") && new RegExp(`event\\s*=\\s*"${event}"`).test(block),
+    ));
+    if (missing.length) {
       backupFile(cfgPath);
-      const events = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PermissionRequest", "Notification", "Stop", "SessionEnd"];
-      const blocks = events
+      const additions = missing
         .map(
           (ev) =>
             `[[hooks]]\nevent = "${ev}"\ncommand = "node \\"${normalized}\\" --source kimi-code --title \\"Kimi Code\\""\ntimeout = 3\n`,
         )
         .join("\n");
-      content = content.trimEnd().length > 0 ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${blocks}` : `# Veil live session telemetry\n${blocks}`;
+      content = content.trimEnd().length > 0 ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${additions}` : `# Veil live session telemetry\n${additions}`;
       fs.writeFileSync(cfgPath, content, "utf8");
     }
     console.log(`[OK] Kimi Code [[hooks]] installed -> ${cfgPath}`);
   } else {
-    console.log(`[INFO] Kimi Code passive discovery is active via agent-radar; re-run with --with-hooks if your Kimi Code CLI supports [[hooks]] in ~/.kimi-code/config.toml.`);
+    console.log(`[INFO] Kimi Code Skill + passive discovery installed; lifecycle hooks skipped by --without-hooks.`);
   }
 }
 
