@@ -110,6 +110,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key>
   <true/>
+  <key>NSAccessibilityUsageDescription</key>
+  <string>Veil uses macOS Accessibility to block physical keyboard/mouse input during Virtual-Display Ghost Lock while letting Remote Desktop and Computer-Use AI agents work uninterrupted.</string>
+  <key>NSInputMonitoringUsageDescription</key>
+  <string>Veil monitors physical keyboard input while Ghost Locked so you can unlock with your password without leaking keystrokes to background apps.</string>
 </dict>
 </plist>
 EOF

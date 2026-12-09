@@ -616,7 +616,8 @@ fn create_virtual_display(
         let _: () = msg_send![desc, setSizeInMillimeters: CGSize { width: 597.0, height: 336.0 }];
         let _: () = msg_send![desc, setProductID: 0x5645u32];
         let _: () = msg_send![desc, setVendorID: 0x5649u32];
-        let _: () = msg_send![desc, setSerialNum: 0x0001u32];
+        let serial_num = (logical_w << 16) ^ logical_h ^ 0x5606;
+        let _: () = msg_send![desc, setSerialNum: serial_num];
 
         let alloc: *mut AnyObject = msg_send![disp_cls, alloc];
         let display: *mut AnyObject = msg_send![alloc, initWithDescriptor: desc];
@@ -630,8 +631,8 @@ fn create_virtual_display(
         let mode_alloc: *mut AnyObject = msg_send![mode_cls, alloc];
         let mode: *mut AnyObject = msg_send![
             mode_alloc,
-            initWithWidth: logical_w,
-            height: logical_h,
+            initWithWidth: logical_w as usize,
+            height: logical_h as usize,
             refreshRate: 60.0f64
         ];
         let modes: *mut AnyObject = msg_send![array_cls, arrayWithObject: mode];

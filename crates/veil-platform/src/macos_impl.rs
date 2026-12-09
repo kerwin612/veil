@@ -12,10 +12,12 @@
 //!   (`SACLockScreenImmediate` with `pmset displaysleepnow` fallback).
 
 pub mod diag;
+mod ghost;
 
 use crate::traits::{
-    AppWindowTheme, InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
-    PlatformPermissionStatus, SurfaceWindowPolicy,
+    AppWindowTheme, GhostDisplayIsolation, InputGateGuard, MonitorRect, PermissionKind,
+    PhysicalKeyEvent, PlatformBackend, PlatformError, PlatformPermissionStatus,
+    SurfaceWindowPolicy,
 };
 use objc2::encode::{Encode, Encoding};
 use objc2::msg_send;
@@ -189,14 +191,6 @@ impl Drop for MacOsBackend {
     }
 }
 
-struct AmbientInputGate;
-
-impl InputGateGuard for AmbientInputGate {
-    fn is_active(&self) -> bool {
-        false
-    }
-}
-
 fn launch_agent_plist_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
     Some(
@@ -265,23 +259,40 @@ impl PlatformBackend for MacOsBackend {
         PlatformCapabilitiesDto {
             platform: "macos".into(),
             keep_awake: true,
-            ghost_capture_exclusion: false,
-            ghost_input_passthrough: false,
-            human_vs_agent_input_split: false,
+            ghost_capture_exclusion: true,
+            ghost_input_passthrough: true,
+            human_vs_agent_input_split: true,
             secure_desktop_detection: false,
             system_hard_lock_fallback: true,
-            dual_process_watchdog: false,
+            dual_process_watchdog: true,
             panel_surfaces: true,
             panel_bottom_layer: true,
             notes: vec![
-                "Zero-permission macOS AI Agent Command Center: multi-instance native AppKit Panels, Ambient Status Display (Esc to exit), IOKit IOPMAssertion Keep-Awake, and one-click macOS Lock Screen (SACLockScreenImmediate).".into(),
-                "For hardware-grade screen security on macOS, use Veil's `Lock OS + Keep Awake` (or Cmd+Ctrl+Q) while Keep-Awake keeps background CLI/IDE Coding Agents online.".into(),
+                "Virtual-Display Ghost Lock on macOS: creates a resolution-matched Virtual Main Display for Remote Desktop & Computer-Use Agents while Veil covers physical monitor(s) above Menu Bar & Dock.".into(),
+                "Physical HID input (pid=0) is blocked/captured for Argon2id unlock while Remote Desktop & Agent synthetic events (pid!=0) pass through untouched.".into(),
+                "Dual-Process Watchdog triggers native macOS Lock (SACLockScreenImmediate) in <1ms if Veil crashes while locked.".into(),
             ],
         }
     }
 
     fn check_permissions(&self) -> PlatformPermissionStatus {
-        PlatformPermissionStatus::default()
+        ghost::check_permissions()
+    }
+
+    fn open_permission_settings(&self) -> Result<(), PlatformError> {
+        ghost::open_permission_settings_pane("Privacy_Accessibility")
+    }
+
+    fn request_permission(&self, kind: PermissionKind) -> Result<(), PlatformError> {
+        ghost::request_permission(kind)
+    }
+
+    fn reset_permissions(&self) -> Result<(), PlatformError> {
+        ghost::reset_permissions()
+    }
+
+    fn prepare_ghost_display(&self) -> Result<GhostDisplayIsolation, PlatformError> {
+        ghost::prepare_ghost_display()
     }
 
     fn activate_app(&self) {
@@ -461,13 +472,40 @@ impl PlatformBackend for MacOsBackend {
                 | NS_WINDOW_COLLECTION_FULL_SCREEN_AUXILIARY;
             let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
 
-            // Expand Ambient Display across the full NSScreen bounds after setting window level.
+            // Expand Lock window across the full target NSScreen bounds (covering Menu Bar & Dock)
+            // after setting borderless styleMask + NSScreenSaverWindowLevel (1000).
             if policy.surface == SurfaceKind::Lock {
+                let _: () = msg_send![ns_window, setStyleMask: 0usize];
+                let _: () = msg_send![ns_window, setHasShadow: Bool::NO];
+                let _: () = msg_send![ns_window, setLevel: NS_SCREEN_SAVER_WINDOW_LEVEL];
                 let mut screen: *mut AnyObject = msg_send![ns_window, screen];
                 if screen.is_null()
                     && let Some(ns_screen_cls) = AnyClass::get(c"NSScreen")
                 {
-                    screen = msg_send![ns_screen_cls, mainScreen];
+                    // Pick the screen whose center is closest to the window's current frame,
+                    // avoiding accidentally snapping onto the Virtual Main Display.
+                    let win_frame: CGRect = msg_send![ns_window, frame];
+                    let wx = win_frame.origin.x + win_frame.size.width * 0.5;
+                    let wy = win_frame.origin.y + win_frame.size.height * 0.5;
+                    let screens: *mut AnyObject = msg_send![ns_screen_cls, screens];
+                    if !screens.is_null() {
+                        let count: usize = msg_send![screens, count];
+                        let mut best_dist = f64::INFINITY;
+                        for i in 0..count {
+                            let cand: *mut AnyObject = msg_send![screens, objectAtIndex: i];
+                            let cf: CGRect = msg_send![cand, frame];
+                            let cx = cf.origin.x + cf.size.width * 0.5;
+                            let cy = cf.origin.y + cf.size.height * 0.5;
+                            let dist = (wx - cx).hypot(wy - cy);
+                            if dist < best_dist {
+                                best_dist = dist;
+                                screen = cand;
+                            }
+                        }
+                    }
+                    if screen.is_null() {
+                        screen = msg_send![ns_screen_cls, mainScreen];
+                    }
                 }
                 if !screen.is_null() {
                     let full_frame: CGRect = msg_send![screen, frame];
@@ -684,11 +722,10 @@ impl PlatformBackend for MacOsBackend {
 
     fn start_input_gate(
         &self,
-        _mode: LockMode,
-        _tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
+        mode: LockMode,
+        tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
     ) -> Result<Box<dyn InputGateGuard>, PlatformError> {
-        // Ambient Status Display on macOS does not hijack OS input or require Accessibility permissions.
-        Ok(Box::new(AmbientInputGate))
+        ghost::start_input_gate(mode, tx)
     }
 
     fn is_secure_desktop_active(&self) -> bool {

@@ -4,6 +4,18 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-09
+
+### Added (macOS Virtual-Display Ghost Lock — Hardware-Verified)
+- **Virtual Main Display Isolation (`crates/veil-platform/src/macos_impl/ghost.rs`, `traits.rs`, `daemon.rs`)**:
+  - Engaging Ghost Lock on macOS now automatically creates a resolution-matched (`NSUInteger` + exact mode + HiDPI matching + unique per-resolution `serialNum`) `CGVirtualDisplay` and promotes it to the system Main Display (`kCGConfigureForAppOnly` — automatically reverts if Veil exits or crashes).
+  - Veil places its full-screen Lock Screen **only** on physical monitor(s) at `NSScreenSaverWindowLevel` (`1000`, borderless `styleMask = 0`, covering Menu Bar & Dock with post-open re-assertion), leaving the Virtual Main Display 100% unobstructed for Remote Desktop tools (Sunlogin/AweSun, ToDesk, UU Remote) and Computer-Use Agents.
+- **Physical vs. Remote/Agent Input Splitting (`kCGAnnotatedSessionEventTap`)**:
+  - Intercepts physical HID input (`src_pid == 0`) for Argon2id password unlock while passing all Remote Desktop & Agent synthetic events (`src_pid != 0`) through untouched — eliminating remote lockout risk structurally.
+  - Restored Dual-Process Watchdog (`SACLockScreenImmediate` in `<1ms` if Veil crashes while locked) and Control Center / Menu Bar Accessibility & Input Monitoring setup flows, alongside one-click `Lock OS + Keep Agents Awake`.
+- **Windows & Ubuntu Linux Unchanged**:
+  - Windows retains native DWM `WDA_EXCLUDEFROMCAPTURE` Ghost Lock; Ubuntu retains zero-permission Ambient Status Display + `Lock OS + Keep Agents Awake`.
+
 ## [0.5.2] - 2026-12-09
 
 ### Improved

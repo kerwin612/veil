@@ -41,8 +41,8 @@ use veil_core::{
 };
 use veil_platform::{
     AppWindowTheme, InputGateGuard, MonitorRect, PermissionKind, PhysicalKeyEvent, PlatformBackend,
-    PlatformError, PlatformPermissionStatus, SurfaceWindowPolicy, clamp_bounds_to_monitors,
-    format_launch_at_startup_command,
+    PlatformError, PlatformPermissionStatus, SurfaceWindowPolicy, VirtualDisplayGuard,
+    clamp_bounds_to_monitors, format_launch_at_startup_command,
 };
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, HotkeyStatusDto,
@@ -116,6 +116,7 @@ enum Message {
     OverlayFrame,
     ExitAmbientDisplay,
     WindowOpened(window::Id),
+    ReassertLockWindow(window::Id),
     WindowConfigured(window::Id),
     WindowCloseRequested(window::Id),
     WindowClosed(window::Id),
@@ -196,6 +197,7 @@ struct VeilDaemon {
 
     watchdog: Option<ArmedWatchdog>,
     input_gate: Option<Box<dyn InputGateGuard>>,
+    virtual_display: Option<Box<dyn VirtualDisplayGuard>>,
     key_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<PhysicalKeyEvent>>>>,
     key_tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -373,6 +375,7 @@ impl VeilDaemon {
             secure_desktop_seen: false,
             watchdog: None,
             input_gate: None,
+            virtual_display: None,
             key_rx: Arc::new(Mutex::new(Some(key_rx))),
             key_tx,
             main_thread_tray,
@@ -824,15 +827,33 @@ impl VeilDaemon {
             Message::WindowOpened(id) => {
                 let backend = Arc::clone(&self.backend);
                 match self.windows.get(&id).cloned() {
-                    Some(WindowRole::Surface { policy, .. }) => window::run(id, move |win| {
-                        if let Ok(handle) = win.window_handle()
-                            && let Err(err) =
-                                backend.configure_surface_window(handle.as_raw(), policy)
-                        {
-                            warn!(%err, ?policy, "failed to configure surface window");
+                    Some(WindowRole::Surface { policy, .. }) => {
+                        let is_macos_lock =
+                            cfg!(target_os = "macos") && policy.surface == SurfaceKind::Lock;
+                        let cfg_task = window::run(id, move |win| {
+                            if let Ok(handle) = win.window_handle()
+                                && let Err(err) =
+                                    backend.configure_surface_window(handle.as_raw(), policy)
+                            {
+                                warn!(%err, ?policy, "failed to configure surface window");
+                            }
+                            Message::WindowConfigured(id)
+                        });
+                        if is_macos_lock {
+                            // Re-assert level (1000) & full screen frame after winit finishes its
+                            // initial post-open layout pass so Menu Bar & Dock stay fully covered.
+                            let reassert = Task::perform(
+                                async move {
+                                    tokio::time::sleep(Duration::from_millis(180)).await;
+                                    id
+                                },
+                                Message::ReassertLockWindow,
+                            );
+                            Task::batch([cfg_task, reassert])
+                        } else {
+                            cfg_task
                         }
-                        Message::WindowConfigured(id)
-                    }),
+                    }
                     Some(WindowRole::Manager | WindowRole::LockPreview { .. }) => {
                         let win_theme = self.app_window_theme();
                         window::run(id, move |win| {
@@ -859,6 +880,18 @@ impl VeilDaemon {
                     }
                     None => Task::none(),
                 }
+            }
+            Message::ReassertLockWindow(id) => {
+                if let Some(WindowRole::Surface { policy, .. }) = self.windows.get(&id).cloned() {
+                    let backend = Arc::clone(&self.backend);
+                    return window::run(id, move |win| {
+                        if let Ok(handle) = win.window_handle() {
+                            let _ = backend.configure_surface_window(handle.as_raw(), policy);
+                        }
+                        Message::WindowConfigured(id)
+                    });
+                }
+                Task::none()
             }
             Message::WindowConfigured(_id) => Task::none(),
             Message::WindowCloseRequested(id) => match self.windows.get(&id) {
@@ -3958,6 +3991,19 @@ impl VeilDaemon {
             LockMode::Strict
         };
 
+        let (vd_guard, excluded_monitors) = if mode == LockMode::Ghost {
+            match self.backend.prepare_ghost_display() {
+                Ok(iso) => (iso.guard, iso.excluded_monitor_names),
+                Err(err) => {
+                    warn!(%err, "failed to prepare virtual Ghost display — continuing on physical monitors");
+                    (None, Vec::new())
+                }
+            }
+        } else {
+            (None, Vec::new())
+        };
+        self.virtual_display = vd_guard;
+
         let _ = self
             .backend
             .set_keep_awake(true, self.config.general.keep_awake_display);
@@ -3986,6 +4032,7 @@ impl VeilDaemon {
                 if let Some(wd) = self.watchdog.take() {
                     wd.disarm();
                 }
+                self.virtual_display = None;
                 self.manager_form.notice =
                     Some((format!("Cannot engage lock screen: {err}"), true));
                 self.hub.push_log(LogEntry {
@@ -4008,6 +4055,26 @@ impl VeilDaemon {
         let monitors = self.backend.list_monitors();
         self.monitors = monitors.clone();
         self.hub.set_monitors(monitors.len());
+
+        // When a Virtual Main Display is active (macOS Ghost Mode), leave the virtual display
+        // completely unobstructed for Remote Desktop / Agents and cover ONLY physical monitor(s),
+        // promoting the first physical monitor to primary so it displays the primary Lock layout.
+        let mut lock_monitors: Vec<MonitorRect> = if excluded_monitors.is_empty() {
+            monitors.clone()
+        } else {
+            monitors
+                .iter()
+                .filter(|m| !excluded_monitors.contains(&m.name))
+                .cloned()
+                .collect()
+        };
+        if lock_monitors.is_empty() {
+            lock_monitors = monitors.clone();
+        } else if !lock_monitors.iter().any(|m| m.is_primary)
+            && let Some(first) = lock_monitors.first_mut()
+        {
+            first.is_primary = true;
+        }
         self.locked = true;
         self.lock_mode = mode;
         self.last_physical_activity = Instant::now();
@@ -4041,7 +4108,7 @@ impl VeilDaemon {
         });
         self.refresh_cached_state();
 
-        for monitor in monitors {
+        for monitor in lock_monitors {
             let logical = logical_monitor_rect(&monitor);
             let settings = window::Settings {
                 size: Size::new(logical.width as f32, logical.height as f32),
@@ -4156,6 +4223,7 @@ impl VeilDaemon {
         }
 
         self.input_gate = None;
+        self.virtual_display = None;
 
         let _ = self.backend.set_keep_awake(
             self.config.general.keep_awake_always,

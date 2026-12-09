@@ -49,6 +49,19 @@ pub trait InputGateGuard: Send + Sync {
     fn is_active(&self) -> bool;
 }
 
+/// RAII guard for a temporary OS virtual display created during Ghost Lock (macOS).
+/// Dropping it tears down the virtual display and restores the original physical arrangement.
+pub trait VirtualDisplayGuard: Send {}
+
+/// Result of `PlatformBackend::prepare_ghost_display`.
+#[derive(Default)]
+pub struct GhostDisplayIsolation {
+    /// RAII guard keeping the virtual display alive until unlock.
+    pub guard: Option<Box<dyn VirtualDisplayGuard>>,
+    /// Display names (matching `MonitorRect::name`) that must NOT be covered by Lock windows.
+    pub excluded_monitor_names: Vec<String>,
+}
+
 /// Declarative window configuration policy for `Lock` or unlocked `Panel` surfaces.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceWindowPolicy {
@@ -224,6 +237,16 @@ pub trait PlatformBackend: Send + Sync {
     /// ad-hoc signed bundle) and immediately re-prompt for authorization.
     fn reset_permissions(&self) -> Result<(), PlatformError> {
         self.open_permission_settings()
+    }
+
+    /// Optional pre-lock display isolation (used on macOS to create a resolution-matched
+    /// virtual Main Display so Remote Desktop & Computer-Use Agents work unobstructed while
+    /// Veil covers only the physical monitor(s)).
+    ///
+    /// Returns `(guard, excluded_monitor_names)` where `excluded_monitor_names` lists any
+    /// virtual display names that must NOT be covered by Lock Screen windows.
+    fn prepare_ghost_display(&self) -> Result<GhostDisplayIsolation, PlatformError> {
+        Ok(GhostDisplayIsolation::default())
     }
 
     /// Bring the application process to the foreground (critical on macOS when opening windows from

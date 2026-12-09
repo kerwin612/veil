@@ -821,18 +821,23 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 ManagerAction::EngageRealLock(LockMode::Ghost),
             )
         };
-        row![
-            styled_button(
-                "Configure",
-                ButtonTone::Ghost,
-                pal,
-                ManagerAction::SelectTab(ManagerTab::Surfaces),
-            ),
-            lock_cta,
-        ]
+        let mut r = row![styled_button(
+            "Configure",
+            ButtonTone::Ghost,
+            pal,
+            ManagerAction::SelectTab(ManagerTab::Surfaces),
+        ),]
         .spacing(8)
-        .align_y(Alignment::Center)
-        .into()
+        .align_y(Alignment::Center);
+        if caps.platform == "macos" {
+            r = r.push(styled_button(
+                "Lock OS + Awake",
+                ButtonTone::Secondary,
+                pal,
+                ManagerAction::SystemLockWithAwake,
+            ));
+        }
+        r.push(lock_cta).into()
     };
 
     let lock_banner = card(
@@ -2273,7 +2278,7 @@ fn render_surface_panels_tab<'a>(
                 pal,
             ),
             hairline(pal),
-            if data.snapshot.status.capabilities.ghost_capture_exclusion {
+            if data.snapshot.status.capabilities.platform == "windows" {
                 setting_row(
                     "Hide from Screen Capture & Sharing",
                     "Excludes this panel from screenshots, OBS, and screen sharing (keep OFF to see it in Remote Desktop).",
@@ -2285,7 +2290,7 @@ fn render_surface_panels_tab<'a>(
             } else {
                 setting_row(
                     "Hide from Screen Capture & Sharing",
-                    "Unavailable on macOS 15+ (ScreenCaptureKit) and Ubuntu (PipeWire/X11) — only Windows DWM enforces client-side capture exclusion.",
+                    "Unavailable for floating Panels on macOS 15+ (ScreenCaptureKit) and Ubuntu — Ghost Lock on macOS uses Virtual Display isolation instead.",
                     badge("Windows Only", pal.text_muted),
                     pal,
                 )
