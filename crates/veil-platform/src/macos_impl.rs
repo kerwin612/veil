@@ -11,6 +11,8 @@
 //!   `NSPasteboard` PNG copy, Dock icon & foreground activation, and one-click native macOS Lock
 //!   (`SACLockScreenImmediate` with `pmset displaysleepnow` fallback).
 
+pub mod diag;
+
 use crate::traits::{
     AppWindowTheme, InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
     PlatformPermissionStatus, SurfaceWindowPolicy,

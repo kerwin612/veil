@@ -8,6 +8,10 @@ mod windows_impl;
 #[cfg(target_os = "macos")]
 mod macos_impl;
 
+/// Observe-only, self-reverting macOS feasibility probes (`veil diag ...`).
+#[cfg(target_os = "macos")]
+pub use macos_impl::diag as macos_diag;
+
 #[cfg(target_os = "linux")]
 mod linux_impl;
 

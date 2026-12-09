@@ -204,6 +204,36 @@ enum Commands {
     },
     /// Gracefully shut down the unlocked Veil daemon.
     Quit,
+    /// macOS feasibility probes (observe-only, auto-reverting): `input`, `vdisplay`, `cover`.
+    Diag {
+        #[command(subcommand)]
+        test: DiagTest,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DiagTest {
+    /// Report which process produced each mouse/keyboard event (listen-only, never blocks input).
+    Input {
+        #[arg(long, default_value_t = 45)]
+        secs: u64,
+    },
+    /// Create a temporary virtual display (auto-removed after `--secs` or Ctrl+C).
+    Vdisplay {
+        #[arg(long, default_value_t = 60)]
+        secs: u64,
+        /// Keep the physical display as main (do not make the virtual display main).
+        #[arg(long)]
+        no_main: bool,
+        /// Also cover the physical display(s) with a full-screen window (mouse-transparent).
+        #[arg(long)]
+        cover: bool,
+    },
+    /// Show temporary full-screen cover windows to verify menu bar & Dock coverage.
+    Cover {
+        #[arg(long, default_value_t = 12)]
+        secs: u64,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -658,6 +688,10 @@ fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
+    if let Some(Commands::Diag { test }) = &cli.command {
+        return run_diag(test);
+    }
+
     if cli.watchdog {
         let parent_pid = cli.parent_pid.unwrap_or(0);
         let backend = default_backend();
@@ -699,6 +733,31 @@ fn main() -> Result<()> {
             rt.block_on(run_cli_command(cmd, &config_path, &theme_path, cfg))
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn run_diag(test: &DiagTest) -> Result<()> {
+    use veil_platform::macos_diag;
+    let result = match test {
+        DiagTest::Input { secs } => macos_diag::run_input_probe(*secs),
+        DiagTest::Vdisplay {
+            secs,
+            no_main,
+            cover,
+        } => macos_diag::run_virtual_display_probe(*secs, !*no_main, *cover),
+        DiagTest::Cover { secs } => macos_diag::run_cover_probe(*secs),
+    };
+    if let Err(msg) = result {
+        eprintln!("[诊断失败] {msg}");
+        std::process::exit(2);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_diag(test: &DiagTest) -> Result<()> {
+    let _ = test;
+    bail!("`veil diag` probes are only available on macOS")
 }
 
 fn init_logging() {
@@ -1957,6 +2016,7 @@ async fn run_cli_command(
                 }
             }
         }
+        Commands::Diag { test } => run_diag(&test)?,
     }
 
     Ok(())

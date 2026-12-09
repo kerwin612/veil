@@ -171,6 +171,9 @@ struct VeilDaemon {
     pending_captures: HashMap<u64, PendingCapture>,
     next_capture_job_id: u64,
     last_reload_at: Option<Instant>,
+    /// Next `KeepAwakeChanged` should keep CPU/network awake but let the display sleep
+    /// (set by `Lock OS + Keep Agents Awake` so the native lock screen can turn off).
+    keep_awake_cpu_only_once: bool,
     preview_notice: Option<String>,
     windows: HashMap<window::Id, WindowRole>,
     auth_gate: AuthGate,
@@ -348,6 +351,7 @@ impl VeilDaemon {
             pending_captures: HashMap::new(),
             next_capture_job_id: 1,
             last_reload_at: None,
+            keep_awake_cpu_only_once: false,
             preview_notice: None,
             windows: HashMap::new(),
             auth_gate,
@@ -3371,9 +3375,12 @@ impl VeilDaemon {
             }
             HubEvent::HotkeysUpdated { .. } => Task::none(),
             HubEvent::KeepAwakeChanged { enabled } => {
-                let _ = self
-                    .backend
-                    .set_keep_awake(enabled, self.config.general.keep_awake_display);
+                let keep_display_on = if std::mem::take(&mut self.keep_awake_cpu_only_once) {
+                    false
+                } else {
+                    self.config.general.keep_awake_display
+                };
+                let _ = self.backend.set_keep_awake(enabled, keep_display_on);
                 self.hub.push_log(LogEntry {
                     timestamp: Utc::now(),
                     source: "veil".into(),
@@ -3792,6 +3799,7 @@ impl VeilDaemon {
 
         // Keep CPU & network awake while letting the OS lock the display hardware securely.
         let _ = self.backend.set_keep_awake(true, false);
+        self.keep_awake_cpu_only_once = true;
         self.hub.set_keep_awake(true);
         self.hub.push_log(LogEntry {
             timestamp: Utc::now(),

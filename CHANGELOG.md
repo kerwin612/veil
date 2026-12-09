@@ -4,6 +4,17 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-09
+
+### Added
+- **macOS feasibility diagnostics (`veil diag`)** — observe-only, self-reverting probes for the planned "virtual display + physical cover" architecture:
+  - `veil diag input`: listen-only event tap reporting the source process of every mouse/keyboard event (verifies whether a remote desktop tool's injected input can be distinguished from physical HID input). Never blocks input.
+  - `veil diag vdisplay [--cover] [--no-main]`: creates a temporary virtual display, optionally makes it the main display (app-only, auto-reverted) and covers physical displays, then removes everything after `--secs` or Ctrl+C.
+  - `veil diag cover`: temporary mouse-transparent full-screen windows at screen-saver and shielding levels to verify menu bar & Dock coverage.
+
+### Fixed
+- `Lock OS + Keep Agents Awake` no longer keeps the display lit behind the native OS lock screen (CPU/network stay awake, display may sleep).
+
 ## [0.5.0] - 2026-12-09
 
 ### Changed (Zero-Permission AI Agent Command Center on macOS & Ubuntu; Windows Ghost Lock Unchanged)
