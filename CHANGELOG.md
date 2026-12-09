@@ -4,6 +4,15 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-09
+
+### Improved
+- **`veil diag input` (macOS)**:
+  - Switched listen-only event tap to `kCGAnnotatedSessionEventTap` so injected events from remote desktop daemons are captured cleanly.
+  - Prints the full ancestor process chain, live `CGPreflightListenEventAccess()` permission status, and total callback count so host-app TCC mismatches (e.g. running inside an IDE/Agent terminal) are immediately visible.
+- **`veil diag vdisplay` (macOS)**:
+  - Automatically matches the physical main display's exact logical resolution and HiDPI flag instead of hardcoding 1920×1080, preventing window resizing / Dock overlap when migrating desktops to the virtual screen.
+
 ## [0.5.1] - 2026-12-09
 
 ### Added

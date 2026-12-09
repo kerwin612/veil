@@ -12,7 +12,8 @@
 //! Killing the process (Ctrl+C) at any time restores the original state automatically.
 
 use super::{
-    CFRelease, CGDisplayBounds, CGGetActiveDisplayList, CGMainDisplayID, CGRect, CGSize,
+    CFRelease, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayModeGetPixelWidth,
+    CGDisplayModeRelease, CGGetActiveDisplayList, CGMainDisplayID, CGRect, CGSize,
     NS_SCREEN_SAVER_WINDOW_LEVEL,
 };
 use objc2::msg_send;
@@ -23,13 +24,13 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, c_ulong, c_void};
 use std::ptr::null_mut;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 type CGEventRef = *mut c_void;
 type TapCallback = extern "C" fn(*mut c_void, u32, CGEventRef, *mut c_void) -> CGEventRef;
 
-const K_CG_SESSION_EVENT_TAP: u32 = 1;
+const K_CG_ANNOTATED_SESSION_EVENT_TAP: u32 = 2;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
 const K_CG_EVENT_SOURCE_UNIX_PROCESS_ID: u32 = 41;
@@ -37,8 +38,6 @@ const K_CG_EVENT_SOURCE_STATE_ID: u32 = 45;
 const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 const K_CG_CONFIGURE_FOR_APP_ONLY: u32 = 0;
-const VIRTUAL_W: u32 = 1920;
-const VIRTUAL_H: u32 = 1080;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -108,6 +107,54 @@ fn process_path(pid: i64) -> String {
     }
     buf.truncate(n as usize);
     String::from_utf8_lossy(&buf).into_owned()
+}
+
+fn parent_pid(pid: i32) -> Option<i32> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "ppid=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout);
+    s.trim().parse::<i32>().ok().filter(|&p| p > 0)
+}
+
+fn print_process_chain() {
+    println!(
+        "  当前运行链条（若权限未生效，需在『输入监控』里勾选最外层的宿主 App 并完全重启它）："
+    );
+    let mut cur = std::process::id() as i32;
+    for depth in 0..8 {
+        let path = process_path(i64::from(cur));
+        println!("    [{depth}] pid={cur}  {path}");
+        if cur <= 1 {
+            break;
+        }
+        let Some(ppid) = parent_pid(cur) else {
+            break;
+        };
+        if ppid == cur {
+            break;
+        }
+        cur = ppid;
+    }
+}
+
+fn primary_display_geometry() -> (u32, u32, bool) {
+    let main = unsafe { CGMainDisplayID() };
+    let bounds = unsafe { CGDisplayBounds(main) };
+    let logical_w = (bounds.size.width.round() as u32).clamp(1024, 7680);
+    let logical_h = (bounds.size.height.round() as u32).clamp(720, 4320);
+    let hidpi = unsafe {
+        let mode = CGDisplayCopyDisplayMode(main);
+        if !mode.is_null() {
+            let px_w = CGDisplayModeGetPixelWidth(mode) as f64;
+            CGDisplayModeRelease(mode);
+            px_w >= bounds.size.width * 1.5
+        } else {
+            false
+        }
+    };
+    (logical_w, logical_h, hidpi)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -345,6 +392,7 @@ struct SourceStats {
 
 static INPUT_STATS: Mutex<BTreeMap<(i64, i64), SourceStats>> = Mutex::new(BTreeMap::new());
 static TAP_PORT: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static TOTAL_CALLBACKS: AtomicU64 = AtomicU64::new(0);
 
 extern "C" fn input_tap_callback(
     _proxy: *mut c_void,
@@ -352,6 +400,7 @@ extern "C" fn input_tap_callback(
     event: CGEventRef,
     _user: *mut c_void,
 ) -> CGEventRef {
+    TOTAL_CALLBACKS.fetch_add(1, Ordering::Relaxed);
     if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT
         || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT
     {
@@ -415,8 +464,18 @@ fn print_input_table(elapsed: u64, total: u64) {
 pub fn run_input_probe(secs: u64) -> Result<(), String> {
     println!("[Veil 诊断 1/3] 输入来源探测（只观察，不拦截任何键鼠）");
     println!("  持续 {secs}s。请在这段时间里用远程工具：移动鼠标、点几下、在任意地方打几个字。");
+    print_process_chain();
 
-    if !unsafe { CGPreflightListenEventAccess() } {
+    let preflight = unsafe { CGPreflightListenEventAccess() };
+    println!(
+        "  输入监控权限预检：{}",
+        if preflight {
+            "已生效"
+        } else {
+            "未生效（已请求授权；授权后必须完全退出并重开上面链条里的 App）"
+        }
+    );
+    if !preflight {
         unsafe { CGRequestListenEventAccess() };
     }
     let mask: u64 = [1u32, 2, 3, 4, 5, 6, 7, 10, 22, 25, 26, 27]
@@ -424,7 +483,7 @@ pub fn run_input_probe(secs: u64) -> Result<(), String> {
         .fold(0u64, |m, t| m | (1u64 << t));
     let port = unsafe {
         CGEventTapCreate(
-            K_CG_SESSION_EVENT_TAP,
+            K_CG_ANNOTATED_SESSION_EVENT_TAP,
             K_CG_HEAD_INSERT_EVENT_TAP,
             K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
             mask,
@@ -438,6 +497,7 @@ pub fn run_input_probe(secs: u64) -> Result<(), String> {
         );
     }
     TAP_PORT.store(port, Ordering::SeqCst);
+    TOTAL_CALLBACKS.store(0, Ordering::SeqCst);
     if let Ok(mut m) = INPUT_STATS.lock() {
         m.clear();
     }
@@ -462,10 +522,21 @@ pub fn run_input_probe(secs: u64) -> Result<(), String> {
     let snapshot = INPUT_STATS.lock().map(|m| m.clone()).unwrap_or_default();
     println!();
     println!("========== 结论 ==========");
+    println!(
+        "  监听回调总次数={}  结束时权限状态={}",
+        TOTAL_CALLBACKS.load(Ordering::SeqCst),
+        if unsafe { CGPreflightListenEventAccess() } {
+            "已生效"
+        } else {
+            "未生效"
+        }
+    );
     let injected: Vec<_> = snapshot.keys().filter(|(pid, _)| *pid != 0).collect();
     let hardware_like = snapshot.keys().any(|(pid, _)| *pid == 0);
     if snapshot.is_empty() {
-        println!("  没有收到任何事件（权限可能未生效），请重启终端后重试。");
+        println!(
+            "  没有收到任何事件。请把本次完整输出（包括开头的『运行链条』和『权限预检』）发给我。"
+        );
     } else if !injected.is_empty() {
         println!("  [可区分] 远程工具的键鼠事件带有自己的进程号（见上方 pid≠0 的条目），");
         println!("          与物理键鼠(pid=0)可以可靠区分。");
@@ -500,7 +571,11 @@ impl Drop for VirtualDisplay {
     }
 }
 
-fn create_virtual_display() -> Result<VirtualDisplay, String> {
+fn create_virtual_display(
+    logical_w: u32,
+    logical_h: u32,
+    hidpi: bool,
+) -> Result<VirtualDisplay, String> {
     let desc_cls = AnyClass::get(c"CGVirtualDisplayDescriptor")
         .ok_or("系统里找不到 CGVirtualDisplayDescriptor（该 macOS 版本不支持虚拟屏接口）")?;
     let disp_cls = AnyClass::get(c"CGVirtualDisplay").ok_or("系统里找不到 CGVirtualDisplay")?;
@@ -509,6 +584,17 @@ fn create_virtual_display() -> Result<VirtualDisplay, String> {
     let mode_cls =
         AnyClass::get(c"CGVirtualDisplayMode").ok_or("系统里找不到 CGVirtualDisplayMode")?;
     let array_cls = AnyClass::get(c"NSArray").ok_or("NSArray 不可用")?;
+
+    let max_px_w = if hidpi {
+        logical_w.saturating_mul(2)
+    } else {
+        logical_w
+    };
+    let max_px_h = if hidpi {
+        logical_h.saturating_mul(2)
+    } else {
+        logical_h
+    };
 
     autoreleasepool(|_| unsafe {
         let desc: *mut AnyObject = msg_send![desc_cls, new];
@@ -525,9 +611,9 @@ fn create_virtual_display() -> Result<VirtualDisplay, String> {
             let _: () = msg_send![desc, setQueue: queue];
         }
         let _: () = msg_send![desc, setName: ns_string(c"Veil Diagnostic Display")];
-        let _: () = msg_send![desc, setMaxPixelsWide: VIRTUAL_W];
-        let _: () = msg_send![desc, setMaxPixelsHigh: VIRTUAL_H];
-        let _: () = msg_send![desc, setSizeInMillimeters: CGSize { width: 527.0, height: 296.0 }];
+        let _: () = msg_send![desc, setMaxPixelsWide: max_px_w];
+        let _: () = msg_send![desc, setMaxPixelsHigh: max_px_h];
+        let _: () = msg_send![desc, setSizeInMillimeters: CGSize { width: 597.0, height: 336.0 }];
         let _: () = msg_send![desc, setProductID: 0x5645u32];
         let _: () = msg_send![desc, setVendorID: 0x5649u32];
         let _: () = msg_send![desc, setSerialNum: 0x0001u32];
@@ -540,12 +626,12 @@ fn create_virtual_display() -> Result<VirtualDisplay, String> {
         }
 
         let settings: *mut AnyObject = msg_send![settings_cls, new];
-        let _: () = msg_send![settings, setHiDPI: 0u32];
+        let _: () = msg_send![settings, setHiDPI: if hidpi { 1u32 } else { 0u32 }];
         let mode_alloc: *mut AnyObject = msg_send![mode_cls, alloc];
         let mode: *mut AnyObject = msg_send![
             mode_alloc,
-            initWithWidth: VIRTUAL_W,
-            height: VIRTUAL_H,
+            initWithWidth: logical_w,
+            height: logical_h,
             refreshRate: 60.0f64
         ];
         let modes: *mut AnyObject = msg_send![array_cls, arrayWithObject: mode];
@@ -562,7 +648,7 @@ fn create_virtual_display() -> Result<VirtualDisplay, String> {
     })
 }
 
-fn make_display_main(virtual_id: u32) -> Result<(), String> {
+fn make_display_main(virtual_id: u32, virtual_w: u32) -> Result<(), String> {
     let physical: Vec<DisplayInfo> = active_displays()
         .into_iter()
         .filter(|d| d.id != virtual_id)
@@ -572,7 +658,7 @@ fn make_display_main(virtual_id: u32) -> Result<(), String> {
         .map(|d| d.bounds.origin.x)
         .fold(f64::INFINITY, f64::min);
     let min_x = if min_x.is_finite() { min_x } else { 0.0 };
-    let shift = f64::from(VIRTUAL_W) - min_x;
+    let shift = f64::from(virtual_w) - min_x;
     unsafe {
         let mut cfg: *mut c_void = null_mut();
         if CGBeginDisplayConfiguration(&mut cfg) != 0 || cfg.is_null() {
@@ -609,10 +695,14 @@ pub fn run_virtual_display_probe(secs: u64, make_main: bool, cover: bool) -> Res
     print_displays("当前显示器：", None);
     let _app = init_app();
 
-    let vd = create_virtual_display()?;
+    let (target_w, target_h, hidpi) = primary_display_geometry();
+    let vd = create_virtual_display(target_w, target_h, hidpi)?;
     println!(
-        "  [OK] 已创建虚拟屏 #{} ({}x{})，等待系统识别...",
-        vd.id, VIRTUAL_W, VIRTUAL_H
+        "  [OK] 已创建虚拟屏 #{} ({}x{}{})，等待系统识别...",
+        vd.id,
+        target_w,
+        target_h,
+        if hidpi { " HiDPI" } else { "" }
     );
     let appear_deadline = Instant::now() + Duration::from_secs(8);
     while Instant::now() < appear_deadline && !active_displays().iter().any(|d| d.id == vd.id) {
@@ -624,7 +714,7 @@ pub fn run_virtual_display_probe(secs: u64, make_main: bool, cover: bool) -> Res
     println!("  [OK] 系统已识别虚拟屏");
 
     if make_main {
-        match make_display_main(vd.id) {
+        match make_display_main(vd.id, target_w) {
             Ok(()) => println!("  [OK] 已把虚拟屏设为主屏（顶栏、Dock、新窗口会出现在虚拟屏）"),
             Err(e) => println!("  [!!] 设为主屏失败：{e}"),
         }
