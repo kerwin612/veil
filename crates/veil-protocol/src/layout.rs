@@ -170,6 +170,10 @@ pub struct LayoutDocument {
     /// Outer padding `[vertical, horizontal]` in logical pixels.
     #[serde(default = "default_doc_padding")]
     pub padding: [f32; 2],
+    /// Optional document-level UI scale multiplier (e.g. `1.25` for 1440p/4K displays, clamped `0.5..=2.5`).
+    /// When omitted on Lock surfaces, Veil applies gentle automatic scaling on large logical viewports.
+    #[serde(default)]
+    pub scale: Option<f32>,
     /// Root layout tree node.
     pub root: LayoutNode,
 }
@@ -473,6 +477,14 @@ pub enum LayoutNode {
         interval_secs: u64,
         #[serde(default)]
         empty_text: Option<String>,
+    },
+    /// Embed any registered composable `[[modules]]` fragment (e.g. `"away-notice:banner"` or
+    /// `"busy-coder:stage"`) by ID inside a standalone layout, automatically applying optional
+    /// `scope` overrides and wrapping it in an `Anchor { id, kind: "module" }` for spatial overlays.
+    SlotModule {
+        id: String,
+        #[serde(default)]
+        scope: Option<ModuleScope>,
     },
 }
 

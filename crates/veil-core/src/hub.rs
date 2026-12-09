@@ -15,17 +15,18 @@ use crate::config::{
 };
 use chrono::{DateTime, Duration, Utc};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Instant;
 use tokio::sync::{broadcast, oneshot};
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DaemonStatus, DashboardSnapshot,
     HotkeyStatusDto, LayoutDocument, LayoutNode, LayoutRegistration, LayoutSummaryDto, LockMode,
-    LogEntry, ModuleRegistration, ModuleScope, ModuleSummaryDto, MonitorRole, OverlayRegistration,
-    OverlaySummaryDto, PROTOCOL_VERSION, PanelControlPatch, PanelPromoteTrigger, PanelRuntimeDto,
-    PanelSpec, PanelVisibility, PanelZOrder, PlatformCapabilitiesDto, PluginActionKind,
-    PluginPermission, PluginState, PluginStatusDto, SurfaceGeometryDto, SurfaceKind, WidgetItem,
-    matches_pattern,
+    LogEntry, ModuleRegistration, ModuleScope, ModuleSummaryDto, MonitorRole, MonitorRoleDto,
+    OverlayRegistration, OverlaySummaryDto, PROTOCOL_VERSION, PanelControlPatch,
+    PanelPromoteTrigger, PanelRuntimeDto, PanelSpec, PanelVisibility, PanelZOrder,
+    PlatformCapabilitiesDto, PluginActionKind, PluginPermission, PluginState, PluginStatusDto,
+    SurfaceGeometryDto, SurfaceKind, WidgetItem, matches_pattern,
 };
 
 /// Post-unlock action requested when prompting for a password while the workspace is locked
@@ -165,6 +166,7 @@ struct HubInner {
     watchdog_armed: bool,
     locked_since: Option<DateTime<Utc>>,
     monitors: usize,
+    monitor_roles: Vec<MonitorRoleDto>,
     capabilities: PlatformCapabilitiesDto,
     agents: HashMap<String, AgentReport>,
     widgets: HashMap<String, WidgetItem>,
@@ -202,6 +204,8 @@ pub struct StateHub {
     inner: Arc<RwLock<HubInner>>,
     tx: broadcast::Sender<HubEvent>,
     capture_waiters: Arc<Mutex<CaptureWaiters>>,
+    /// Optional on-disk store for channel entries published with `persist = true`.
+    channel_store: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl StateHub {
@@ -231,6 +235,7 @@ impl StateHub {
             watchdog_armed: false,
             locked_since: None,
             monitors: 1,
+            monitor_roles: Vec::new(),
             capabilities,
             agents: HashMap::new(),
             widgets: HashMap::new(),
@@ -270,6 +275,7 @@ impl StateHub {
             inner: Arc::new(RwLock::new(inner)),
             tx,
             capture_waiters: Arc::new(Mutex::new(CaptureWaiters::default())),
+            channel_store: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -354,6 +360,81 @@ impl StateHub {
             g.revision
         };
         self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    /// Publish the effective per-monitor Lock roles (surfaced by `veil status`).
+    pub fn set_monitor_roles(&self, roles: Vec<MonitorRoleDto>) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            if g.monitor_roles == roles {
+                return;
+            }
+            g.monitor_roles = roles;
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    /// Enable the generic channel persistence mechanism: entries published with `persist = true`
+    /// are written to `path` and restored (TTL-aware) on startup. The hub never interprets any
+    /// namespace — persistence is purely opt-in per entry.
+    pub fn enable_channel_persistence(&self, path: PathBuf) {
+        let restored: Vec<ChannelEntry> = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if let Ok(mut store) = self.channel_store.lock() {
+            *store = Some(path);
+        }
+        if restored.is_empty() {
+            return;
+        }
+        let now = Utc::now();
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            for mut entry in restored {
+                let alive = match entry.ttl_secs {
+                    Some(ttl) if ttl > 0 => now - entry.updated_at <= Duration::seconds(ttl as i64),
+                    _ => true,
+                };
+                if !alive {
+                    continue;
+                }
+                entry.persist = true;
+                let ns = entry.namespace.clone();
+                let key = entry.key.clone();
+                g.channels.entry(ns).or_default().insert(key, entry);
+            }
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+        self.flush_persisted_channels();
+    }
+
+    fn flush_persisted_channels(&self) {
+        let Some(path) = self.channel_store.lock().ok().and_then(|s| s.clone()) else {
+            return;
+        };
+        let entries: Vec<ChannelEntry> = {
+            let g = self.inner.read().expect("hub lock");
+            g.channels
+                .values()
+                .flat_map(|m| m.values())
+                .filter(|e| e.persist)
+                .cloned()
+                .collect()
+        };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&entries) {
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
     }
 
     pub fn is_locked(&self) -> bool {
@@ -564,59 +645,78 @@ impl StateHub {
     }
 
     pub fn publish_channel(&self, mut entry: ChannelEntry) {
-        let (ns_ev, key_ev, rev) = {
+        let (ns_ev, key_ev, rev, persist_dirty) = {
             let mut g = self.inner.write().expect("hub lock");
             entry.updated_at = Utc::now();
             let ns = entry.namespace.clone();
             let key = entry.key.clone();
+            let entry_persist = entry.persist;
+            let prev_persist = g
+                .channels
+                .get(&ns)
+                .and_then(|m| m.get(&key))
+                .is_some_and(|e| e.persist);
             g.channels
                 .entry(ns.clone())
                 .or_default()
                 .insert(key.clone(), entry);
             g.revision += 1;
-            (ns, key, g.revision)
+            (ns, key, g.revision, entry_persist || prev_persist)
         };
         self.emit(HubEvent::ChannelPublished {
             namespace: ns_ev,
             key: key_ev,
         });
         self.emit(HubEvent::SnapshotChanged { revision: rev });
+        if persist_dirty {
+            self.flush_persisted_channels();
+        }
     }
 
     pub fn remove_channel(&self, namespace: &str, key: &str) -> bool {
-        let (removed, rev) = {
+        let (removed, rev, persist_dirty) = {
             let mut g = self.inner.write().expect("hub lock");
-            let removed = if let Some(map) = g.channels.get_mut(namespace) {
-                let r = map.remove(key).is_some();
+            let (removed, was_persist) = if let Some(map) = g.channels.get_mut(namespace) {
+                let r = map.remove(key);
                 if map.is_empty() {
                     g.channels.remove(namespace);
                 }
-                r
+                (r.is_some(), r.is_some_and(|e| e.persist))
             } else {
-                false
+                (false, false)
             };
             if removed {
                 g.revision += 1;
             }
-            (removed, g.revision)
+            (removed, g.revision, was_persist)
         };
         if removed {
             self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+        if persist_dirty {
+            self.flush_persisted_channels();
         }
         removed
     }
 
     pub fn clear_channel_namespace(&self, namespace: &str) -> usize {
-        let (removed, rev) = {
+        let (removed, rev, persist_dirty) = {
             let mut g = self.inner.write().expect("hub lock");
-            let removed = g.channels.remove(namespace).map(|m| m.len()).unwrap_or(0);
+            let taken = g.channels.remove(namespace);
+            let persist_dirty = taken
+                .as_ref()
+                .is_some_and(|m| m.values().any(|e| e.persist));
+            let removed = taken.map(|m| m.len()).unwrap_or(0);
             if removed > 0 {
                 g.revision += 1;
             }
-            (removed, g.revision)
+            (removed, g.revision, persist_dirty)
         };
         if removed > 0 {
             self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+        if persist_dirty {
+            self.flush_persisted_channels();
         }
         removed
     }
@@ -726,7 +826,9 @@ impl StateHub {
                     return doc;
                 }
                 let g = self.inner.read().expect("hub lock");
-                compose_panel_document(&PanelSpec::default(), &g.modules)
+                let mut doc = compose_panel_document(&PanelSpec::default(), &g.modules);
+                crate::builtin_layouts::expand_slot_modules(&mut doc.root, &g.modules);
+                doc
             }
         }
     }
@@ -772,14 +874,16 @@ impl StateHub {
             fallback_id
         };
 
-        match effective_id {
+        let mut doc = match effective_id {
             BUILTIN_LOCK_DEFAULT => compose_lock_document(modules, &g.modules),
             other => g
                 .layouts
                 .get(other)
                 .map(|r| r.document.clone())
                 .unwrap_or_else(|| compose_lock_document(modules, &g.modules)),
-        }
+        };
+        crate::builtin_layouts::expand_slot_modules(&mut doc.root, &g.modules);
+        doc
     }
 
     pub fn set_lock_secondary_modules(&self, modules: Vec<SurfaceModuleConfig>) {
@@ -968,6 +1072,7 @@ impl StateHub {
                     value,
                     ttl_secs: None,
                     updated_at: Utc::now(),
+                    persist: false,
                 },
             );
             g.revision += 1;
@@ -1009,6 +1114,7 @@ impl StateHub {
                     value,
                     ttl_secs: None,
                     updated_at: Utc::now(),
+                    persist: false,
                 },
             );
             g.revision += 1;
@@ -1234,15 +1340,16 @@ impl StateHub {
         let g = self.inner.read().expect("hub lock");
         let target = id.trim().to_ascii_lowercase();
         let entry = g.panels.iter().find(|e| e.spec.id == target)?;
-        match entry.spec.layout.as_str() {
-            BUILTIN_PANEL_DEFAULT => Some(compose_panel_document(&entry.spec, &g.modules)),
-            other => Some(
-                g.layouts
-                    .get(other)
-                    .map(|r| r.document.clone())
-                    .unwrap_or_else(|| compose_panel_document(&entry.spec, &g.modules)),
-            ),
-        }
+        let mut doc = match entry.spec.layout.as_str() {
+            BUILTIN_PANEL_DEFAULT => compose_panel_document(&entry.spec, &g.modules),
+            other => g
+                .layouts
+                .get(other)
+                .map(|r| r.document.clone())
+                .unwrap_or_else(|| compose_panel_document(&entry.spec, &g.modules)),
+        };
+        crate::builtin_layouts::expand_slot_modules(&mut doc.root, &g.modules);
+        Some(doc)
     }
 
     /// Create or update an unlocked Panel instance.
@@ -1579,6 +1686,7 @@ impl StateHub {
     /// Sweep expired TTL heartbeats across agents, widgets, and custom channels.
     pub fn sweep_expired(&self) -> usize {
         let now = Utc::now();
+        let mut expired_persisted = false;
         let (changed, rev) = {
             let mut g = self.inner.write().expect("hub lock");
             let mut changes = 0usize;
@@ -1603,9 +1711,15 @@ impl StateHub {
 
             for entries in g.channels.values_mut() {
                 let before = entries.len();
-                entries.retain(|_, e| match e.ttl_secs {
-                    Some(ttl) if ttl > 0 => now - e.updated_at <= Duration::seconds(ttl as i64),
-                    _ => true,
+                entries.retain(|_, e| {
+                    let alive = match e.ttl_secs {
+                        Some(ttl) if ttl > 0 => now - e.updated_at <= Duration::seconds(ttl as i64),
+                        _ => true,
+                    };
+                    if !alive && e.persist {
+                        expired_persisted = true;
+                    }
+                    alive
                 });
                 changes += before.saturating_sub(entries.len());
             }
@@ -1619,6 +1733,9 @@ impl StateHub {
 
         if changed > 0 {
             self.emit(HubEvent::SnapshotChanged { revision: rev });
+        }
+        if expired_persisted {
+            self.flush_persisted_channels();
         }
         changed
     }
@@ -1707,6 +1824,7 @@ impl StateHub {
             registered_layouts: g.layouts.len(),
             active_plugins,
             monitors: g.monitors,
+            monitor_roles: g.monitor_roles.clone(),
             active_layouts: g.active_layouts.clone(),
             capabilities: g.capabilities.clone(),
         }
@@ -1975,6 +2093,7 @@ fn publish_panels_topology_locked(g: &mut HubInner, now: DateTime<Utc>) {
                 value,
                 ttl_secs: None,
                 updated_at: now,
+                persist: false,
             },
         );
     }
@@ -2137,6 +2256,7 @@ mod tests {
             value: serde_json::json!(3),
             ttl_secs: None,
             updated_at: Utc::now(),
+            persist: false,
         });
 
         hub.push_log(LogEntry {
@@ -2168,6 +2288,7 @@ mod tests {
             background: None,
             opacity: None,
             padding: [12.0, 12.0],
+            scale: None,
             root: LayoutNode::Text {
                 content: "Custom Plugin Layout".into(),
                 size: 20.0,
@@ -2416,6 +2537,7 @@ mod tests {
             value: serde_json::json!({"title": "Codex", "text": "Building", "spotlight": true}),
             ttl_secs: Some(60),
             updated_at: t0,
+            persist: false,
         });
         hub.tick_panels_at(t0);
         assert!(!hub.get_panel("panel-claude").unwrap().visible);
@@ -2427,6 +2549,7 @@ mod tests {
             value: serde_json::json!({"title": "Claude", "text": "Needs approval", "spotlight": true}),
             ttl_secs: Some(60),
             updated_at: t0,
+            persist: false,
         });
         hub.tick_panels_at(t0);
         assert!(hub.get_panel("panel-claude").unwrap().visible);
@@ -2535,5 +2658,159 @@ mod tests {
         assert!(serialized.contains("\"stage-b\""));
         assert!(serialized.contains("\"agent-a*\""));
         assert!(serialized.contains("\"agent-b*\""));
+    }
+
+    #[test]
+    fn slot_module_expands_with_anchor_and_scope() {
+        let hub = StateHub::new(
+            "0.7.0",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        hub.register_module(ModuleRegistration {
+            id: "demo:banner".into(),
+            name: "Demo Banner".into(),
+            description: "Demo".into(),
+            provider: "demo".into(),
+            node: LayoutNode::SlotChannelFeed {
+                namespace: "notice".into(),
+                key_filter: None,
+                title: Some("DEFAULT".into()),
+                empty_text: None,
+                max_items: 4,
+                hero_size: 20.0,
+                item_size: 14.0,
+            },
+        });
+        hub.register_layout(LayoutRegistration {
+            id: "demo:standalone".into(),
+            name: "Standalone".into(),
+            provider: "demo".into(),
+            surface: SurfaceKind::Lock,
+            monitor_role: MonitorRole::Primary,
+            document: LayoutDocument {
+                background: None,
+                opacity: None,
+                padding: [12.0, 12.0],
+                scale: Some(1.25),
+                root: LayoutNode::Column {
+                    spacing: 8.0,
+                    padding: [0.0, 0.0],
+                    width: veil_protocol::LayoutLength::Fill,
+                    height: veil_protocol::LayoutLength::Fill,
+                    align: veil_protocol::LayoutAlign::Start,
+                    children: vec![
+                        LayoutNode::SlotModule {
+                            id: "demo:banner".into(),
+                            scope: Some(ModuleScope {
+                                title: Some("CUSTOM".into()),
+                                ..Default::default()
+                            }),
+                        },
+                        LayoutNode::SlotModule {
+                            id: "missing:module".into(),
+                            scope: None,
+                        },
+                    ],
+                },
+            },
+        });
+        hub.set_active_layout(
+            SurfaceKind::Lock,
+            MonitorRole::Primary,
+            "demo:standalone".into(),
+        )
+        .expect("activate");
+
+        let resolved = hub.resolve_lock_layout_for_monitor(None, true);
+        assert_eq!(resolved.scale, Some(1.25));
+        let LayoutNode::Column { children, .. } = resolved.root else {
+            panic!("expected column");
+        };
+        assert_eq!(children.len(), 2);
+        match &children[0] {
+            LayoutNode::Anchor { id, kind, child } => {
+                assert_eq!(id, "demo:banner");
+                assert_eq!(kind, "module");
+                match child.as_ref() {
+                    LayoutNode::SlotChannelFeed { title, .. } => {
+                        assert_eq!(title.as_deref(), Some("CUSTOM"));
+                    }
+                    other => panic!("expected SlotChannelFeed, got {other:?}"),
+                }
+            }
+            other => panic!("expected Anchor, got {other:?}"),
+        }
+        assert!(matches!(children[1], LayoutNode::Spacer { .. }));
+    }
+
+    #[test]
+    fn persisted_channel_entries_survive_hub_restart_and_respect_ttl() {
+        let dir =
+            std::env::temp_dir().join(format!("veil-hub-persist-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("persisted-channels.json");
+        let _ = std::fs::remove_file(&path);
+
+        let hub1 = StateHub::new(
+            "0.7.0",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        hub1.enable_channel_persistence(path.clone());
+        hub1.publish_channel(ChannelEntry {
+            namespace: "any-plugin".into(),
+            key: "kept".into(),
+            value: serde_json::json!({ "text": "hello" }),
+            ttl_secs: Some(3600),
+            updated_at: Utc::now(),
+            persist: true,
+        });
+        hub1.publish_channel(ChannelEntry {
+            namespace: "any-plugin".into(),
+            key: "ephemeral".into(),
+            value: serde_json::json!({ "text": "temp" }),
+            ttl_secs: None,
+            updated_at: Utc::now(),
+            persist: false,
+        });
+        // Append an already-expired persisted entry on disk to verify restore-time TTL filtering.
+        let mut on_disk: Vec<ChannelEntry> =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read persisted"))
+                .expect("parse persisted");
+        on_disk.push(ChannelEntry {
+            namespace: "any-plugin".into(),
+            key: "expired".into(),
+            value: serde_json::json!({ "text": "old" }),
+            ttl_secs: Some(1),
+            updated_at: Utc::now() - chrono::Duration::seconds(60),
+            persist: true,
+        });
+        std::fs::write(&path, serde_json::to_string(&on_disk).expect("serialize"))
+            .expect("write persisted");
+
+        let hub2 = StateHub::new(
+            "0.7.0",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        hub2.enable_channel_persistence(path.clone());
+        let snap = hub2.snapshot();
+        let ns = snap.channels.get("any-plugin").expect("namespace restored");
+        assert!(ns.contains_key("kept"));
+        assert!(!ns.contains_key("ephemeral"));
+        assert!(!ns.contains_key("expired"));
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

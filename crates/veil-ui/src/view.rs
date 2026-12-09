@@ -618,6 +618,7 @@ fn render_node<'a>(
             *interval_secs,
             empty_text.as_deref(),
         ),
+        LayoutNode::SlotModule { .. } => space().width(0).height(0).into(),
     }
 }
 
@@ -2467,7 +2468,7 @@ fn render_sparkline<'a>(
         fill,
     })
     .width(Length::Fill)
-    .height(Length::Fixed(height.clamp(36.0, 220.0)))
+    .height(Length::Fixed(height.clamp(36.0, 640.0)))
     .into();
 
     let mut col = Column::new().spacing(6).width(Length::Fill);
@@ -2788,7 +2789,9 @@ fn sanitize_stage_node(node: LayoutNode, depth: usize) -> LayoutNode {
         };
     }
     match node {
-        LayoutNode::SlotUnlockHud | LayoutNode::ActionButton { .. } => LayoutNode::Spacer {
+        LayoutNode::SlotUnlockHud
+        | LayoutNode::ActionButton { .. }
+        | LayoutNode::SlotModule { .. } => LayoutNode::Spacer {
             width: LayoutLength::Shrink,
             height: LayoutLength::Shrink,
         },
@@ -3393,6 +3396,7 @@ mod tests {
                 value: serde_json::json!("In a meeting until 15:30"),
                 ttl_secs: None,
                 updated_at: Utc::now(),
+                persist: false,
             },
         );
         let ctx_live = ViewContext {
@@ -3438,6 +3442,7 @@ mod tests {
                 }),
                 ttl_secs: None,
                 updated_at: t1, // older than agent notes, but pinned -> must still be first!
+                persist: false,
             },
         );
         ns.insert(
@@ -3448,6 +3453,7 @@ mod tests {
                 value: serde_json::json!("Refactor PR #42 ready for review"),
                 ttl_secs: None,
                 updated_at: t2,
+                persist: false,
             },
         );
         ns.insert(
@@ -3462,6 +3468,7 @@ mod tests {
                 }),
                 ttl_secs: None,
                 updated_at: t3,
+                persist: false,
             },
         );
         channels.insert("notice".into(), ns);
@@ -3545,6 +3552,7 @@ mod tests {
             background: None,
             opacity: None,
             padding: [0.0, 0.0],
+            scale: None,
             root: sanitized.clone(),
         };
         assert!(!doc.contains_unlock_hud());
@@ -3578,6 +3586,7 @@ mod tests {
                 }),
                 ttl_secs: Some(120),
                 updated_at: Utc::now(),
+                persist: false,
             },
         );
         ns.insert(
@@ -3592,6 +3601,7 @@ mod tests {
                 }),
                 ttl_secs: Some(120),
                 updated_at: Utc::now(),
+                persist: false,
             },
         );
         channels.insert("stage".into(), ns);

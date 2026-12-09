@@ -36,27 +36,97 @@ esac
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
+find_existing_veil_cli() {
+  local cand
+  for cand in \
+    "/Applications/Veil.app/Contents/MacOS/veil" \
+    "$HOME/Applications/Veil.app/Contents/MacOS/veil" \
+    "$HOME/.local/share/veil/veil"
+  do
+    if [[ -x "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  done
+  if command -v veil >/dev/null 2>&1; then
+    command -v veil
+    return 0
+  fi
+  return 1
+}
+
+ensure_not_locked() {
+  if ! pgrep -x veil >/dev/null 2>&1; then
+    return 0
+  fi
+  local veil_cli
+  veil_cli="$(find_existing_veil_cli || true)"
+  if [[ -n "$veil_cli" ]]; then
+    local status_out
+    status_out="$("$veil_cli" status 2>/dev/null || true)"
+    if printf '%s\n' "$status_out" | grep -Eqi '^[[:space:]]*Locked:[[:space:]]*true'; then
+      echo "[ERR] Veil is currently locked. Please unlock Veil before upgrading." >&2
+      echo "      (Force-stopping a locked Veil daemon intentionally triggers OS hard lock via Watchdog.)" >&2
+      exit 1
+    fi
+  fi
+}
+
+stop_existing_veil() {
+  ensure_not_locked
+  if ! pgrep -x veil >/dev/null 2>&1; then
+    return 0
+  fi
+  local veil_cli
+  veil_cli="$(find_existing_veil_cli || true)"
+  if [[ -n "$veil_cli" ]]; then
+    if ! "$veil_cli" quit >/dev/null 2>&1; then
+      # Re-check in case Veil refused quit because it was locked.
+      ensure_not_locked
+    fi
+    local i
+    for i in $(seq 1 12); do
+      if ! pgrep -x veil >/dev/null 2>&1; then
+        return 0
+      fi
+      sleep 0.25
+    done
+  fi
+  pkill -x veil 2>/dev/null || true
+}
+
+ensure_not_locked
+
 if [[ -n "$TARBALL_PATH" ]]; then
   ARCHIVE="$TARBALL_PATH"
   echo "[1/4] Using local archive: $ARCHIVE"
 else
-  if [[ "$VERSION" == "latest" ]]; then
-    API_URL="https://api.github.com/repos/${REPO}/releases/latest"
-  else
-    API_URL="https://api.github.com/repos/${REPO}/releases/tags/${VERSION}"
-  fi
   echo "[1/4] Resolving Veil release (${VERSION}) for ${PLATFORM}-${ARCH}..."
-  RELEASE_JSON="$(curl -fsSL "$API_URL")"
-  TAG="$(printf '%s' "$RELEASE_JSON" | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name"\s*:\s*"([^"]+)".*/\1/')"
+  if [[ "$VERSION" == "latest" ]]; then
+    EFFECTIVE_URL="$(curl -fsSLI --retry 3 --retry-delay 2 -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+    if [[ "$EFFECTIVE_URL" == *"/releases/tag/"* ]]; then
+      TAG="${EFFECTIVE_URL##*/releases/tag/}"
+      TAG="${TAG%%[?#]*}"
+    else
+      RELEASE_JSON="$(curl -fsSL --retry 3 --retry-delay 2 "https://api.github.com/repos/${REPO}/releases/latest")"
+      TAG="$(printf '%s' "$RELEASE_JSON" | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/')"
+    fi
+  else
+    TAG="$VERSION"
+  fi
+  if [[ -z "${TAG:-}" ]]; then
+    echo "[ERR] Failed to resolve release tag for version '${VERSION}'." >&2
+    exit 1
+  fi
   ASSET_NAME="veil-${TAG}-${PLATFORM}-${ARCH}.tar.gz"
   DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET_NAME}"
   SUMS_URL="https://github.com/${REPO}/releases/download/${TAG}/SHA256SUMS.txt"
 
   ARCHIVE="$TMP_DIR/$ASSET_NAME"
   echo "[2/4] Downloading ${ASSET_NAME}..."
-  curl -fL --progress-bar "$DOWNLOAD_URL" -o "$ARCHIVE"
+  curl -fL --retry 3 --retry-delay 2 --progress-bar "$DOWNLOAD_URL" -o "$ARCHIVE"
 
-  if curl -fsSL "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt" 2>/dev/null; then
+  if curl -fsSL --retry 3 --retry-delay 2 "$SUMS_URL" -o "$TMP_DIR/SHA256SUMS.txt" 2>/dev/null; then
     EXPECTED="$(grep "  ${ASSET_NAME}$" "$TMP_DIR/SHA256SUMS.txt" | awk '{print $1}' || true)"
     if [[ -n "$EXPECTED" ]]; then
       if command -v shasum >/dev/null 2>&1; then
@@ -85,7 +155,7 @@ if [[ "$PLATFORM" == "macos" ]]; then
     APP_DST="$HOME/Applications/Veil.app"
   fi
   echo "[3/4] Installing Veil.app -> $APP_DST ..."
-  pkill -x veil 2>/dev/null || true
+  stop_existing_veil
   rm -rf "$APP_DST"
   cp -R "$EXTRACT_DIR/Veil.app" "$APP_DST"
   # Remove quarantine attribute if downloaded via curl/browse
@@ -126,9 +196,11 @@ fi
 EOF
   chmod +x "$BIN_LINK"
 
-  echo "[4/4] Veil installed successfully on macOS! (Zero privacy permissions required)"
+  echo "[4/4] Veil installed successfully on macOS!"
   echo "  App Bundle  : $APP_DST"
   echo "  CLI Wrapper : $BIN_LINK"
+  echo "  Permissions : Panels & 'Lock OS + Keep Awake' work immediately (zero permissions)."
+  echo "                Ghost Lock requires Accessibility + Input Monitoring (guided on first use)."
   echo "  Launch App  : open \"$APP_DST\"   (or simply run: veil)"
   echo "  Verify CLI  : veil doctor"
   echo "  Agent Hooks : node \"$APP_DST/Contents/Resources/integrations/install.mjs\" --agent all"
@@ -139,7 +211,7 @@ else
   mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APPS_DIR"
 
   echo "[3/4] Installing Veil -> $INSTALL_DIR ..."
-  pkill -x veil 2>/dev/null || true
+  stop_existing_veil
   rm -rf "$INSTALL_DIR"/*
   cp -R "$EXTRACT_DIR"/* "$INSTALL_DIR/"
   chmod +x "$INSTALL_DIR/veil"

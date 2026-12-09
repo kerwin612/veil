@@ -182,6 +182,7 @@ pub fn compose_lock_document(
         background: Some(ColorSpec::BgPrimary),
         opacity: None,
         padding: [26.0, 36.0],
+        scale: None,
         root: LayoutNode::Column {
             spacing: 18.0,
             padding: [0.0, 0.0],
@@ -384,7 +385,67 @@ pub fn apply_module_scope(node: &mut LayoutNode, scope: &ModuleScope) {
         | LayoutNode::SlotUnlockHud
         | LayoutNode::PixelCanvas { .. }
         | LayoutNode::ActionButton { .. }
-        | LayoutNode::Sparkline { .. } => {}
+        | LayoutNode::Sparkline { .. }
+        | LayoutNode::SlotModule { .. } => {}
+    }
+}
+
+/// Recursively expand `LayoutNode::SlotModule` nodes against the live module registry,
+/// applying optional `ModuleScope` overrides and wrapping each expanded fragment in an
+/// `Anchor { id, kind: "module" }` so spatial overlays (`cat-paw:roamer`, etc.) and
+/// `GET /api/v1/geometry` automatically discover it.
+pub fn expand_slot_modules(node: &mut LayoutNode, registry: &HashMap<String, ModuleRegistration>) {
+    expand_slot_modules_inner(node, registry, 0);
+}
+
+fn expand_slot_modules_inner(
+    node: &mut LayoutNode,
+    registry: &HashMap<String, ModuleRegistration>,
+    depth: usize,
+) {
+    const MAX_DEPTH: usize = 4;
+    match node {
+        LayoutNode::SlotModule { id, scope } => {
+            if depth >= MAX_DEPTH {
+                *node = LayoutNode::Spacer {
+                    width: LayoutLength::Shrink,
+                    height: LayoutLength::Shrink,
+                };
+                return;
+            }
+            if let Some(reg) = registry.get(id.as_str()) {
+                let mut child = reg.node.clone();
+                if let Some(sc) = scope.as_ref() {
+                    apply_module_scope(&mut child, sc);
+                }
+                expand_slot_modules_inner(&mut child, registry, depth + 1);
+                let anchor_id = id.clone();
+                *node = LayoutNode::Anchor {
+                    id: anchor_id,
+                    kind: "module".into(),
+                    child: Box::new(child),
+                };
+            } else {
+                *node = LayoutNode::Spacer {
+                    width: LayoutLength::Shrink,
+                    height: LayoutLength::Shrink,
+                };
+            }
+        }
+        LayoutNode::Column { children, .. }
+        | LayoutNode::Row { children, .. }
+        | LayoutNode::BentoGrid { children, .. }
+        | LayoutNode::Carousel { children, .. } => {
+            for child in children {
+                expand_slot_modules_inner(child, registry, depth);
+            }
+        }
+        LayoutNode::Card { child, .. }
+        | LayoutNode::Scroll { child, .. }
+        | LayoutNode::Anchor { child, .. } => {
+            expand_slot_modules_inner(child, registry, depth);
+        }
+        _ => {}
     }
 }
 
@@ -527,6 +588,7 @@ pub fn compose_panel_document(
         background: Some(ColorSpec::BgSurface),
         opacity: Some(1.0),
         padding: [0.0, 0.0],
+        scale: None,
         root: LayoutNode::Card {
             title: None,
             padding,
@@ -679,6 +741,7 @@ fn lock_clock_document() -> LayoutDocument {
         background: Some(ColorSpec::BgPrimary),
         opacity: None,
         padding: [32.0, 32.0],
+        scale: None,
         root: LayoutNode::Column {
             spacing: 10.0,
             padding: [0.0, 0.0],
@@ -726,6 +789,7 @@ fn lock_logs_document() -> LayoutDocument {
         background: Some(ColorSpec::BgPrimary),
         opacity: None,
         padding: [28.0, 32.0],
+        scale: None,
         root: LayoutNode::Column {
             spacing: 14.0,
             padding: [0.0, 0.0],
@@ -773,6 +837,7 @@ fn lock_blackout_document() -> LayoutDocument {
         background: Some(ColorSpec::Hex("#020204".into())),
         opacity: Some(1.0),
         padding: [0.0, 0.0],
+        scale: None,
         root: LayoutNode::Spacer {
             width: LayoutLength::Fill,
             height: LayoutLength::Fill,

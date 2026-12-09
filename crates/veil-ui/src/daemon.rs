@@ -47,9 +47,9 @@ use veil_platform::{
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, HotkeyStatusDto,
     LayoutDocument, LayoutSummaryDto, LockMode, LogEntry, LogLevel, ModuleSummaryDto, MonitorRole,
-    OverlayRegistration, OverlaySpec, OverlaySummaryDto, PanelAnchor, PanelControlPatch,
-    PanelRuntimeDto, PanelSpec, PanelZOrder, PluginActionKind, PluginFieldKind, PluginStatusDto,
-    SurfaceKind, WidgetItem, WidgetTone,
+    MonitorRoleDto, OverlayRegistration, OverlaySpec, OverlaySummaryDto, PanelAnchor,
+    PanelControlPatch, PanelRuntimeDto, PanelSpec, PanelZOrder, PluginActionKind, PluginFieldKind,
+    PluginStatusDto, SurfaceKind, WidgetItem, WidgetTone,
 };
 use veil_watchdog::ArmedWatchdog;
 
@@ -198,6 +198,10 @@ struct VeilDaemon {
     watchdog: Option<ArmedWatchdog>,
     input_gate: Option<Box<dyn InputGateGuard>>,
     virtual_display: Option<Box<dyn VirtualDisplayGuard>>,
+    /// Monitor names of active Ghost virtual displays (never covered, never assigned a Lock role).
+    ghost_virtual_monitors: Vec<String>,
+    /// Physical monitor that was OS-primary before the virtual display took over the main slot.
+    ghost_primary_physical: Option<String>,
     key_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<PhysicalKeyEvent>>>>,
     key_tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -245,6 +249,7 @@ pub fn run_daemon(runtime: DaemonRuntime) -> iced::Result {
     .title(VeilDaemon::title)
     .theme(VeilDaemon::theme)
     .style(VeilDaemon::style)
+    .scale_factor(VeilDaemon::scale_factor)
     .subscription(VeilDaemon::subscription);
 
     #[cfg(not(target_os = "windows"))]
@@ -376,6 +381,8 @@ impl VeilDaemon {
             watchdog: None,
             input_gate: None,
             virtual_display: None,
+            ghost_virtual_monitors: Vec::new(),
+            ghost_primary_physical: None,
             key_rx: Arc::new(Mutex::new(Some(key_rx))),
             key_tx,
             main_thread_tray,
@@ -451,6 +458,27 @@ impl VeilDaemon {
         };
         self.selected_lock_layout = self.hub.lock_layout_for_monitor(sel_name, sel_primary);
         self.selected_lock_modules = self.hub.lock_modules_for_monitor(sel_name, sel_primary);
+
+        // Report effective per-monitor Lock roles (incl. unobstructed Ghost virtual displays).
+        let mut roles: Vec<MonitorRoleDto> = self
+            .monitors
+            .iter()
+            .map(|m| MonitorRoleDto {
+                name: m.name.clone(),
+                role: if m.is_primary { "primary" } else { "secondary" }.into(),
+                layout: self
+                    .hub
+                    .lock_layout_for_monitor(Some(&m.name), m.is_primary),
+            })
+            .collect();
+        for v in &self.ghost_virtual_monitors {
+            roles.push(MonitorRoleDto {
+                name: v.clone(),
+                role: "virtual".into(),
+                layout: "(unobstructed workspace)".into(),
+            });
+        }
+        self.hub.set_monitor_roles(roles);
     }
 
     fn title(&self, window: window::Id) -> String {
@@ -494,6 +522,54 @@ impl VeilDaemon {
         iced::theme::Style {
             background_color: pal.canvas,
             text_color: pal.text,
+        }
+    }
+
+    fn scale_factor(&self, window: window::Id) -> f32 {
+        match self.windows.get(&window) {
+            Some(WindowRole::Surface {
+                surface,
+                monitor,
+                instance_id,
+                ..
+            }) => {
+                let doc = if *surface == SurfaceKind::Lock {
+                    self.cached_lock_monitors.get(&monitor.name).or_else(|| {
+                        self.cached_layouts
+                            .get(&(SurfaceKind::Lock, monitor.is_primary))
+                    })
+                } else if let Some(pid) = instance_id.as_deref() {
+                    self.cached_panel_layouts
+                        .get(pid)
+                        .or_else(|| self.cached_layouts.get(&(*surface, true)))
+                } else {
+                    self.cached_layouts.get(&(*surface, true))
+                };
+                if let Some(explicit) = doc.and_then(|d| d.scale) {
+                    return explicit.clamp(0.5, 2.5);
+                }
+                if *surface == SurfaceKind::Lock {
+                    let logical = logical_monitor_rect(monitor);
+                    let logical_h = logical.height as f32;
+                    if logical_h >= 1200.0 {
+                        return (logical_h / 1080.0).clamp(1.0, 1.45);
+                    }
+                }
+                1.0
+            }
+            Some(WindowRole::LockPreview {
+                is_primary,
+                monitor_name,
+            }) => {
+                let doc = self
+                    .cached_lock_monitors
+                    .get(monitor_name)
+                    .or_else(|| self.cached_layouts.get(&(SurfaceKind::Lock, *is_primary)));
+                doc.and_then(|d| d.scale)
+                    .map(|s| s.clamp(0.5, 2.5))
+                    .unwrap_or(1.0)
+            }
+            _ => 1.0,
         }
     }
 
@@ -1285,16 +1361,23 @@ impl VeilDaemon {
                         .get(&(*surface, true))
                         .expect("cached layout exists")
                 };
+                let ui_scale = self.scale_factor(window_id).max(0.5);
                 let (vp_w, vp_h) = match surface {
-                    SurfaceKind::Lock => (
-                        monitor.width.max(320) as f32,
-                        monitor.height.max(240) as f32,
-                    ),
+                    SurfaceKind::Lock => {
+                        let logical = logical_monitor_rect(monitor);
+                        (
+                            (logical.width.max(320) as f32 / ui_scale).max(320.0),
+                            (logical.height.max(240) as f32 / ui_scale).max(240.0),
+                        )
+                    }
                     SurfaceKind::Panel => {
                         if let Some(p) = panel_dto {
-                            (p.spec.width.max(220) as f32, p.spec.height.max(120) as f32)
+                            (
+                                (p.spec.width.max(220) as f32 / ui_scale).max(220.0),
+                                (p.spec.height.max(120) as f32 / ui_scale).max(120.0),
+                            )
                         } else {
-                            (390.0, 320.0)
+                            (390.0 / ui_scale, 320.0 / ui_scale)
                         }
                     }
                 };
@@ -1907,6 +1990,7 @@ impl VeilDaemon {
                     value: serde_json::Value::Object(map),
                     ttl_secs,
                     updated_at: Utc::now(),
+                    persist: ctrl.persist,
                 });
                 self.refresh_cached_state();
                 let ttl_hint = ttl_secs
@@ -2908,7 +2992,7 @@ impl VeilDaemon {
 
     fn open_manager_window(&mut self) -> Task<Message> {
         self.backend.activate_app();
-        self.monitors = self.backend.list_monitors();
+        self.monitors = self.effective_monitors();
         self.hub.set_monitors(self.monitors.len());
         self.refresh_cached_state();
         for (&id, role) in &self.windows {
@@ -2945,7 +3029,7 @@ impl VeilDaemon {
         explicit_name: Option<String>,
     ) -> Task<Message> {
         self.preview_notice = None;
-        self.monitors = self.backend.list_monitors();
+        self.monitors = self.effective_monitors();
         self.hub.set_monitors(self.monitors.len());
         self.refresh_cached_state();
 
@@ -3000,7 +3084,7 @@ impl VeilDaemon {
     fn open_all_lock_previews(&mut self) -> Task<Message> {
         self.preview_notice = None;
         let close_existing = self.close_preview_windows();
-        let monitors = self.backend.list_monitors();
+        let monitors = self.effective_monitors();
         self.monitors = monitors.clone();
         self.hub.set_monitors(monitors.len());
         self.refresh_cached_state();
@@ -3825,6 +3909,34 @@ impl VeilDaemon {
         self.snapshot.status.capabilities.ghost_capture_exclusion
     }
 
+    /// Monitors eligible for Lock surfaces and layout roles. Ghost virtual displays are excluded,
+    /// and the physical monitor that was primary before Ghost Lock keeps the primary role, so the
+    /// Control Center's Primary layout always applies to the physical screen.
+    fn effective_monitors(&self) -> Vec<MonitorRect> {
+        let all = self.backend.list_monitors();
+        if self.ghost_virtual_monitors.is_empty() {
+            return all;
+        }
+        let mut physical: Vec<MonitorRect> = all
+            .iter()
+            .filter(|m| !self.ghost_virtual_monitors.contains(&m.name))
+            .cloned()
+            .collect();
+        if physical.is_empty() {
+            return all;
+        }
+        let primary_name = self
+            .ghost_primary_physical
+            .clone()
+            .filter(|n| physical.iter().any(|m| &m.name == n))
+            .unwrap_or_else(|| physical[0].name.clone());
+        for m in &mut physical {
+            m.is_primary = m.name == primary_name;
+        }
+        physical.sort_by_key(|m| (!m.is_primary, m.index));
+        physical
+    }
+
     fn engage_native_os_lock_with_awake(&mut self) -> Task<Message> {
         let exit_task = if self.locked && !self.supports_security_lock() {
             self.exit_lock_with_intent(None)
@@ -3871,7 +3983,7 @@ impl VeilDaemon {
                 tasks.push(window::close(id));
             }
 
-            let monitors = self.backend.list_monitors();
+            let monitors = self.effective_monitors();
             self.monitors = monitors.clone();
             self.hub.set_monitors(monitors.len());
             self.locked = true;
@@ -3994,8 +4106,21 @@ impl VeilDaemon {
         };
 
         let (vd_guard, excluded_monitors) = if mode == LockMode::Ghost {
+            // Remember which physical monitor is primary BEFORE the virtual display takes over
+            // the OS main-display slot, so Lock role assignment stays bound to physical screens.
+            let pre_primary = self
+                .backend
+                .list_monitors()
+                .into_iter()
+                .find(|m| m.is_primary)
+                .map(|m| m.name);
             match self.backend.prepare_ghost_display() {
-                Ok(iso) => (iso.guard, iso.excluded_monitor_names),
+                Ok(iso) => {
+                    if !iso.excluded_monitor_names.is_empty() {
+                        self.ghost_primary_physical = pre_primary;
+                    }
+                    (iso.guard, iso.excluded_monitor_names)
+                }
                 Err(err) => {
                     warn!(%err, "failed to prepare virtual Ghost display — continuing on physical monitors");
                     (None, Vec::new())
@@ -4005,6 +4130,7 @@ impl VeilDaemon {
             (None, Vec::new())
         };
         self.virtual_display = vd_guard;
+        self.ghost_virtual_monitors = excluded_monitors;
 
         let _ = self
             .backend
@@ -4035,6 +4161,8 @@ impl VeilDaemon {
                     wd.disarm();
                 }
                 self.virtual_display = None;
+                self.ghost_virtual_monitors.clear();
+                self.ghost_primary_physical = None;
                 self.manager_form.notice =
                     Some((format!("Cannot engage lock screen: {err}"), true));
                 self.hub.push_log(LogEntry {
@@ -4054,29 +4182,13 @@ impl VeilDaemon {
             tasks.push(window::close(id));
         }
 
-        let monitors = self.backend.list_monitors();
+        // Lock surfaces cover ONLY physical monitors. When a Virtual Main Display is active
+        // (macOS Ghost Mode) it is excluded, and the original physical primary keeps the
+        // primary Lock role (see `effective_monitors`).
+        let monitors = self.effective_monitors();
         self.monitors = monitors.clone();
         self.hub.set_monitors(monitors.len());
-
-        // When a Virtual Main Display is active (macOS Ghost Mode), leave the virtual display
-        // completely unobstructed for Remote Desktop / Agents and cover ONLY physical monitor(s),
-        // promoting the first physical monitor to primary so it displays the primary Lock layout.
-        let mut lock_monitors: Vec<MonitorRect> = if excluded_monitors.is_empty() {
-            monitors.clone()
-        } else {
-            monitors
-                .iter()
-                .filter(|m| !excluded_monitors.contains(&m.name))
-                .cloned()
-                .collect()
-        };
-        if lock_monitors.is_empty() {
-            lock_monitors = monitors.clone();
-        } else if !lock_monitors.iter().any(|m| m.is_primary)
-            && let Some(first) = lock_monitors.first_mut()
-        {
-            first.is_primary = true;
-        }
+        let lock_monitors = monitors.clone();
         self.locked = true;
         self.lock_mode = mode;
         self.last_physical_activity = Instant::now();
@@ -4226,6 +4338,9 @@ impl VeilDaemon {
 
         self.input_gate = None;
         self.virtual_display = None;
+        self.ghost_virtual_monitors.clear();
+        self.ghost_primary_physical = None;
+        self.monitors = self.effective_monitors();
 
         let _ = self.backend.set_keep_awake(
             self.config.general.keep_awake_always,
@@ -4504,7 +4619,7 @@ impl VeilDaemon {
                     .set_lock_secondary_modules(cfg.surfaces.lock_secondary_modules.clone());
                 self.hub
                     .set_lock_monitors(cfg.surfaces.lock_monitors.clone());
-                self.monitors = self.backend.list_monitors();
+                self.monitors = self.effective_monitors();
                 self.hub.set_monitors(self.monitors.len());
                 let keep_awake_changed =
                     cfg.general.keep_awake_always != self.config.general.keep_awake_always;
@@ -4667,6 +4782,7 @@ impl VeilDaemon {
             .collect();
 
         for (id, monitor) in targets {
+            let ui_scale = self.scale_factor(id).max(0.5);
             let local_pointer = cursor_state.and_then(|(cx, cy, _)| {
                 let in_x = cx >= monitor.x && cx < monitor.x + monitor.width as i32;
                 let in_y = cy >= monitor.y && cy < monitor.y + monitor.height as i32;
@@ -4675,7 +4791,7 @@ impl VeilDaemon {
                         monitor.scale_factor
                     } else {
                         1.0
-                    };
+                    } * ui_scale;
                     Some((
                         (cx - monitor.x) as f32 / scale,
                         (cy - monitor.y) as f32 / scale,
@@ -5223,6 +5339,7 @@ fn seed_demo_data(hub: &StateHub) {
         value: serde_json::json!("active"),
         ttl_secs: Some(300),
         updated_at: Utc::now(),
+        persist: false,
     });
     hub.push_log(LogEntry {
         timestamp: Utc::now(),

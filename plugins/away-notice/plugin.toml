@@ -26,6 +26,8 @@ namespace = "notice"
 entry_key = "owner"
 ttl_minutes_field = "ttl_mins"
 submit_label = "Publish Notice"
+# Opt into the kernel's generic channel persistence so the owner's notice survives restarts/upgrades.
+persist = true
 
 [[controls.fields]]
 key = "text"

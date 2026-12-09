@@ -36,6 +36,7 @@ pub struct PluginHost {
     hub: StateHub,
     default_lock_mode: LockMode,
     search_dirs: Vec<PathBuf>,
+    disabled_ids: Arc<HashSet<String>>,
     plugins: Arc<Mutex<HashMap<String, ManagedPlugin>>>,
 }
 
@@ -68,6 +69,7 @@ impl PluginHost {
             hub,
             default_lock_mode,
             search_dirs,
+            disabled_ids: Arc::new(disabled_ids.iter().cloned().collect()),
             plugins: Arc::new(Mutex::new(map)),
         }
     }
@@ -101,6 +103,10 @@ impl PluginHost {
                     Ok(HubEvent::PluginActionRequested { id, action }) => {
                         host.handle_action(&id, action).await;
                     }
+                    Ok(HubEvent::ConfigReloadRequested) => {
+                        // Pick up newly dropped plugin folders without a daemon restart.
+                        host.rescan_and_start_new().await;
+                    }
                     Ok(HubEvent::ShutdownRequested) => {
                         host.stop_all().await;
                         break;
@@ -113,19 +119,65 @@ impl PluginHost {
         });
     }
 
-    /// Re-scan search directories and register any newly added plugins.
-    pub async fn rescan(&self) {
+    /// Re-scan search directories: register newly added plugins and refresh the cached
+    /// manifest of existing ones. Returns the ids of newly discovered plugins.
+    pub async fn rescan(&self) -> Vec<String> {
         let discovered = discover_plugins(&self.search_dirs);
         let mut guard = self.plugins.lock().await;
+        let mut added = Vec::new();
         for d in discovered {
-            guard
-                .entry(d.manifest.id.clone())
-                .or_insert_with(|| ManagedPlugin {
-                    discovered: d,
-                    disabled: false,
-                    provided_layouts: Vec::new(),
-                    task: None,
-                });
+            let id = d.manifest.id.clone();
+            match guard.get_mut(&id) {
+                Some(existing) => existing.discovered = d,
+                None => {
+                    added.push(id.clone());
+                    guard.insert(
+                        id.clone(),
+                        ManagedPlugin {
+                            discovered: d,
+                            disabled: self.disabled_ids.contains(&id),
+                            provided_layouts: Vec::new(),
+                            task: None,
+                        },
+                    );
+                }
+            }
+        }
+        added
+    }
+
+    /// Rescan plugin directories and start any newly discovered (enabled) plugins.
+    pub async fn rescan_and_start_new(&self) {
+        for id in self.rescan().await {
+            let disabled = {
+                let guard = self.plugins.lock().await;
+                guard.get(&id).map(|p| p.disabled).unwrap_or(true)
+            };
+            if disabled {
+                self.publish_status(&id, PluginState::Disabled, 0, None)
+                    .await;
+            } else {
+                info!(plugin = %id, "discovered new plugin on rescan");
+                self.start_plugin(&id).await;
+            }
+        }
+    }
+
+    /// Re-read a single plugin's `plugin.toml` from disk (so manifest edits apply on restart).
+    async fn refresh_manifest(&self, id: &str) {
+        let mut guard = self.plugins.lock().await;
+        if let Some(entry) = guard.get_mut(id) {
+            match DiscoveredPlugin::load(&entry.discovered.dir) {
+                Ok(fresh) if fresh.manifest.id == id => entry.discovered = fresh,
+                Ok(fresh) => warn!(
+                    plugin = id,
+                    new_id = %fresh.manifest.id,
+                    "plugin.toml id changed on disk; keeping cached manifest (restart Veil to re-register)"
+                ),
+                Err(err) => {
+                    warn!(plugin = id, %err, "failed to re-read plugin.toml; keeping cached manifest")
+                }
+            }
         }
     }
 
@@ -138,6 +190,7 @@ impl PluginHost {
                         p.disabled = false;
                     }
                 }
+                self.refresh_manifest(id).await;
                 self.start_plugin(id).await;
             }
             PluginActionKind::Disable => {
@@ -145,7 +198,10 @@ impl PluginHost {
             }
             PluginActionKind::Restart => {
                 self.stop_plugin(id, false).await;
+                self.refresh_manifest(id).await;
                 self.start_plugin(id).await;
+                // Also register any plugin folders dropped in since the last scan.
+                self.rescan_and_start_new().await;
             }
         }
     }

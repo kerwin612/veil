@@ -4,6 +4,35 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-09
+
+### Core (Standards, Lifecycle & CLI)
+- **Ghost Lock Physical Monitor Role Preservation (`crates/veil-ui/src/daemon.rs`, `veil-core`, `veil-protocol`, `veil`)**:
+  - Excluded macOS Ghost Lock virtual displays from Lock role assignment so the physical monitor keeps the `primary` Lock role and renders the configured `lock_primary` layout instead of downgrading to `lock_secondary`.
+  - Surfaced effective per-monitor roles (`primary`, `secondary`, `virtual`) and active layout IDs in `veil status`.
+- **Layout Standard — `SlotModule`, `scale`, & Unclamped Waveforms (`crates/veil-protocol`, `veil-core`, `veil-ui`)**:
+  - Added `LayoutNode::SlotModule { id, scope }` so any standalone layout can embed registered `[[modules]]` fragments by ID with optional `ModuleScope` overrides and automatic `Anchor { id, kind: "module" }` registration for spatial overlays (`cat-paw:roamer`, `GET /api/v1/geometry`).
+  - Added `LayoutDocument::scale` (per-layout UI scale multiplier clamped `0.5..=2.5`) plus gentle automatic scaling on large logical Lock viewports (`>= 1200px` height) via `iced::daemon::scale_factor`, keeping `GeometryCollector` and pointer overlay coordinates aligned.
+  - Raised `Sparkline` max canvas height from `220px` to `640px`.
+- **Plugin Hot-Discovery & Manifest Reload (`crates/veil-plugin/src/host.rs`)**:
+  - `PluginHost::rescan()` now discovers newly added plugin directories AND refreshes edited `plugin.toml` manifests/layouts/modules/overlays/controls on `veil plugin restart`, `veil plugin enable`, and `veil reload` without restarting Veil.
+- **Generic Opt-In Channel Persistence (`crates/veil-protocol`, `veil-core`, `veil-ui`, `veil`)**:
+  - Added `persist: bool` on `ChannelEntry` and `PluginControlDecl`, plus `--persist` on `veil channel publish`.
+  - `StateHub` atomically persists `persist = true` entries to `persisted-channels.json` (TTL-aware, completely namespace-agnostic) and restores non-expired entries on daemon startup.
+- **`veil capture --out` & `--no-save` (`crates/veil/src/main.rs`)**:
+  - `--out <path>` now removes the duplicate default file in `~/Pictures/Veil`.
+  - Added `--no-save` (mutually exclusive with `--out`) for probe-only captures that leave no PNG on disk.
+
+### Plugins
+- **`plugins/cyber-stage/layouts/lock.toml`**: Adopted taller waveforms (`136px`), `max_items = 4` on `slot_agent_list`, and `max_lines = 10` on `terminal_feed` for balanced density on 1440p+ canvases.
+- **`plugins/away-notice/plugin.toml`**: Opted into core channel persistence (`persist = true`) on the `owner-note` control so away notices survive daemon restarts.
+
+### Installer
+- **`install.sh`**:
+  - Resolved `latest` via `https://github.com/kerwin612/veil/releases/latest` HTTP redirect (`curl -fsSLI -w '%{url_effective}'`) with GitHub API fallback and `--retry 3 --retry-delay 2` across all `curl` calls.
+  - Replaced blind `pkill -x veil` with locked-state preflight (`veil status`) + graceful `veil quit`: refuses to terminate a locked Veil daemon (preventing Watchdog OS hard lock) and prompts the user to unlock first.
+  - Updated macOS post-install copy to accurately note that Panels & `Lock OS + Keep Awake` need zero permissions while Ghost Lock guides Accessibility + Input Monitoring on first use.
+
 ## [0.6.3] - 2026-12-09
 
 ### Fixed

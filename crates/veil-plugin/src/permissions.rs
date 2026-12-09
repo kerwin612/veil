@@ -263,6 +263,7 @@ mod tests {
                     background: None,
                     opacity: None,
                     padding: [8.0, 8.0],
+                    scale: None,
                     root: LayoutNode::SlotUnlockHud,
                 },
             },

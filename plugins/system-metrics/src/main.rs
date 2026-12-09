@@ -250,6 +250,7 @@ fn publish_channel(key: &str, value: serde_json::Value, ttl_secs: u64) {
             value,
             ttl_secs: Some(ttl_secs),
             updated_at: Utc::now(),
+            persist: false,
         },
     });
 }

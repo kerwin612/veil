@@ -193,9 +193,12 @@ enum Commands {
         /// Do not copy the captured screenshot to the OS clipboard (recommended for automated scripts/agents).
         #[arg(long)]
         no_clipboard: bool,
-        /// Optional path to also copy the captured PNG file.
+        /// Optional path to write the captured PNG (no duplicate is kept in the default folder).
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Do not keep a PNG on disk (clipboard only, or nothing with `--no-clipboard`).
+        #[arg(long, conflicts_with = "out")]
+        no_save: bool,
     },
     /// Manage unlocked multi-instance Panels (Z-order, visibility, auto-promote, and module scopes).
     Panel {
@@ -443,6 +446,9 @@ enum ChannelAction {
         file: Option<PathBuf>,
         #[arg(long)]
         ttl: Option<u64>,
+        /// Persist this entry across daemon restarts/upgrades (TTL still applies).
+        #[arg(long)]
+        persist: bool,
     },
     Remove {
         namespace: String,
@@ -871,6 +877,8 @@ fn start_daemon(
     );
     hub.set_monitors(monitors.len());
     hub.set_lock_overlays(cfg.surfaces.lock_overlays.clone());
+    // Generic opt-in channel persistence (entries published with `persist = true`).
+    hub.enable_channel_persistence(config_path.with_file_name("persisted-channels.json"));
     hub.push_log(LogEntry {
         timestamp: Utc::now(),
         source: "veil".into(),
@@ -1344,6 +1352,7 @@ async fn run_cli_command(
                 value,
                 file,
                 ttl,
+                persist,
             } => {
                 let raw_val = if let Some(path) = file {
                     std::fs::read_to_string(&path)
@@ -1364,6 +1373,7 @@ async fn run_cli_command(
                             value: parsed,
                             ttl_secs: ttl,
                             updated_at: Utc::now(),
+                            persist,
                         },
                     },
                     token,
@@ -1431,6 +1441,7 @@ async fn run_cli_command(
                             value: serde_json::Value::Object(payload),
                             ttl_secs,
                             updated_at: Utc::now(),
+                            persist: false,
                         },
                     },
                     token,
@@ -1468,6 +1479,7 @@ async fn run_cli_command(
                             value: payload,
                             ttl_secs,
                             updated_at: Utc::now(),
+                            persist: false,
                         },
                     },
                     token,
@@ -1508,6 +1520,12 @@ async fn run_cli_command(
                     status.panels_visible, status.panels_total
                 );
                 println!("  Monitors:         {}", status.monitors);
+                for m in &status.monitor_roles {
+                    println!(
+                        "    - {:<14} role={:<9} layout={}",
+                        m.name, m.role, m.layout
+                    );
+                }
                 println!(
                     "  Bus:              {} active agent(s) ({} alert) · {} widget(s) · {} custom channel(s)",
                     status.active_agents,
@@ -1677,6 +1695,7 @@ async fn run_cli_command(
             no_watermark,
             no_clipboard,
             out,
+            no_save,
         } => {
             let resp = send_request(
                 &pipe,
@@ -1714,9 +1733,17 @@ async fn run_cli_command(
                         std::fs::copy(&path, &dest).with_context(|| {
                             format!("failed to copy shot to {}", dest.display())
                         })?;
+                        // `--out` means "write here": don't leave a duplicate in the default
+                        // screenshots folder.
+                        let _ = std::fs::remove_file(&path);
                         println!(
-                            "OK: {path} (copied to {}, {width}x{height}, rendered {rendered_at}, {clip_tag})",
+                            "OK: {} ({width}x{height}, rendered {rendered_at}, {clip_tag})",
                             dest.display()
+                        );
+                    } else if no_save {
+                        let _ = std::fs::remove_file(&path);
+                        println!(
+                            "OK: not saved ({width}x{height}, rendered {rendered_at}, {clip_tag})"
                         );
                     } else {
                         println!(
@@ -2107,6 +2134,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
                 value: serde_json::json!("active"),
                 ttl_secs: Some(300),
                 updated_at: Utc::now(),
+                persist: false,
             },
         },
         token.clone(),

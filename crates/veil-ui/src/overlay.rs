@@ -1868,6 +1868,7 @@ mod tests {
                 value: serde_json::json!({"text": "Back in 10m"}),
                 ttl_secs: None,
                 updated_at: now_utc,
+                persist: false,
             },
         );
         let g_notice = resolve_actor_goal(&spec, &anchors, &snap, now_utc, 0).expect("notice goal");
@@ -1908,6 +1909,7 @@ mod tests {
                 }),
                 ttl_secs: None,
                 updated_at: now_utc,
+                persist: false,
             },
         );
         let g_dir = resolve_actor_goal(&spec, &anchors, &snap, now_utc, 0).expect("director goal");

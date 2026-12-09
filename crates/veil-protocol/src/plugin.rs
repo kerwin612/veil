@@ -132,6 +132,10 @@ pub struct PluginControlDecl {
     pub submit_label: String,
     #[serde(default)]
     pub fields: Vec<PluginFieldDecl>,
+    /// When `true`, entries published by this control opt into the kernel's generic
+    /// channel persistence (restored after daemon restarts / upgrades, TTL-aware).
+    #[serde(default)]
+    pub persist: bool,
 }
 
 fn default_control_submit_label() -> String {

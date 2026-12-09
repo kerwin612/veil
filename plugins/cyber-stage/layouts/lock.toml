@@ -74,7 +74,7 @@ color = "text_muted"
 [[root.children.children.children]]
 type = "slot_agent_list"
 compact = true
-max_items = 2
+max_items = 4
 only_active = false
 show_empty_hint = true
 
@@ -107,7 +107,7 @@ values = [18.0, 24.0, 31.0, 28.0, 42.0, 38.0, 35.0, 46.0]
 label = "CPU LOAD WAVEFORM"
 unit = "%"
 color = "accent"
-height = 88.0
+height = 136.0
 fill = true
 
 [[root.children.children.children.children]]
@@ -118,7 +118,7 @@ values = [52.0, 53.0, 54.0, 54.0, 55.0, 56.0, 55.0, 56.0]
 label = "MEMORY PRESSURE"
 unit = "%"
 color = "success"
-height = 88.0
+height = 136.0
 fill = true
 
 # Slide 2: Live Agent Terminal Stream + Compact Metrics
@@ -132,7 +132,7 @@ height = { kind = "fill" }
 type = "terminal_feed"
 namespace = "terminal"
 title = "LIVE AGENT CONSOLE · custom/terminal"
-max_lines = 7
+max_lines = 10
 accent = "success"
 
 [[root.children.children.children.children]]

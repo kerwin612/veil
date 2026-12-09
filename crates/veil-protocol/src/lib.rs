@@ -175,6 +175,14 @@ pub struct ChannelEntry {
     pub ttl_secs: Option<u64>,
     #[serde(default = "Utc::now")]
     pub updated_at: DateTime<Utc>,
+    /// Opt-in persistence: when `true`, the kernel stores this entry on disk and restores it
+    /// (TTL-aware) after a daemon restart or upgrade. The kernel never interprets the namespace.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub persist: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 /// How the lock overlay interacts with underlying GUI / computer-use agents.
@@ -212,6 +220,15 @@ pub struct ActiveLayoutsDto {
     pub lock_secondary: String,
 }
 
+/// Effective per-monitor Lock role reported by `veil status` (`primary`, `secondary`, or
+/// `virtual` for unobstructed Ghost virtual displays).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorRoleDto {
+    pub name: String,
+    pub role: String,
+    pub layout: String,
+}
+
 /// Summary status returned by `veil status` and `/api/v1/status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DaemonStatus {
@@ -231,6 +248,8 @@ pub struct DaemonStatus {
     pub registered_layouts: usize,
     pub active_plugins: usize,
     pub monitors: usize,
+    #[serde(default)]
+    pub monitor_roles: Vec<MonitorRoleDto>,
     pub active_layouts: ActiveLayoutsDto,
     pub capabilities: PlatformCapabilitiesDto,
 }
@@ -516,6 +535,7 @@ mod tests {
             background: None,
             opacity: None,
             padding: [16.0, 16.0],
+            scale: None,
             root: LayoutNode::Column {
                 spacing: 8.0,
                 padding: [0.0, 0.0],
@@ -539,6 +559,7 @@ mod tests {
             background: None,
             opacity: None,
             padding: [16.0, 16.0],
+            scale: None,
             root: LayoutNode::Text {
                 content: "No HUD".into(),
                 size: 16.0,

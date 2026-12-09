@@ -265,6 +265,7 @@ impl VeilPluginClient {
                 value,
                 ttl_secs,
                 updated_at: Utc::now(),
+                persist: false,
             },
         })
     }
