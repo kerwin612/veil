@@ -865,7 +865,8 @@ impl VeilDaemon {
                     }
                     Some(WindowRole::RemoteUnlock) => {
                         let win_theme = self.app_window_theme();
-                        let above_lock = !self.snapshot.status.capabilities.ghost_capture_exclusion;
+                        let above_lock = !self.snapshot.status.capabilities.ghost_capture_exclusion
+                            || cfg!(target_os = "macos");
                         Task::batch([
                             window::run(id, move |win| {
                                 if let Ok(handle) = win.window_handle() {
@@ -875,6 +876,7 @@ impl VeilDaemon {
                                 }
                                 Message::WindowConfigured(id)
                             }),
+                            window::gain_focus(id),
                             operation::focus(remote_unlock_input_id()),
                         ])
                     }
@@ -882,14 +884,21 @@ impl VeilDaemon {
                 }
             }
             Message::ReassertLockWindow(id) => {
-                if let Some(WindowRole::Surface { policy, .. }) = self.windows.get(&id).cloned() {
+                if let Some(WindowRole::Surface {
+                    policy, monitor, ..
+                }) = self.windows.get(&id).cloned()
+                {
                     let backend = Arc::clone(&self.backend);
-                    return window::run(id, move |win| {
+                    let logical = logical_monitor_rect(&monitor);
+                    let cfg = window::run(id, move |win| {
                         if let Ok(handle) = win.window_handle() {
                             let _ = backend.configure_surface_window(handle.as_raw(), policy);
                         }
                         Message::WindowConfigured(id)
                     });
+                    let resize =
+                        window::resize(id, Size::new(logical.width as f32, logical.height as f32));
+                    return Task::batch([cfg, resize]);
                 }
                 Task::none()
             }
@@ -4117,7 +4126,7 @@ impl VeilDaemon {
                     logical.y as f32,
                 )),
                 decorations: false,
-                transparent: true,
+                transparent: !cfg!(target_os = "macos"),
                 resizable: false,
                 level: window::Level::AlwaysOnTop,
                 exit_on_close_request: false,
@@ -4304,18 +4313,35 @@ impl VeilDaemon {
             }
         }
 
-        // On platforms with capture exclusion (Windows), RemoteUnlock stays at Normal Z-order
+        // On Windows (DWM WDA_EXCLUDEFROMCAPTURE), RemoteUnlock stays at Normal Z-order
         // behind the physical Ghost lock shield while remaining visible over Remote Desktop.
-        // On platforms without capture exclusion (macOS 15+, Ubuntu), elevate above the Lock Screen
-        // so the unlock dialog is never hidden behind it.
-        let level = if self.snapshot.status.capabilities.ghost_capture_exclusion {
+        // On macOS (Virtual Main Display), place RemoteUnlock centered on the Virtual Main Display
+        // at AlwaysOnTop / Shielding+1 so it is ALWAYS visible and never trapped behind the physical
+        // Lock Screen even if the user clicked Veil's Menu Bar icon on the physical display.
+        let level = if self.snapshot.status.capabilities.ghost_capture_exclusion
+            && !cfg!(target_os = "macos")
+        {
             window::Level::Normal
         } else {
             window::Level::AlwaysOnTop
         };
+        let position = if cfg!(target_os = "macos") {
+            self.monitors
+                .iter()
+                .find(|m| m.is_primary)
+                .map(|m| {
+                    let logical = logical_monitor_rect(m);
+                    let x = logical.x as f32 + (logical.width as f32 - 450.0) * 0.5;
+                    let y = logical.y as f32 + (logical.height as f32 - 268.0) * 0.5;
+                    window::Position::Specific(Point::new(x, y))
+                })
+                .unwrap_or(window::Position::Centered)
+        } else {
+            window::Position::Centered
+        };
         let settings = window::Settings {
             size: Size::new(450.0, 268.0),
-            position: window::Position::Centered,
+            position,
             decorations: true,
             transparent: false,
             resizable: false,

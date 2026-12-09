@@ -124,6 +124,7 @@ unsafe extern "C" {
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
     fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> c_double;
+    fn CGShieldingWindowLevel() -> i32;
 }
 
 #[link(name = "IOKit", kind = "framework")]
@@ -538,12 +539,26 @@ impl PlatformBackend for MacOsBackend {
             let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
 
             // Expand Lock window across the full target NSScreen bounds (covering Menu Bar & Dock)
-            // after installing the `constrainFrameRect:toScreen:` bypass + NSScreenSaverWindowLevel.
+            // using opaque backing + `CGShieldingWindowLevel()` + `constrainFrameRect:toScreen:` bypass.
             if policy.surface == SurfaceKind::Lock {
                 ensure_unconstrained_lock_window_hook(ns_window);
+                let shield_level = CGShieldingWindowLevel() as isize;
                 let _: () = msg_send![ns_window, setStyleMask: 0usize];
                 let _: () = msg_send![ns_window, setHasShadow: Bool::NO];
-                let _: () = msg_send![ns_window, setLevel: NS_SCREEN_SAVER_WINDOW_LEVEL];
+                let _: () = msg_send![ns_window, setOpaque: Bool::YES];
+                if let Some(ns_color_cls) = AnyClass::get(c"NSColor") {
+                    let bg: *mut AnyObject = msg_send![
+                        ns_color_cls,
+                        colorWithSRGBRed: 0.05f64,
+                        green: 0.07f64,
+                        blue: 0.11f64,
+                        alpha: 1.0f64
+                    ];
+                    if !bg.is_null() {
+                        let _: () = msg_send![ns_window, setBackgroundColor: bg];
+                    }
+                }
+                let _: () = msg_send![ns_window, setLevel: shield_level];
                 let mut screen: *mut AnyObject = msg_send![ns_window, screen];
                 if screen.is_null()
                     && let Some(ns_screen_cls) = AnyClass::get(c"NSScreen")
@@ -648,10 +663,12 @@ impl PlatformBackend for MacOsBackend {
         }
         unsafe {
             let ns_window = ns_window_from_handle(handle)?;
-            let _: () = msg_send![ns_window, setLevel: NS_SCREEN_SAVER_WINDOW_LEVEL + 1];
+            let shield_level = (CGShieldingWindowLevel() as isize).saturating_add(1);
+            let _: () = msg_send![ns_window, setLevel: shield_level];
             let behavior: usize = NS_WINDOW_COLLECTION_CAN_JOIN_ALL_SPACES
                 | NS_WINDOW_COLLECTION_FULL_SCREEN_AUXILIARY;
             let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
+            let _: () = msg_send![ns_window, makeKeyAndOrderFront: null_mut::<AnyObject>()];
             let _: () = msg_send![ns_window, orderFrontRegardless];
         }
         Ok(())

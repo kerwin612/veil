@@ -4,6 +4,14 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-09
+
+### Fixed
+- **macOS `RemoteUnlock` Dialog Always Visible on Virtual Main Display (`crates/veil-ui/src/daemon.rs`, `macos_impl.rs`)**:
+  - Explicitly centered `RemoteUnlock` on the Virtual Main Display (`Position::Specific`) and elevated it to `CGShieldingWindowLevel() + 1` with `makeKeyAndOrderFront:` + `gain_focus`, so clicking Veil's Menu Bar → `Unlock Veil` is never hidden behind the physical Lock Screen.
+- **macOS Opaque Shielding Lock Window (`crates/veil-platform/src/macos_impl.rs`, `daemon.rs`)**:
+  - Disabled window transparency on macOS Lock windows (`transparent: false`, `setOpaque: YES`, dark background backing), elevated Lock windows to `CGShieldingWindowLevel()`, and synchronized `iced` framebuffer size (`window::resize`) on re-assertion so no transparent 25px Menu Bar strip can leak or accept clicks.
+
 ## [0.6.1] - 2026-12-09
 
 ### Fixed
