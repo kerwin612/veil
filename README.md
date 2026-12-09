@@ -5,8 +5,8 @@
 <h1 align="center">Veil</h1>
 
 <p align="center">
-  <strong>A pure-Rust AI Agent Command Center, Multi-Instance Panel Runtime, and Windows Ghost Lock Screen</strong><br/>
-  <em>Live GPU desktop Panels &amp; full-screen Ambient Agent Dashboards across Windows, macOS, and Ubuntu Linux — plus kernel DWM Ghost Lock on Windows so Computer-Use Agents &amp; Remote Desktop run uninterrupted behind a locked screen.</em>
+  <strong>A pure-Rust Ghost Lock Screen, Multi-Instance Panel Runtime, and AI Agent Command Center for Windows, macOS, and Ubuntu Linux</strong><br/>
+  <em>Keep Claude Code, Codex CLI, Cursor, Gemini CLI, Kimi Code, ZCode, and Computer-Use Agents running uninterrupted behind a live GPU lock screen — while your Remote Desktop &amp; CUA stay 100% unobstructed on Windows (DWM Ghost) and macOS (Virtual-Display Ghost).</em>
 </p>
 
 <p align="center">
@@ -66,9 +66,10 @@ Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Us
 curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash
 ```
 
-- **macOS (Apple Silicon `arm64` & Intel `x86_64`)**: Downloads the SHA-256 verified release tarball, installs native `/Applications/Veil.app` (with bundled `plugins/` & `integrations/`), and creates `/usr/local/bin/veil` (or `~/.local/bin/veil`).
+- **macOS 12+ (Apple Silicon `arm64` & Intel `x86_64`, verified on macOS 15 Sequoia & macOS 26 Tahoe)**: Downloads the SHA-256 verified release tarball, installs native `/Applications/Veil.app` (with bundled `plugins/` & `integrations/`), and creates `/usr/local/bin/veil` (or `~/.local/bin/veil`).
   - *Ghost Lock setup*: grant **Accessibility** & **Input Monitoring** to `Veil.app` in **System Settings → Privacy & Security** (Control Center has one-click Grant buttons) to enable **Virtual-Display Ghost Lock** (physical monitor veiled above Menu Bar & Dock, physical HID blocked, Remote Desktop & Computer-Use Agents run unobstructed on a resolution-matched Virtual Main Display). `Lock OS + Keep Agents Awake` and Panels work immediately with zero permissions.
-- **Ubuntu Linux (`x86_64`, X11 & Wayland)**: Installs into `~/.local/share/veil`, symlinks `~/.local/bin/veil`, and registers `~/.local/share/applications/veil.desktop`. **Zero input-grab hooks required.**
+- **Ubuntu Linux 22.04 / 24.04+ (`x86_64`, X11 & Wayland)**: Installs into `~/.local/share/veil`, symlinks `~/.local/bin/veil`, and registers `~/.local/share/applications/veil.desktop`. **Zero input-grab hooks required.**
+- **Windows 10 (20H1 / build 19041+) & Windows 11 (`x86_64`)**: See Option B below (zero admin rights required).
 - Run `curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --uninstall` anytime to remove cleanly (user config in `~/.config/veil` or `~/Library/Application Support/io.veil-rs.veil` is preserved).
 
 ### Option B — One-Line Windows Install (Recommended, Zero Admin)
@@ -136,7 +137,10 @@ Veil speaks directly to each OS's native windowing, power, tray, and input subsy
 | **Theme-Synced Titlebar** | DWM Dark Mode + Caption RGB | `NSAppearance` + Transparent Titlebar | `_GTK_THEME_VARIANT` | Native compositor chrome |
 | **Launch at Login** | `HKCU\...\Run` | `~/Library/LaunchAgents/io.veil-rs.veil.plist` | `~/.config/autostart/veil.desktop` | `~/.config/autostart/veil.desktop` |
 
-> **Why Windows has Ghost Lock while macOS & Ubuntu focus on Zero-Permission Panels + Ambient Display + Native OS Lock:** Only Windows DWM enforces kernel-level client capture exclusion (`WDA_EXCLUDEFROMCAPTURE`) paired with hardware-vs-injected input splitting. Rather than fighting macOS TCC permissions or trapping Remote Desktop users behind an imperfect software lock, Veil on macOS & Ubuntu gives you zero-permission **Multi-Instance Panels**, a frictionless **`Esc`-to-exit Ambient Status Display**, and one-click **`Lock OS + Keep Agents Awake`** using each OS's own hardware-grade lock screen.
+> **How Ghost Lock works across OSes & version notes:**
+> - **Windows 10 (20H1+) / Windows 11**: Uses native DWM `WDA_EXCLUDEFROMCAPTURE` + `WH_KEYBOARD_LL`/`WH_MOUSE_LL` `INJECTED` splitting on the same display — zero flicker, zero admin.
+> - **macOS 12+ (Apple Silicon & Intel, verified through macOS 26 Tahoe)**: Because modern macOS ScreenCaptureKit ignores `NSWindowSharingNone`, Veil uses a resolution-matched **Virtual Main Display** (`CGVirtualDisplay`) for Remote Desktop (Sunlogin/AweSun, ToDesk, UU Remote) & Computer-Use Agents while covering physical monitor(s) above Menu Bar & Dock (`CGShieldingWindowLevel`) and splitting physical HID (`pid == 0`) from remote/agent events (`pid != 0`). *(Note: `CGVirtualDisplay` is an undocumented CoreGraphics API also used by BetterDisplay & DeskPad; `Lock OS + Keep Agents Awake` uses only standard IOKit + macOS Lock as a zero-permission fallback.)*
+> - **Ubuntu 22.04 / 24.04+ (X11 & Wayland)**: Focuses on zero-permission Multi-Instance Panels, frictionless `Esc`-to-exit Ambient Status Display, and one-click `Lock OS + Keep Agents Awake` (`systemd-inhibit` + `loginctl lock-session`).
 
 ### 2. Two Orthogonal Composable Primitives (`Lock Screen` & Multi-Instance `Panels`)
 Both primitives share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`) renderer, themes, floating hover scrollbars, and plugins**:
