@@ -884,21 +884,14 @@ impl VeilDaemon {
                 }
             }
             Message::ReassertLockWindow(id) => {
-                if let Some(WindowRole::Surface {
-                    policy, monitor, ..
-                }) = self.windows.get(&id).cloned()
-                {
+                if let Some(WindowRole::Surface { policy, .. }) = self.windows.get(&id).cloned() {
                     let backend = Arc::clone(&self.backend);
-                    let logical = logical_monitor_rect(&monitor);
-                    let cfg = window::run(id, move |win| {
+                    return window::run(id, move |win| {
                         if let Ok(handle) = win.window_handle() {
                             let _ = backend.configure_surface_window(handle.as_raw(), policy);
                         }
                         Message::WindowConfigured(id)
                     });
-                    let resize =
-                        window::resize(id, Size::new(logical.width as f32, logical.height as f32));
-                    return Task::batch([cfg, resize]);
                 }
                 Task::none()
             }

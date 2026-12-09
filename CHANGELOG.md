@@ -4,6 +4,12 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-09
+
+### Fixed
+- **macOS Lock Window `setLevel:` Guard (`crates/veil-platform/src/macos_impl.rs`, `ghost.rs`, `daemon.rs`)**:
+  - Tracked active Lock `NSWindow` instances and added a scoped `setLevel:` guard alongside `constrainFrameRect:toScreen:` so `winit`/`iced` cannot downgrade Lock windows back to `NSFloatingWindowLevel (3)` below the macOS Menu Bar (`24`), and removed the post-open `window::resize` call that could re-trigger AppKit frame clamping.
+
 ## [0.6.2] - 2026-12-09
 
 ### Fixed

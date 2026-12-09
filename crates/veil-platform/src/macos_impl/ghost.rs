@@ -264,6 +264,7 @@ impl VirtualDisplayGuard for MacOsVirtualDisplayGuard {}
 
 impl Drop for MacOsVirtualDisplayGuard {
     fn drop(&mut self) {
+        super::clear_tracked_lock_windows();
         if !self.display.is_null() {
             info!(
                 display_id = self.id,
