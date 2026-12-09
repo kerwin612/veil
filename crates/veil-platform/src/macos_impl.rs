@@ -20,15 +20,16 @@ use crate::traits::{
     SurfaceWindowPolicy,
 };
 use objc2::encode::{Encode, Encoding};
-use objc2::msg_send;
-use objc2::runtime::{AnyClass, AnyObject, Bool};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+use objc2::{msg_send, sel};
 use raw_window_handle::RawWindowHandle;
 use std::ffi::{CString, c_char, c_double, c_void};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::null_mut;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::{Mutex, Once};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 use veil_protocol::{LockMode, PanelZOrder, PlatformCapabilitiesDto, SurfaceKind};
@@ -144,6 +145,70 @@ unsafe extern "C" {
 fn make_cf_string(s: &str) -> CFStringRef {
     let cstr = CString::new(s).unwrap_or_else(|_| CString::new("Veil").expect("valid cstr"));
     unsafe { CFStringCreateWithCString(null_mut(), cstr.as_ptr(), K_CF_STRING_ENCODING_UTF8) }
+}
+
+unsafe extern "C" {
+    fn object_getClass(obj: *mut AnyObject) -> *mut c_void;
+    fn class_getInstanceMethod(cls: *mut c_void, name: Sel) -> *mut c_void;
+    fn method_getImplementation(m: *mut c_void) -> *mut c_void;
+    fn method_getTypeEncoding(m: *mut c_void) -> *const c_char;
+    fn class_addMethod(cls: *mut c_void, name: Sel, imp: *mut c_void, types: *const c_char)
+    -> Bool;
+    fn method_setImplementation(m: *mut c_void, imp: *mut c_void) -> *mut c_void;
+}
+
+static CONSTRAIN_HOOK_ONCE: Once = Once::new();
+static ORIG_CONSTRAIN_IMP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+
+type ConstrainFrameImp = extern "C" fn(*mut AnyObject, Sel, CGRect, *mut AnyObject) -> CGRect;
+
+extern "C" fn unconstrained_lock_frame_rect(
+    this: *mut AnyObject,
+    cmd: Sel,
+    frame_rect: CGRect,
+    screen: *mut AnyObject,
+) -> CGRect {
+    let level: isize = unsafe { msg_send![this, level] };
+    if level >= NS_SCREEN_SAVER_WINDOW_LEVEL {
+        // Bypass AppKit's Menu Bar clamping ONLY for Veil's full-screen Lock windows.
+        return frame_rect;
+    }
+    let orig = ORIG_CONSTRAIN_IMP.load(Ordering::Acquire);
+    if !orig.is_null() {
+        let orig_fn: ConstrainFrameImp = unsafe { std::mem::transmute(orig) };
+        return orig_fn(this, cmd, frame_rect, screen);
+    }
+    frame_rect
+}
+
+/// Install a one-time `constrainFrameRect:toScreen:` override on winit's `NSWindow` subclass so
+/// full-screen Lock windows (`level >= 1000`) are not pushed ~25px downward below the macOS Menu Bar.
+unsafe fn ensure_unconstrained_lock_window_hook(ns_window: *mut AnyObject) {
+    CONSTRAIN_HOOK_ONCE.call_once(|| unsafe {
+        let cls = object_getClass(ns_window);
+        if cls.is_null() {
+            return;
+        }
+        let selector = sel!(constrainFrameRect:toScreen:);
+        let method = class_getInstanceMethod(cls, selector);
+        if method.is_null() {
+            return;
+        }
+        let orig_imp = method_getImplementation(method);
+        let types = method_getTypeEncoding(method);
+        if orig_imp.is_null() || types.is_null() {
+            return;
+        }
+        ORIG_CONSTRAIN_IMP.store(orig_imp, Ordering::Release);
+        let new_imp = unconstrained_lock_frame_rect as ConstrainFrameImp as *mut c_void;
+        let added = class_addMethod(cls, selector, new_imp, types);
+        if !added.as_bool() {
+            let prev = method_setImplementation(method, new_imp);
+            if !prev.is_null() {
+                ORIG_CONSTRAIN_IMP.store(prev, Ordering::Release);
+            }
+        }
+    });
 }
 
 unsafe fn ns_window_from_handle(handle: RawWindowHandle) -> Result<*mut AnyObject, PlatformError> {
@@ -473,8 +538,9 @@ impl PlatformBackend for MacOsBackend {
             let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
 
             // Expand Lock window across the full target NSScreen bounds (covering Menu Bar & Dock)
-            // after setting borderless styleMask + NSScreenSaverWindowLevel (1000).
+            // after installing the `constrainFrameRect:toScreen:` bypass + NSScreenSaverWindowLevel.
             if policy.surface == SurfaceKind::Lock {
+                ensure_unconstrained_lock_window_hook(ns_window);
                 let _: () = msg_send![ns_window, setStyleMask: 0usize];
                 let _: () = msg_send![ns_window, setHasShadow: Bool::NO];
                 let _: () = msg_send![ns_window, setLevel: NS_SCREEN_SAVER_WINDOW_LEVEL];

@@ -4,6 +4,12 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-09
+
+### Fixed
+- **Full Menu Bar Coverage on macOS Lock Screen (`crates/veil-platform/src/macos_impl.rs`)**:
+  - Installed a scoped `constrainFrameRect:toScreen:` override for `NSWindow` instances at `level >= NSScreenSaverWindowLevel (1000)` so AppKit no longer clamps Veil's full-screen Lock window ~25px below the macOS Menu Bar & status icons (normal Control Center / Panel windows remain unaffected).
+
 ## [0.6.0] - 2026-12-09
 
 ### Added (macOS Virtual-Display Ghost Lock — Hardware-Verified)
