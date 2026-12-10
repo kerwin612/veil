@@ -4,6 +4,9 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Integrations
+- **MiniMax Code (MCode)** (`integrations/mcode/`): Added a native MiniMax Code local Plugin (`.minimax-plugin/plugin.json` + `hooks/hooks.json` + bundled Veil Skill) that streams all 11 MiniMax Code lifecycle events through the native `veil hook --source mcode` reporter over local IPC - no Node.js, no hook script, no open port, fail-open. `integrations/test-hooks.mjs` now statically validates the package contract in CI.
+
 ## [0.8.1] - 2026-12-10
 
 ### Fixed

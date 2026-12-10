@@ -22,6 +22,7 @@ Why use Agent-side integrations instead of passive process sniffing alone?
 | **Codex CLI** | [`codex-cli/`](codex-cli/) | `~/.codex/config.toml` `notify` | `agent-turn-complete`, approval/error notifications |
 | **Kimi Code (CLI & Desktop)** | [`kimi-code/`](kimi-code/) + [`shared/`](shared/) + Skill | Native `kimi.plugin.json` Hooks, or default `~/.kimi-code/config.toml` `[[hooks]]` | `SessionStart`, prompts/turns, tool success/failure, permission request/result, notifications, subagents/tasks, completion/failure/interrupt, and `SessionEnd` (plus Windows/WSL2 passive discovery in `agent-radar`) |
 | **ZCode (Zhipu AI)** | [`zcode/`](zcode/) + [`shared/`](shared/) + Skill | Native `.zcode-plugin/plugin.json` (`hooks/hooks.json` + local Marketplace), or `~/.zcode/cli/config.json` (`hooks.enabled: true` + `hooks.events`) | All 7 ZCode lifecycle events (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PostToolUseFailure`, `Stop`) via portable `type: "process"` hooks + bundled Skill |
+| **MiniMax Code (MCode)** | [`mcode/`](mcode/) | Native `.minimax-plugin/plugin.json` local Plugin (`hooks/hooks.json`) | All 11 MiniMax Code lifecycle events (`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `SubagentStart`, `SubagentStop`, `Stop`, `PreCompact`, `PostCompact`, `SessionEnd`) via native `veil hook --source mcode` — no Node.js, no open port |
 | **WorkBuddy / CodeBuddy (Tencent)** | [`shared/`](shared/) | `~/.codebuddy/settings.json` / `~/.workbuddy/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
 | **Qoder (Alibaba)** | [`shared/`](shared/) | `~/.qoder/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
 | **Qwen Code (Alibaba)** | [`shared/`](shared/) | `~/.qwen/settings.json` Hooks + Skill | Full tool, approval, notification, and turn lifecycle |
@@ -84,6 +85,21 @@ The TOML installer and native plugin are alternatives: **do not enable both**, o
 4. Start a new ZCode task — ZCode automatically activates plugin hooks and registers the Veil Skill with zero CLI commands required.
 
 As with Kimi Code, **do not enable both** the native ZCode plugin and `~/.zcode/cli/config.json` hooks at the same time (or the same event will be reported twice).
+
+### MiniMax Code Native Plugin Mode (Recommended for MiniMax Code)
+`integrations/mcode/veil-telemetry/` is a self-contained native MiniMax Code local Plugin (`.minimax-plugin/plugin.json` + `hooks/hooks.json` + bundled Veil Skill). Copy it into the `plugins/` folder of your MiniMax Code data directory (default `~/.minimax/plugins/`):
+
+```powershell
+# Windows
+Copy-Item -Recurse "$env:LOCALAPPDATA\Veil\integrations\mcode\veil-telemetry" "$env:USERPROFILE\.minimax\plugins\"
+```
+
+```bash
+# macOS / Linux
+cp -R ~/.local/share/veil/integrations/mcode/veil-telemetry ~/.minimax/plugins/
+```
+
+Unlike every other integration, this one ships **no hook script**: all 11 events call Veil's native `veil hook --source mcode` reporter directly, so it needs no Node.js and no `http-gateway` port. `install.mjs` does not manage MiniMax Code — see [`mcode/README.md`](mcode/README.md) for requirements (Veil >= 0.8.1, `veil` on `PATH`), the full event mapping, and verification steps.
 
 ### Environment Variables (Optional)
 - `VEIL_HTTP_URL`: Override Veil's loopback HTTP API address (default: `http://127.0.0.1:17420`).

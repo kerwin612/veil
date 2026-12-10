@@ -406,6 +406,69 @@ try {
     fs.rmSync(zcodeHome, { recursive: true, force: true });
   }
 
+  // 6. MiniMax Code (MCode) native plugin package: static contract validation.
+  //    MCode handlers call Veil's native `veil hook` CLI over local IPC, so there is no Node hook
+  //    script to feed into the fake HTTP server above — validate the package contract instead.
+  const mcodeDir = path.join(__dirname, "mcode", "veil-telemetry");
+  const mcodeManifest = JSON.parse(
+    fs.readFileSync(path.join(mcodeDir, ".minimax-plugin", "plugin.json"), "utf8"),
+  );
+  const mcodeHooks = JSON.parse(
+    fs.readFileSync(path.join(mcodeDir, "hooks", "hooks.json"), "utf8"),
+  );
+  assert.equal(mcodeManifest.schemaVersion, 1);
+  assert.equal(mcodeManifest.name, "veil-telemetry");
+  assert.deepEqual(mcodeManifest.hooks, ["hooks/hooks.json"]);
+  assert.deepEqual(mcodeManifest.skills, ["skills/veil/SKILL.md"]);
+  for (const rel of [...mcodeManifest.hooks, ...mcodeManifest.skills, mcodeManifest.icon]) {
+    assert.ok(fs.existsSync(path.join(mcodeDir, rel)), `MCode package file ${rel} must exist`);
+  }
+  const mcodeIcon = fs.readFileSync(path.join(mcodeDir, mcodeManifest.icon));
+  assert.ok(
+    mcodeIcon.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    "MCode icon must be a real PNG file",
+  );
+  const mcodeSkill = fs.readFileSync(path.join(mcodeDir, "skills", "veil", "SKILL.md"), "utf8");
+  assert.match(mcodeSkill, /^---\r?\nname: veil\r?\ndescription: \S/);
+  const mcodeEvents = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PermissionRequest",
+    "PostToolUse",
+    "SubagentStart",
+    "SubagentStop",
+    "Stop",
+    "PreCompact",
+    "PostCompact",
+    "SessionEnd",
+  ];
+  assert.deepEqual(Object.keys(mcodeHooks.hooks).sort(), [...mcodeEvents].sort());
+  let mcodeHandlers = 0;
+  for (const [event, groups] of Object.entries(mcodeHooks.hooks)) {
+    assert.ok(Array.isArray(groups) && groups.length > 0, `MCode ${event} must declare groups`);
+    for (const group of groups) {
+      assert.equal(group.matcher, undefined, `MCode ${event} must observe every occurrence`);
+      for (const handler of group.hooks) {
+        mcodeHandlers += 1;
+        assert.equal(handler.type, "command");
+        assert.equal(handler.command, "veil hook --source mcode");
+        assert.equal(handler.commandWindows, undefined);
+        assert.ok(
+          Number.isInteger(handler.timeout) && handler.timeout >= 1 && handler.timeout <= 10,
+          `MCode ${event} timeout must be 1..10 seconds`,
+        );
+      }
+    }
+  }
+  assert.equal(mcodeHandlers, mcodeEvents.length);
+  assert.equal(
+    mcodeHooks.hooks.SessionEnd[0].hooks[0].timeout,
+    3,
+    "MCode SessionEnd must stay inside the shared 3s budget",
+  );
+  console.log("[OK] MiniMax Code plugin package validated (11 events -> veil hook --source mcode)");
+
   const agentStates = received
     .filter((r) => r.url === "/api/v1/agents")
     .map((r) => `${r.body.id}:${r.body.status}`);
