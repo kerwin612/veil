@@ -490,7 +490,7 @@ fn build_agent_guide() -> serde_json::Value {
             "Batch": {
                 "type": "object",
                 "required": ["requests"],
-                "description": "Accepts either a bare JSON array `[...]` or `{ \"requests\": [...] }` (max 32 items, no nested batches). Every item is authorized individually against http-gateway's permissions.",
+                "description": "Accepts either a bare JSON array `[...]` or `{ \"requests\": [...] }` (max 32 items, no nested batches). Authorization is all-or-nothing: if any item lacks permission, the entire batch is rejected with 403 and zero items execute. Once authorized, items execute sequentially and runtime outcomes (e.g. `ok`, `not_found`, `rate_limited`) are returned per item in `200 { \"type\": \"batch\", \"results\": [...] }`.",
                 "properties": {
                     "requests": {
                         "type": "array",
@@ -518,6 +518,19 @@ fn build_agent_guide() -> serde_json::Value {
                             }
                         }
                     }
+                },
+                "item_shapes": {
+                    "upsert_agent": "{ type, agent: AgentReport }",
+                    "remove_agent": "{ type, id: string }",
+                    "upsert_widget": "{ type, widget: WidgetItem }",
+                    "remove_widget": "{ type, id: string }",
+                    "push_log": "{ type, entry: { source, level, message } }",
+                    "publish_channel": "{ type, entry: ChannelEntry }",
+                    "remove_channel": "{ type, namespace: string, key: string }",
+                    "wake_display": "{ type, duration_secs?: integer, reason?: string }",
+                    "upsert_panel": "{ type, panel: PanelSpec } (requires panel.manage)",
+                    "remove_panel": "{ type, id: string } (requires panel.manage)",
+                    "control_panel": "{ type, id: string, patch: PanelControlPatch } (requires panel.control)"
                 }
             }
         },

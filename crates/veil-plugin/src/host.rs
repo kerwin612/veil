@@ -564,26 +564,7 @@ impl PluginHost {
             }
         }
 
-        // Enforce kernel cooldown & bounded duration for plugin/HTTP display wake requests.
-        if let IpcRequest::WakeDisplay {
-            duration_secs,
-            reason,
-        } = authorized
-        {
-            return match self.hub.request_display_wake(
-                WakeSource::Plugin(plugin_id.to_string()),
-                duration_secs,
-                reason,
-            ) {
-                Ok(msg) => IpcResponse::ok(msg),
-                Err(retry_after) => IpcResponse::error(
-                    "rate_limited",
-                    format!("display wake cooldown active (retry in {retry_after}s)"),
-                ),
-            };
-        }
-
-        apply_authorized_request(authorized, &self.hub, self.default_lock_mode)
+        apply_authorized_request(authorized, plugin_id, &self.hub, self.default_lock_mode)
     }
 
     async fn publish_status(
@@ -621,6 +602,7 @@ impl PluginHost {
 
 fn apply_authorized_request(
     req: IpcRequest,
+    plugin_id: &str,
     hub: &StateHub,
     default_lock_mode: LockMode,
 ) -> IpcResponse {
@@ -745,10 +727,24 @@ fn apply_authorized_request(
         IpcRequest::ListPlugins => IpcResponse::Plugins {
             plugins: hub.list_plugins(),
         },
+        IpcRequest::WakeDisplay {
+            duration_secs,
+            reason,
+        } => match hub.request_display_wake(
+            WakeSource::Plugin(plugin_id.to_string()),
+            duration_secs,
+            reason,
+        ) {
+            Ok(msg) => IpcResponse::ok(msg),
+            Err(retry_after) => IpcResponse::error(
+                "rate_limited",
+                format!("display wake cooldown active (retry in {retry_after}s)"),
+            ),
+        },
         IpcRequest::Batch { requests } => {
             let results = requests
                 .into_iter()
-                .map(|inner| apply_authorized_request(inner, hub, default_lock_mode))
+                .map(|inner| apply_authorized_request(inner, plugin_id, hub, default_lock_mode))
                 .collect();
             IpcResponse::Batch { results }
         }
