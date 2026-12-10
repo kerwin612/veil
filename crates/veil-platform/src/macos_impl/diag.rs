@@ -39,6 +39,9 @@ const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 const K_CG_CONFIGURE_FOR_APP_ONLY: u32 = 0;
 
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {}
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFRunLoopDefaultMode: *const c_void;

@@ -3875,6 +3875,9 @@ impl VeilDaemon {
         }
 
         let mut tasks = Vec::new();
+        if self.locked && !self.ghost_virtual_monitors.is_empty() {
+            tasks.push(self.sync_ghost_lock_monitors());
+        }
         for (&id, role) in &self.windows {
             if let WindowRole::Surface { policy, .. } = role {
                 // Do not fight Z-order while the user is actively dragging/resizing a Panel in edit mode!
@@ -4056,6 +4059,116 @@ impl VeilDaemon {
     /// Monitors eligible for Lock surfaces and layout roles. Ghost virtual displays are excluded,
     /// and the physical monitor that was primary before Ghost Lock keeps the primary role, so the
     /// Control Center's Primary layout always applies to the physical screen.
+    /// Monitors eligible for Lock surfaces. When a Ghost Virtual Main Display is active (macOS),
+    /// virtual displays are NEVER returned — even if all physical monitors are powered off or
+    /// disconnected (headless Mac mini) — so Veil never covers the Remote Desktop display.
+    fn lock_target_monitors(&self) -> Vec<MonitorRect> {
+        select_physical_lock_monitors(
+            self.backend.list_monitors(),
+            &self.ghost_virtual_monitors,
+            self.ghost_primary_physical.as_deref(),
+        )
+    }
+
+    fn open_lock_window(&mut self, monitor: MonitorRect, mode: LockMode) -> Task<Message> {
+        let logical = logical_monitor_rect(&monitor);
+        let settings = window::Settings {
+            size: Size::new(logical.width as f32, logical.height as f32),
+            position: window::Position::Specific(Point::new(
+                logical.x as f32,
+                logical.y as f32,
+            )),
+            decorations: false,
+            transparent: !cfg!(target_os = "macos"),
+            resizable: false,
+            level: window::Level::AlwaysOnTop,
+            exit_on_close_request: false,
+            platform_specific: overlay_platform_specific(),
+            ..Default::default()
+        };
+
+        let (id, task) = window::open(settings);
+        self.window_geometries.insert(id, GeometryCollector::new());
+        self.windows.insert(
+            id,
+            WindowRole::Surface {
+                surface: SurfaceKind::Lock,
+                instance_id: None,
+                monitor,
+                policy: SurfaceWindowPolicy::lock(mode),
+            },
+        );
+        let mut tasks = vec![task.map(Message::WindowOpened)];
+        // On Linux Wayland (no bottom-layer / X11 EWMH full-screen hints), request native
+        // compositor Fullscreen so the Lock surface covers GNOME top bar and Ubuntu Dock.
+        if cfg!(target_os = "linux") && !self.snapshot.status.capabilities.panel_bottom_layer {
+            tasks.push(window::set_mode(id, window::Mode::Fullscreen));
+        }
+        Task::batch(tasks)
+    }
+
+    /// Reconcile Lock windows against currently attached physical monitors during Ghost Lock.
+    /// If an external monitor powers off / disconnects (e.g. headless Mac mini), close its Lock
+    /// window immediately so macOS never migrates it onto `CGVirtualDisplay`. If a physical
+    /// monitor powers back on, immediately cover it.
+    fn sync_ghost_lock_monitors(&mut self) -> Task<Message> {
+        let physical = self.lock_target_monitors();
+        let physical_names: std::collections::HashSet<&str> =
+            physical.iter().map(|m| m.name.as_str()).collect();
+
+        let mut stale_ids = Vec::new();
+        let mut covered_names = std::collections::HashSet::new();
+        for (&id, role) in &self.windows {
+            if let WindowRole::Surface {
+                surface: SurfaceKind::Lock,
+                monitor,
+                ..
+            } = role
+            {
+                if physical_names.contains(monitor.name.as_str()) {
+                    covered_names.insert(monitor.name.clone());
+                } else {
+                    stale_ids.push(id);
+                }
+            }
+        }
+
+        let new_monitors: Vec<MonitorRect> = physical
+            .iter()
+            .filter(|m| !covered_names.contains(&m.name))
+            .cloned()
+            .collect();
+
+        if stale_ids.is_empty() && new_monitors.is_empty() {
+            return Task::none();
+        }
+
+        let mut tasks = Vec::new();
+        for id in stale_ids {
+            if let Some(role) = self.windows.remove(&id) {
+                self.cleanup_window_geometry(id, Some(&role));
+                tasks.push(window::close(id));
+            }
+        }
+        for monitor in new_monitors {
+            tasks.push(self.open_lock_window(monitor, self.lock_mode));
+        }
+
+        self.monitors = physical.clone();
+        self.hub.set_monitors(physical.len());
+        self.hub.push_log(LogEntry {
+            timestamp: Utc::now(),
+            source: "veil".into(),
+            level: LogLevel::Info,
+            message: format!(
+                "Ghost Lock display topology updated: covering {} physical monitor(s)",
+                physical.len()
+            ),
+        });
+        self.refresh_cached_state();
+        Task::batch(tasks)
+    }
+
     fn effective_monitors(&self) -> Vec<MonitorRect> {
         let all = self.backend.list_monitors();
         if self.ghost_virtual_monitors.is_empty() {
@@ -4327,9 +4440,9 @@ impl VeilDaemon {
         }
 
         // Lock surfaces cover ONLY physical monitors. When a Virtual Main Display is active
-        // (macOS Ghost Mode) it is excluded, and the original physical primary keeps the
-        // primary Lock role (see `effective_monitors`).
-        let monitors = self.effective_monitors();
+        // (macOS Ghost Mode) it is strictly excluded — even when 0 physical monitors are active
+        // (headless Mac mini with external monitor powered off).
+        let monitors = self.lock_target_monitors();
         self.monitors = monitors.clone();
         self.hub.set_monitors(monitors.len());
         let lock_monitors = monitors.clone();
@@ -4367,39 +4480,7 @@ impl VeilDaemon {
         self.refresh_cached_state();
 
         for monitor in lock_monitors {
-            let logical = logical_monitor_rect(&monitor);
-            let settings = window::Settings {
-                size: Size::new(logical.width as f32, logical.height as f32),
-                position: window::Position::Specific(Point::new(
-                    logical.x as f32,
-                    logical.y as f32,
-                )),
-                decorations: false,
-                transparent: !cfg!(target_os = "macos"),
-                resizable: false,
-                level: window::Level::AlwaysOnTop,
-                exit_on_close_request: false,
-                platform_specific: overlay_platform_specific(),
-                ..Default::default()
-            };
-
-            let (id, task) = window::open(settings);
-            self.window_geometries.insert(id, GeometryCollector::new());
-            self.windows.insert(
-                id,
-                WindowRole::Surface {
-                    surface: SurfaceKind::Lock,
-                    instance_id: None,
-                    monitor,
-                    policy: SurfaceWindowPolicy::lock(mode),
-                },
-            );
-            tasks.push(task.map(Message::WindowOpened));
-            // On Linux Wayland (no bottom-layer / X11 EWMH full-screen hints), request native
-            // compositor Fullscreen so the Lock surface covers GNOME top bar and Ubuntu Dock.
-            if cfg!(target_os = "linux") && !self.snapshot.status.capabilities.panel_bottom_layer {
-                tasks.push(window::set_mode(id, window::Mode::Fullscreen));
-            }
+            tasks.push(self.open_lock_window(monitor, mode));
         }
 
         Task::batch(tasks)
@@ -5608,6 +5689,35 @@ fn oled_pixel_shift_padding(minute_step: u64) -> Padding {
     }
 }
 
+/// Select only physical monitors for Lock surfaces when a Ghost Virtual Main Display is active.
+/// Never falls back to covering the virtual display — even when all physical monitors are powered
+/// off or disconnected (headless Mac mini) — so Remote Desktop sessions remain unobstructed.
+fn select_physical_lock_monitors(
+    all: Vec<MonitorRect>,
+    ghost_virtual_monitors: &[String],
+    ghost_primary_physical: Option<&str>,
+) -> Vec<MonitorRect> {
+    if ghost_virtual_monitors.is_empty() {
+        return all;
+    }
+    let mut physical: Vec<MonitorRect> = all
+        .into_iter()
+        .filter(|m| !ghost_virtual_monitors.contains(&m.name))
+        .collect();
+    if physical.is_empty() {
+        return physical;
+    }
+    let primary_name = ghost_primary_physical
+        .filter(|n| physical.iter().any(|m| m.name == *n))
+        .map(str::to_string)
+        .unwrap_or_else(|| physical[0].name.clone());
+    for m in &mut physical {
+        m.is_primary = m.name == primary_name;
+    }
+    physical.sort_by_key(|m| (!m.is_primary, m.index));
+    physical
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5885,5 +5995,48 @@ mod tests {
 
         let unknown = find_unknown_module_ids(&cfg, &registered);
         assert_eq!(unknown, vec!["cyber-stage:typo", "unknown:card"]);
+    }
+
+    #[test]
+    fn select_physical_lock_monitors_never_covers_ghost_virtual_display_when_headless() {
+        let virtual_mon = MonitorRect {
+            index: 0,
+            name: "DISPLAY-205".into(),
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            is_primary: true,
+            scale_factor: 1.0,
+        };
+        let phys_mon = MonitorRect {
+            index: 1,
+            name: "DISPLAY-1".into(),
+            x: 2560,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            is_primary: false,
+            scale_factor: 1.0,
+        };
+        let ghost_virtual = vec!["DISPLAY-205".to_string()];
+
+        // 1. Headless (physical monitor powered off): must return empty, NEVER cover virtual display.
+        let headless = select_physical_lock_monitors(
+            vec![virtual_mon.clone()],
+            &ghost_virtual,
+            Some("DISPLAY-1"),
+        );
+        assert!(headless.is_empty());
+
+        // 2. Physical monitor present/reconnected: covers only physical monitor with primary role.
+        let attached = select_physical_lock_monitors(
+            vec![virtual_mon, phys_mon],
+            &ghost_virtual,
+            Some("DISPLAY-1"),
+        );
+        assert_eq!(attached.len(), 1);
+        assert_eq!(attached[0].name, "DISPLAY-1");
+        assert!(attached[0].is_primary);
     }
 }

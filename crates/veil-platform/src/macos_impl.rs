@@ -125,7 +125,6 @@ unsafe extern "C" {
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
     fn CGEventSourceSecondsSinceLastEventType(state_id: i32, event_type: u32) -> c_double;
-    fn CGShieldingWindowLevel() -> i32;
 }
 
 #[link(name = "IOKit", kind = "framework")]
@@ -200,8 +199,9 @@ extern "C" fn unconstrained_lock_frame_rect(
 extern "C" fn guarded_lock_set_level(this: *mut AnyObject, cmd: Sel, mut level: isize) {
     if is_tracked_lock_window(this) && level < NS_SCREEN_SAVER_WINDOW_LEVEL {
         // Prevent winit/iced from downgrading Lock windows back to NSFloatingWindowLevel (3),
-        // which sits below the macOS Menu Bar (24).
-        level = unsafe { CGShieldingWindowLevel() as isize };
+        // which sits below the macOS Menu Bar (24). Keep at `NS_SCREEN_SAVER_WINDOW_LEVEL` (1000)
+        // rather than `CGShieldingWindowLevel` so ScreenCaptureKit / WindowServer streams stay healthy.
+        level = NS_SCREEN_SAVER_WINDOW_LEVEL;
     }
     let orig = ORIG_SET_LEVEL_IMP.load(Ordering::Acquire);
     if !orig.is_null() {
@@ -584,13 +584,13 @@ impl PlatformBackend for MacOsBackend {
             let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
 
             // Expand Lock window across the full target NSScreen bounds (covering Menu Bar & Dock)
-            // using opaque backing + `CGShieldingWindowLevel()` + `setLevel:`/`constrainFrameRect:` guards.
+            // using opaque backing + `NS_SCREEN_SAVER_WINDOW_LEVEL` (1000) + `setLevel:`/`constrainFrameRect:`
+            // guards (avoids legacy `CGShieldingWindowLevel` interference with ScreenCaptureKit).
             if policy.surface == SurfaceKind::Lock {
                 if let Ok(mut set) = LOCK_WINDOWS.lock() {
                     set.insert(ns_window as usize);
                 }
                 ensure_unconstrained_lock_window_hook(ns_window);
-                let shield_level = CGShieldingWindowLevel() as isize;
                 let _: () = msg_send![ns_window, setStyleMask: 0usize];
                 let _: () = msg_send![ns_window, setHasShadow: Bool::NO];
                 let _: () = msg_send![ns_window, setOpaque: Bool::YES];
@@ -606,7 +606,7 @@ impl PlatformBackend for MacOsBackend {
                         let _: () = msg_send![ns_window, setBackgroundColor: bg];
                     }
                 }
-                let _: () = msg_send![ns_window, setLevel: shield_level];
+                let _: () = msg_send![ns_window, setLevel: NS_SCREEN_SAVER_WINDOW_LEVEL];
                 let mut screen: *mut AnyObject = msg_send![ns_window, screen];
                 if screen.is_null()
                     && let Some(ns_screen_cls) = AnyClass::get(c"NSScreen")
@@ -711,8 +711,8 @@ impl PlatformBackend for MacOsBackend {
         }
         unsafe {
             let ns_window = ns_window_from_handle(handle)?;
-            let shield_level = (CGShieldingWindowLevel() as isize).saturating_add(1);
-            let _: () = msg_send![ns_window, setLevel: shield_level];
+            let unlock_level = NS_SCREEN_SAVER_WINDOW_LEVEL.saturating_add(1);
+            let _: () = msg_send![ns_window, setLevel: unlock_level];
             let behavior: usize = NS_WINDOW_COLLECTION_CAN_JOIN_ALL_SPACES
                 | NS_WINDOW_COLLECTION_FULL_SCREEN_AUXILIARY;
             let _: () = msg_send![ns_window, setCollectionBehavior: behavior];
@@ -836,6 +836,11 @@ impl PlatformBackend for MacOsBackend {
     ) -> Result<(), PlatformError> {
         unsafe {
             let ns_window = ns_window_from_handle(handle)?;
+            // Lock windows are already pinned at `NS_SCREEN_SAVER_WINDOW_LEVEL` by `guarded_lock_set_level`;
+            // avoid hammering WindowServer with 1Hz `orderFrontRegardless` calls while locked.
+            if is_tracked_lock_window(ns_window) {
+                return Ok(());
+            }
             let level = match z_order {
                 PanelZOrder::Topmost => NS_FLOATING_WINDOW_LEVEL,
                 PanelZOrder::Normal => NS_NORMAL_WINDOW_LEVEL,
