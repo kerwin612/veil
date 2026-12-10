@@ -57,7 +57,7 @@ All 11 MiniMax Code hook events are registered **without a `matcher`**, so every
 
 - Cards are titled `MiniMax Code - <project>` and tagged `mcode`, `project:<cwd basename>`, and `model:<model>` when those payload fields are present.
 - A pinned **ATTENTION** spotlight is cleared automatically by the next `turn.started`, `tool.finished`, `turn.finished`, or `approval.resolved` event.
-- `owner_pid` is filled automatically (parent process of `veil hook`), so cards disappear when the owning process exits instead of lingering until TTL.
+- `owner_pid` is resolved automatically. Because agents run hook commands through a short-lived shell, `veil hook` walks up past shell / exec wrappers (`cmd`, `sh`, `bash`, `powershell`, `pwsh`, `env`, `nohup`, `nice`, `timeout`, `stdbuf`, `setsid`) to the first non-wrapper ancestor, so cards follow the real agent host process. When the chain cannot be read, cards fall back to TTL-only lifetime.
 
 ## Hook contract
 
@@ -74,6 +74,8 @@ veil status --json
 ```
 
 `active_agents` should include the new `mcode-*` card. `veil doctor` reports the resolved IPC endpoint if the daemon is not running.
+
+**Card never appears, but logs and the `terminal` channel do?** Older `veil hook` builds tie the card to the short-lived shell that runs the hook, so `StateHub::sweep_expired()` prunes it on the next daemon sweep. Workaround until the wrapper-aware `owner_pid` resolution ships: change the command to `veil hook --source mcode --owner-pid 0`, which opts out of process-scoped pruning (TTL-only lifetime; `SessionEnd` still tears the card down).
 
 ## Notes
 
