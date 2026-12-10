@@ -4,8 +4,10 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.3] - 2026-12-10
+
 ### Fixed
-- **`veil hook` Automatic `owner_pid` vs. Shell Wrappers (`crates/veil/src/hook.rs`)**:
+- **`veil hook` Automatic `owner_pid` vs. Shell Wrappers (`crates/veil/src/hook.rs`, #12)**:
   - Agents normally launch hook commands through a short-lived shell (`cmd /c ...`, `/bin/sh -c ...`, `powershell -Command ...`). `veil hook` used the immediate parent PID, so `StateHub::sweep_expired()` pruned the agent card as soon as that shell exited: cards vanished within one daemon tick while channels and logs survived.
   - `veil hook` now walks up past known shell / exec wrappers (`sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`, `mksh`, `fish`, `csh`, `tcsh`, `cmd`, `command`, `powershell`, `pwsh`, `env`, `nohup`, `nice`, `timeout`, `stdbuf`, `setsid`) to the first non-wrapper ancestor, and falls back to `None` (TTL-only card lifetime) whenever the chain cannot be classified, so a failed lookup can never prune a live card.
   - Windows resolves the chain with `OpenProcess` + `NtQueryInformationProcess` + `QueryFullProcessImageNameW`, Linux reads `/proc/<pid>/stat` + `/proc/<pid>/comm`, and other Unix platforms shell out to `ps -o ppid=,comm=`.
