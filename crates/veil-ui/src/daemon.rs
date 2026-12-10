@@ -4074,10 +4074,7 @@ impl VeilDaemon {
         let logical = logical_monitor_rect(&monitor);
         let settings = window::Settings {
             size: Size::new(logical.width as f32, logical.height as f32),
-            position: window::Position::Specific(Point::new(
-                logical.x as f32,
-                logical.y as f32,
-            )),
+            position: window::Position::Specific(Point::new(logical.x as f32, logical.y as f32)),
             decorations: false,
             transparent: !cfg!(target_os = "macos"),
             resizable: false,
