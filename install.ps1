@@ -54,6 +54,7 @@ function Stop-RunningVeil {
     }
     Stop-Process -Name `
         "veil", `
+        "veil-gui", `
         "veil-plugin-agent-radar", `
         "veil-plugin-system-metrics", `
         "veil-plugin-busy-coder", `
@@ -121,13 +122,13 @@ public static extern void SHChangeNotify(int wEventId, uint uFlags, System.IntPt
 
 function Register-WindowsUninstallEntry {
     param([string]$TargetDir, [string]$DisplayVersion, [string]$LinkPath)
-    $exePath = Join-Path $TargetDir "veil.exe"
+    $exePath = Join-Path $TargetDir "veil-gui.exe"
     $uninstallScript = Join-Path $TargetDir "uninstall.ps1"
     $scriptBody = @"
 `$ErrorActionPreference = 'SilentlyContinue'
 `$exe = Join-Path '$TargetDir' 'veil.exe'
 if (Test-Path `$exe) { & `$exe quit 2>`$null | Out-Null; Start-Sleep -Milliseconds 600 }
-Stop-Process -Name 'veil','veil-plugin-agent-radar','veil-plugin-system-metrics','veil-plugin-busy-coder','veil-plugin-http-gateway' -Force -ErrorAction SilentlyContinue
+Stop-Process -Name 'veil','veil-gui','veil-plugin-agent-radar','veil-plugin-system-metrics','veil-plugin-busy-coder','veil-plugin-http-gateway' -Force -ErrorAction SilentlyContinue
 Remove-Item -Path '$LinkPath' -Force -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'Veil' -ErrorAction SilentlyContinue
 Remove-Item -Path '$UninstallRegPath' -Recurse -Force -ErrorAction SilentlyContinue
@@ -286,7 +287,9 @@ try {
         Add-ToUserPath -Dir $InstallDir
     }
     if (-not $NoShortcut) {
-        New-StartMenuShortcut -ExePath (Join-Path $InstallDir "veil.exe") -LinkPath $ShortcutPath
+        $guiExe = Join-Path $InstallDir "veil-gui.exe"
+        if (-not (Test-Path $guiExe)) { $guiExe = Join-Path $InstallDir "veil.exe" }
+        New-StartMenuShortcut -ExePath $guiExe -LinkPath $ShortcutPath
     }
     $resolvedVersion = "0.2.9"
     if ($expectedAssetName -and $expectedAssetName -match 'veil-v?([0-9]+\.[0-9]+\.[0-9]+)') {
@@ -299,7 +302,7 @@ try {
     Write-Host ""
     Write-Host "Veil installed successfully!" -ForegroundColor Green
     Write-Host "  Install Dir  : $InstallDir"
-    Write-Host "  Launch GUI   : Start-Process `"$InstallDir\veil.exe`""
+    Write-Host "  Launch GUI   : Start-Process `"$InstallDir\veil-gui.exe`"   (or simply run: veil)"
     Write-Host "  Verify CLI   : veil doctor"
     Write-Host "  Agent Hooks  : node `"$InstallDir\integrations\install.mjs`" --agent claude-code"
 } finally {

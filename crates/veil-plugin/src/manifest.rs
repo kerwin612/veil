@@ -98,6 +98,10 @@ pub struct PluginManifest {
     pub env: HashMap<String, String>,
     #[serde(default = "default_true")]
     pub auto_restart: bool,
+    /// Whether this plugin starts enabled by default when neither explicitly enabled nor disabled in `config.toml`.
+    /// Opt-in plugins (e.g. `http-gateway`) set `default_enabled = false`.
+    #[serde(default = "default_true")]
+    pub default_enabled: bool,
     /// Optional static declarative layout files registered automatically when `layout.provide` is granted.
     #[serde(default)]
     pub layouts: Vec<StaticLayoutDecl>,

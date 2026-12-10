@@ -84,6 +84,10 @@ pub struct AgentReport {
     /// Seconds without heartbeat before a running task is marked `Stale`.
     #[serde(default)]
     pub ttl_secs: Option<u64>,
+    /// Optional OS process ID of the owning agent host process.
+    /// When set, Veil automatically prunes the card as soon as that process exits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_pid: Option<u32>,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default = "Utc::now")]
@@ -417,6 +421,10 @@ pub enum IpcRequest {
         #[serde(default = "default_true_ipc")]
         copy_to_clipboard: bool,
     },
+    /// Execute multiple IPC requests in a single round trip (capped at 32; no nested batches).
+    Batch {
+        requests: Vec<IpcRequest>,
+    },
     Shutdown,
 }
 
@@ -478,6 +486,9 @@ pub enum IpcResponse {
         rendered_at: String,
         copied_to_clipboard: bool,
     },
+    Batch {
+        results: Vec<IpcResponse>,
+    },
     Error {
         code: String,
         message: String,
@@ -514,6 +525,7 @@ mod tests {
             step: Some("Running unit tests".into()),
             tags: vec!["rust".into()],
             ttl_secs: Some(120),
+            owner_pid: None,
             pinned: true,
             started_at: Utc::now(),
             updated_at: Utc::now(),

@@ -46,7 +46,8 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/plugins"
 
 cp "$RELEASE_DIR/veil" "$STAGE/veil"
-chmod +x "$STAGE/veil"
+cp "$RELEASE_DIR/veil-gui" "$STAGE/veil-gui"
+chmod +x "$STAGE/veil" "$STAGE/veil-gui"
 
 stage_plugin() {
   local id="$1"
@@ -86,7 +87,7 @@ cat > "$STAGE/veil.desktop" <<'EOF'
 Type=Application
 Name=Veil
 Comment=Ghost Surface Runtime & AI Agent Telemetry Dashboard
-Exec=veil
+Exec=veil-gui
 Terminal=false
 Categories=Utility;Development;
 StartupNotify=true

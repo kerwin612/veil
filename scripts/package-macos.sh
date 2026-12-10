@@ -59,7 +59,8 @@ rm -rf "$STAGE"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/plugins"
 
 cp "$RELEASE_DIR/veil" "$APP/Contents/MacOS/veil"
-chmod +x "$APP/Contents/MacOS/veil"
+cp "$RELEASE_DIR/veil-gui" "$APP/Contents/MacOS/veil-gui"
+chmod +x "$APP/Contents/MacOS/veil" "$APP/Contents/MacOS/veil-gui"
 
 # Build native multi-resolution macOS App Icon (Veil.icns) for Finder, Dock & Launchpad
 ICON_SRC="$REPO_ROOT/assets/veil-1024.png"
@@ -89,7 +90,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleDisplayName</key>
   <string>Veil</string>
   <key>CFBundleExecutable</key>
-  <string>veil</string>
+  <string>veil-gui</string>
   <key>CFBundleIconFile</key>
   <string>Veil</string>
   <key>CFBundleIdentifier</key>

@@ -311,6 +311,9 @@ pub struct PluginsConfig {
     pub enabled: bool,
     /// Plugin IDs explicitly disabled by the user.
     pub disabled: Vec<String>,
+    /// Opt-in plugin IDs (plugins declaring `default_enabled = false`) explicitly enabled by the user.
+    #[serde(default)]
+    pub enabled_opt_in: Vec<String>,
     /// Optional additional plugin search directories.
     pub extra_dirs: Vec<String>,
     /// Explicit user-granted high-capability permissions per plugin ID
@@ -344,6 +347,7 @@ impl Default for PluginsConfig {
         Self {
             enabled: true,
             disabled: Vec::new(),
+            enabled_opt_in: Vec::new(),
             extra_dirs: Vec::new(),
             grants: BTreeMap::new(),
         }

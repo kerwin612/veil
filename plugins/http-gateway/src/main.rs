@@ -239,6 +239,38 @@ fn handle_connection(mut stream: TcpStream, client: &VeilPluginClient, auth_toke
                 &serde_json::json!({ "error": format!("invalid agent payload: {err}") }),
             ),
         },
+        ("DELETE", p) if p.starts_with("/api/v1/agents/") => {
+            let id = p.trim_start_matches("/api/v1/agents/").trim().to_string();
+            if id.is_empty() {
+                write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &serde_json::json!({ "error": "missing agent id in path" }),
+                );
+            } else {
+                forward_rpc(&mut stream, client, IpcRequest::RemoveAgent { id });
+            }
+        }
+        ("POST", "/api/v1/batch") => {
+            let parsed: Result<Vec<IpcRequest>, _> =
+                serde_json::from_slice::<Vec<IpcRequest>>(&body).or_else(|_| {
+                    #[derive(serde::Deserialize)]
+                    struct BatchWrapper {
+                        requests: Vec<IpcRequest>,
+                    }
+                    serde_json::from_slice::<BatchWrapper>(&body).map(|w| w.requests)
+                });
+            match parsed {
+                Ok(requests) => forward_rpc(&mut stream, client, IpcRequest::Batch { requests }),
+                Err(err) => write_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &serde_json::json!({ "error": format!("invalid batch payload (expected JSON array or {{ requests: [...] }} of IpcRequest): {err}") }),
+                ),
+            }
+        }
         ("POST", "/api/v1/widgets") => match serde_json::from_slice::<WidgetItem>(&body) {
             Ok(widget) => forward_rpc(&mut stream, client, IpcRequest::UpsertWidget { widget }),
             Err(err) => write_json(
@@ -410,7 +442,9 @@ fn build_agent_guide() -> serde_json::Value {
             "PATCH /api/v1/panels/:id": "Dynamically show/hide, promote/demote z_order (topmost|normal|bottom, optional duration_secs), or move/resize an existing Panel; requires user grant `panel.control` on http-gateway (403 by default)",
             "DELETE /api/v1/panels/:id": "Remove an unlocked Panel by id; requires user grant `panel.manage` on http-gateway (403 by default)",
             "GET /api/v1/plugins": "Discovered plugins envelope: { type: 'plugins', plugins: [...] } (includes declarative GUI controls & optional_permissions/granted_permissions)",
-            "POST /api/v1/agents": "Upsert an AI agent card on std/agents (status: pending|running|waiting_attention|done|failed|stale)",
+            "POST /api/v1/agents": "Upsert an AI agent card on std/agents (see schemas.AgentReport)",
+            "DELETE /api/v1/agents/:id": "Remove an AI agent card from std/agents by id",
+            "POST /api/v1/batch": "Execute up to 32 authorized IpcRequest items in a single round trip (accepts [...] or { requests: [...] })",
             "POST /api/v1/widgets": "Upsert a KPI/progress metric card on std/widgets",
             "POST /api/v1/logs": "Append a line to std/logs",
             "POST /api/v1/channels": "Publish onto custom/<namespace>/<key> (stage, terminal, notice, ticker, or any plugin namespace)",
@@ -425,12 +459,48 @@ fn build_agent_guide() -> serde_json::Value {
             "veil": "Read-only kernel telemetry: `geometry:<surface>:<monitor>` (live AnchorBox bounds), `panels` (live unlocked Panel topology & module scopes), and `hover:<surface>:<monitor>` (privacy-preserving semantic hovered anchor_id/pressed change events, never raw cursor x/y).",
             "system-metrics": "Host telemetry (`host_cpu`, `host_memory`, `disks_summary`, `cpu_history`, `mem_history`)."
         },
+        "schemas": {
+            "AgentReport": {
+                "type": "object",
+                "required": ["id", "title", "status"],
+                "properties": {
+                    "id": { "type": "string", "description": "Stable unique agent card ID (e.g. 'mcode-a1b2c3')" },
+                    "title": { "type": "string", "description": "Human-readable card title" },
+                    "source": { "type": ["string", "null"], "description": "Agent source slug (e.g. 'claude-code', 'mcode')" },
+                    "status": { "type": "string", "enum": ["pending", "running", "waiting_attention", "done", "failed", "stale"] },
+                    "progress": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+                    "step": { "type": ["string", "null"], "description": "Current activity or status line" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "ttl_secs": { "type": ["integer", "null"], "description": "Heartbeat timeout before Running -> Stale" },
+                    "owner_pid": { "type": ["integer", "null"], "description": "Owning host PID; card auto-prunes immediately when that process exits" },
+                    "pinned": { "type": "boolean", "default": false }
+                }
+            },
+            "ChannelEntry": {
+                "type": "object",
+                "required": ["namespace", "key", "value"],
+                "properties": {
+                    "namespace": { "type": "string" },
+                    "key": { "type": "string" },
+                    "value": {},
+                    "ttl_secs": { "type": ["integer", "null"] },
+                    "persist": { "type": "boolean", "default": false }
+                }
+            },
+            "Batch": {
+                "type": "object",
+                "required": ["requests"],
+                "properties": {
+                    "requests": { "type": "array", "maxItems": 32, "items": { "type": "object", "required": ["type"] } }
+                }
+            }
+        },
         "layout_primitives": [
             "column", "row", "card", "anchor", "bento_grid", "carousel", "sparkline", "ticker",
             "terminal_feed", "pixel_canvas", "action_button", "text", "badge", "progress_bar",
             "divider", "spacer", "slot_status_bar", "slot_clock", "slot_agent_list",
             "slot_widget_grid", "slot_log_stream", "slot_channel_view", "slot_channel_feed",
-            "slot_stage", "slot_unlock_hud"
+            "slot_stage", "slot_module", "slot_unlock_hud"
         ],
         "templates": [
             "{{now.time}}", "{{now.date}}", "{{headline}}", "{{monitor}}", "{{theme}}",

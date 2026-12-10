@@ -55,8 +55,12 @@ find_existing_veil_cli() {
   return 1
 }
 
+is_veil_running() {
+  pgrep -x veil-gui >/dev/null 2>&1 || pgrep -x veil >/dev/null 2>&1
+}
+
 ensure_not_locked() {
-  if ! pgrep -x veil >/dev/null 2>&1; then
+  if ! is_veil_running; then
     return 0
   fi
   local veil_cli
@@ -74,7 +78,7 @@ ensure_not_locked() {
 
 stop_existing_veil() {
   ensure_not_locked
-  if ! pgrep -x veil >/dev/null 2>&1; then
+  if ! is_veil_running; then
     return 0
   fi
   local veil_cli
@@ -86,12 +90,13 @@ stop_existing_veil() {
     fi
     local i
     for i in $(seq 1 12); do
-      if ! pgrep -x veil >/dev/null 2>&1; then
+      if ! is_veil_running; then
         return 0
       fi
       sleep 0.25
     done
   fi
+  pkill -x veil-gui 2>/dev/null || true
   pkill -x veil 2>/dev/null || true
 }
 
@@ -215,9 +220,12 @@ else
   rm -rf "$INSTALL_DIR"/*
   cp -R "$EXTRACT_DIR"/* "$INSTALL_DIR/"
   chmod +x "$INSTALL_DIR/veil"
+  if [[ -f "$INSTALL_DIR/veil-gui" ]]; then
+    chmod +x "$INSTALL_DIR/veil-gui"
+  fi
   ln -sf "$INSTALL_DIR/veil" "$BIN_DIR/veil"
 
-  sed "s|^Exec=veil|Exec=$INSTALL_DIR/veil|" "$INSTALL_DIR/veil.desktop" > "$APPS_DIR/veil.desktop"
+  sed "s|^Exec=veil-gui|Exec=$INSTALL_DIR/veil-gui|; s|^Exec=veil$|Exec=$INSTALL_DIR/veil-gui|" "$INSTALL_DIR/veil.desktop" > "$APPS_DIR/veil.desktop"
 
   echo "[4/4] Veil installed successfully on Ubuntu Linux!"
   echo "  Install Dir : $INSTALL_DIR"

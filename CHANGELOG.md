@@ -4,6 +4,32 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-10
+
+### Architecture — Lightweight `veil` CLI + `veil-gui` Daemon Split & Zero-Port Default
+- **Two-Binary Split (`crates/veil` + `crates/veil-gui`)**:
+  - Split Veil into a lightweight native console CLI (`veil`, zero `iced`/`wgpu`/`tray-icon` dependencies, ~5ms startup, true Windows console subsystem stdout/stderr) and a dedicated GUI/Lock daemon (`veil-gui`, `windows_subsystem = "windows"` on Windows, `CFBundleExecutable = veil-gui` in macOS `Veil.app`).
+  - Running `veil` or `veil daemon` automatically focuses or spawns sibling `veil-gui`; `daemon-exe.txt` points WSL2 hooks to fast console `veil.exe`.
+- **IPC Hardening (`crates/veil-ipc`)**:
+  - Windows Named Pipe server enables `reject_remote_clients(true)`.
+  - macOS/Linux Unix Domain Sockets now bind inside a `0700` user-private runtime directory (`$XDG_RUNTIME_DIR/veil` or `~/.cache/veil`) with `0600` socket permissions.
+- **Zero Open TCP Ports by Default (`plugins/http-gateway`, `crates/veil-plugin`, `crates/veil-core`)**:
+  - Added `default_enabled: bool` on `PluginManifest` and `plugins.enabled_opt_in` in `config.toml`.
+  - `http-gateway` now sets `default_enabled = false` (opt-in via Control Center or `veil plugin enable http-gateway`) for WSL2/Docker/curl HTTP integrations, while local hooks use `veil hook` directly over native OS IPC.
+
+### Core Protocol & Agent Integration Ergonomics (Issue #10)
+- **Process-Scoped Card Lifetime (`owner_pid`)**:
+  - Added optional `owner_pid: Option<u32>` on `AgentReport` (`veil report --owner-pid`, `veil hook`). `StateHub::sweep_expired()` immediately prunes cards whose owning host process has exited instead of waiting for TTL expiry.
+- **Single-Round-Trip Batch IPC (`IpcRequest::Batch`)**:
+  - Added `IpcRequest::Batch` / `IpcResponse::Batch` (capped at 32 requests, no nesting, per-item authorization in `authorize_plugin_request`).
+- **Native Canonical `veil hook` Command (`crates/veil/src/hook.rs`)**:
+  - Zero-dependency canonical lifecycle event contract (`session.started`, `turn.started`, `tool.started`, `tool.finished`, `approval.requested`, `approval.resolved`, `turn.finished`, `session.ended`) with built-in mappings for Claude Code, **MiniMax Code (MCode)**, Gemini CLI, Cursor, Codex CLI, OpenCode, and generic agents.
+  - Automatically clears pinned `ATTENTION` stage spotlights on `approval.resolved` / `turn.started` / `tool.finished` / `turn.finished` and performs `session.ended` teardown in a single IPC `Batch` round trip.
+
+### Plugins
+- **`plugins/http-gateway`**: Added `POST /api/v1/batch`, `DELETE /api/v1/agents/:id`, and structured JSON Schemas (`AgentReport`, `ChannelEntry`, `Batch`) in `GET /api/v1/guide`.
+- **`plugins/agent-radar`**: Yields automatically to any active push-reported agent claiming the same `owner_pid` or matching `source` slug (no longer limited to a hardcoded 5-agent list).
+
 ## [0.7.0] - 2026-12-09
 
 ### Core (Standards, Lifecycle & CLI)

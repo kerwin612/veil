@@ -1,30 +1,25 @@
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-
-//! Unified single-binary entry point for Veil:
-//! - Default / `veil daemon`: Tray daemon + Microkernel PluginHost + IPC/HTTP Bus + 3-Surface Iced GPU engine
-//! - `veil --watchdog ...`: Internal dual-process watchdog child
+//! Lightweight native console CLI for Veil:
+//! - Default / `veil daemon`: Launches (or focuses) the sibling `veil-gui` daemon
+//! - `veil hook`: Native zero-dependency canonical Agent Hook reporter over local IPC
 //! - `veil <subcommand>`: CLI for locking, surfaces, layouts, plugins, channels, telemetry, and diagnostics
+
+mod hook;
 
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
-use veil_core::{StateHub, VeilConfig, VeilTheme, hash_password};
-use veil_ipc::{endpoint_path, send_request, serve_ipc};
+use veil_core::{VeilConfig, VeilTheme, hash_password};
+use veil_ipc::{endpoint_path, send_request};
 use veil_platform::default_backend;
-use veil_plugin::PluginHost;
 use veil_protocol::{
     AgentReport, AgentStatus, ChannelEntry, IpcRequest, IpcResponse, LockMode, LogEntry, LogLevel,
     ModuleScope, MonitorRole, PanelControlPatch, PanelModuleSpec, PanelPromoteTrigger, PanelSpec,
     PanelVisibility, PanelZOrder, PluginActionKind, PluginPermission, SurfaceKind, WidgetItem,
     WidgetTone,
 };
-use veil_ui::{DaemonRuntime, run_daemon};
-use veil_watchdog::{ArmedWatchdog, run_watchdog_process};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -174,6 +169,21 @@ enum Commands {
         #[arg(long)]
         verify_watchdog: bool,
     },
+    /// Native zero-dependency canonical Agent Hook reporter (reads JSON payload from stdin, sends over local IPC).
+    Hook {
+        /// Agent source identifier (e.g. `claude-code`, `mcode`, `gemini-cli`, `cursor`, `codex-cli`, `opencode`).
+        #[arg(long, default_value = "agent")]
+        source: String,
+        /// Optional human-readable display title (defaults to a friendly name for known sources).
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional explicit canonical or vendor event name override (e.g. `approval.resolved`, `session.ended`).
+        #[arg(long)]
+        event: Option<String>,
+        /// Optional owning agent host PID (card auto-prunes immediately when that process exits).
+        #[arg(long)]
+        owner_pid: Option<u32>,
+    },
     /// Capture a GPU screenshot of `lock` or an unlocked `panel` (optionally by `--id`).
     Capture {
         #[arg(value_enum, default_value_t = CliSurfaceKind::Lock)]
@@ -257,6 +267,8 @@ struct ReportArgs {
     tags: Vec<String>,
     #[arg(long)]
     ttl: Option<u64>,
+    #[arg(long)]
+    owner_pid: Option<u32>,
     #[arg(long)]
     pin: bool,
 }
@@ -689,20 +701,10 @@ impl From<CliLogLevel> for LogLevel {
 }
 
 fn main() -> Result<()> {
-    #[cfg(target_os = "windows")]
-    attach_parent_console_if_cli();
-
     let cli = Cli::parse();
 
     if let Some(Commands::Diag { test }) = &cli.command {
         return run_diag(test);
-    }
-
-    if cli.watchdog {
-        let parent_pid = cli.parent_pid.unwrap_or(0);
-        let backend = default_backend();
-        let code = run_watchdog_process(parent_pid, cli.dry_run_marker, backend);
-        std::process::exit(code);
     }
 
     init_logging();
@@ -719,19 +721,12 @@ fn main() -> Result<()> {
         .with_context(|| format!("failed to load config from {}", config_path.display()))?;
 
     match cli.command {
-        None => start_daemon(config_path, theme_path, cfg, false, None, false),
+        None => launch_gui_daemon(&config_path, &cfg, false, None, false),
         Some(Commands::Daemon {
             lock,
             mode,
             minimized,
-        }) => start_daemon(
-            config_path,
-            theme_path,
-            cfg,
-            lock,
-            mode.map(Into::into),
-            minimized,
-        ),
+        }) => launch_gui_daemon(&config_path, &cfg, lock, mode.map(Into::into), minimized),
         Some(cmd) => {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -774,53 +769,27 @@ fn init_logging() {
         .try_init();
 }
 
-fn collect_plugin_dirs(config_path: &Path, cfg: &VeilConfig) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(cfg_dir) = config_path.parent() {
-        let user_plugins = cfg_dir.join("plugins");
-        let _ = std::fs::create_dir_all(&user_plugins);
-        dirs.push(user_plugins);
-    }
-    if let Ok(env_dir) = std::env::var("VEIL_PLUGINS_DIR") {
-        dirs.push(PathBuf::from(env_dir));
-    }
-    for extra in &cfg.plugins.extra_dirs {
-        dirs.push(PathBuf::from(extra));
-    }
-    // Also discover sibling `plugins/` folder next to executable, macOS `.app/Contents/Resources/plugins`,
-    // or repo root (`../../plugins`).
+fn find_gui_binary() -> Result<PathBuf> {
+    let bin_name = format!("veil-gui{}", std::env::consts::EXE_SUFFIX);
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
-        let sibling = dir.join("plugins");
-        if sibling.is_dir() {
-            dirs.push(sibling);
-        }
-        if let Some(resources_plugins) = dir.parent().map(|p| p.join("Resources").join("plugins"))
-            && resources_plugins.is_dir()
-        {
-            dirs.push(resources_plugins);
-        }
-        if let Some(repo_root) = dir.parent().and_then(|p| p.parent()) {
-            let bundled = repo_root.join("plugins");
-            if bundled.is_dir() {
-                dirs.push(bundled);
-            }
+        let sibling = dir.join(&bin_name);
+        if sibling.is_file() {
+            return Ok(sibling);
         }
     }
-    dirs
+    Ok(PathBuf::from(bin_name))
 }
 
-fn start_daemon(
-    config_path: PathBuf,
-    theme_path: PathBuf,
-    cfg: VeilConfig,
+fn launch_gui_daemon(
+    config_path: &Path,
+    cfg: &VeilConfig,
     lock_immediately: bool,
     initial_lock_mode: Option<LockMode>,
     start_minimized: bool,
 ) -> Result<()> {
-    // Single-instance guard: if a Veil daemon is already running on this user session,
-    // ask it to open/focus its Control Center (or engage lock) and exit cleanly!
+    // Single-instance fast path: if `veil-gui` is already running, just focus or lock it over IPC.
     if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -840,133 +809,31 @@ fn start_daemon(
             ))
             .is_ok()
         {
-            info!("existing Veil instance detected — focused Control Center and exiting");
             return Ok(());
         }
     }
 
-    // On Windows, prefer DirectX 12 for wgpu so DirectComposition `PreMultiplied` alpha gives
-    // true per-pixel transparent HUD / Desktop surfaces (Vulkan WSI on Windows is Opaque-only!).
-    #[cfg(target_os = "windows")]
-    {
-        if std::env::var_os("WGPU_BACKEND").is_none() {
-            // Safe here: called before spawning worker threads or initializing wgpu.
-            unsafe {
-                std::env::set_var("WGPU_BACKEND", "dx12");
-            }
-        }
-        // Record running `veil.exe` path next to config.toml so WSL2 Agent hooks can push
-        // telemetry via WSL Interop (`veil.exe report ...`) even under WSL2 NAT networking.
-        if let Ok(exe) = std::env::current_exe() {
-            let marker = config_path.with_file_name("daemon-exe.txt");
-            let _ = std::fs::write(marker, exe.to_string_lossy().as_bytes());
-        }
+    let gui_exe = find_gui_binary()?;
+    let mut cmd = std::process::Command::new(&gui_exe);
+    cmd.arg("--config").arg(config_path);
+    if lock_immediately {
+        cmd.arg("--lock");
     }
-
-    let backend = default_backend();
-    let monitors = backend.list_monitors();
-    let capabilities = backend.capabilities();
-
-    let hub = StateHub::new(
-        env!("CARGO_PKG_VERSION"),
-        cfg.general.default_lock_mode,
-        cfg.general.keep_awake_always,
-        cfg.general.max_logs,
-        cfg.general.default_agent_ttl_secs,
-        capabilities,
-    );
-    hub.set_monitors(monitors.len());
-    hub.set_lock_overlays(cfg.surfaces.lock_overlays.clone());
-    // Generic opt-in channel persistence (entries published with `persist = true`).
-    hub.enable_channel_persistence(config_path.with_file_name("persisted-channels.json"));
-    hub.push_log(LogEntry {
-        timestamp: Utc::now(),
-        source: "veil".into(),
-        level: LogLevel::Info,
-        message: format!(
-            "Veil runtime started · local IPC={}",
-            endpoint_path(&cfg.ipc.pipe_name),
-        ),
-    });
-
-    if cfg.security.password_hash.is_none() {
-        warn!("no lock password configured yet — run `veil passwd` before locking");
+    if let Some(mode) = initial_lock_mode {
+        cmd.arg("--mode").arg(match mode {
+            LockMode::Ghost => "ghost",
+            LockMode::Strict => "strict",
+        });
     }
-
-    let plugin_dirs = collect_plugin_dirs(&config_path, &cfg);
-    let plugins_enabled = cfg.plugins.enabled;
-    let disabled_plugins = cfg.plugins.disabled.clone();
-
-    let ipc_hub = hub.clone();
-    let pipe_name = cfg.ipc.pipe_name.clone();
-    let auth_token = cfg.ipc.auth_token.clone();
-    let default_mode = cfg.general.default_lock_mode;
-
-    std::thread::Builder::new()
-        .name("veil-runtime".into())
-        .spawn(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("tokio runtime");
-
-            rt.block_on(async move {
-                // Start unified microkernel PluginHost if enabled.
-                if plugins_enabled {
-                    let host = PluginHost::new(
-                        ipc_hub.clone(),
-                        default_mode,
-                        plugin_dirs,
-                        &disabled_plugins,
-                    );
-                    host.start_all().await;
-
-                    // Cleanly stop all plugin child processes when Veil shuts down.
-                    let mut shutdown_rx = ipc_hub.subscribe();
-                    let shutdown_hub = ipc_hub.clone();
-                    tokio::spawn(async move {
-                        loop {
-                            match shutdown_rx.recv().await {
-                                Ok(veil_core::HubEvent::ShutdownRequested)
-                                    if !shutdown_hub.is_locked() =>
-                                {
-                                    host.stop_all().await;
-                                    break;
-                                }
-                                Ok(_)
-                                | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                    continue;
-                                }
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                            }
-                        }
-                    });
-                }
-
-                if let Err(err) = serve_ipc(pipe_name, ipc_hub, default_mode, auth_token).await {
-                    error!(%err, "IPC server stopped");
-                }
-            });
-        })?;
-
-    info!(
-        config = %config_path.display(),
-        monitors = monitors.len(),
-        "launching Veil 3-surface Iced daemon"
-    );
-
-    run_daemon(DaemonRuntime {
-        config_path,
-        theme_path,
-        config: cfg,
-        hub,
-        backend,
-        lock_immediately,
-        initial_lock_mode,
-        start_minimized,
-    })
-    .map_err(|e| anyhow::anyhow!("Iced daemon error: {e}"))
+    if start_minimized {
+        cmd.arg("--minimized");
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn()
+        .with_context(|| format!("failed to launch Veil GUI daemon `{}`", gui_exe.display()))?;
+    Ok(())
 }
 
 async fn run_cli_command(
@@ -1563,12 +1430,21 @@ async fn run_cli_command(
                 step: args.step,
                 tags: args.tags,
                 ttl_secs: args.ttl,
+                owner_pid: args.owner_pid,
                 pinned: args.pin,
                 started_at: Utc::now(),
                 updated_at: Utc::now(),
             };
             let resp = send_request(&pipe, IpcRequest::UpsertAgent { agent }, token).await?;
             print_response(resp)?;
+        }
+        Commands::Hook {
+            source,
+            title,
+            event,
+            owner_pid,
+        } => {
+            hook::run_hook(&pipe, token, source, title, event, owner_pid).await;
         }
         Commands::Agent { action } => {
             let req = match action {
@@ -2060,6 +1936,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
             step: Some("Running integration test suite (41/57 passed)...".into()),
             tags: vec!["rust".into(), "backend".into()],
             ttl_secs: Some(300),
+            owner_pid: None,
             pinned: true,
             started_at: Utc::now(),
             updated_at: Utc::now(),
@@ -2073,6 +1950,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
             step: Some("Checkout modal ready — waiting for human confirmation".into()),
             tags: vec!["gui".into(), "qa".into()],
             ttl_secs: Some(300),
+            owner_pid: None,
             pinned: false,
             started_at: Utc::now(),
             updated_at: Utc::now(),
@@ -2086,6 +1964,7 @@ async fn push_demo_data(pipe: &str, token: Option<String>) -> Result<()> {
             step: Some("Indexed 14,820 chunks in 38s".into()),
             tags: vec!["rag".into()],
             ttl_secs: Some(300),
+            owner_pid: None,
             pinned: false,
             started_at: Utc::now(),
             updated_at: Utc::now(),
@@ -2390,15 +2269,12 @@ async fn run_doctor(cfg: &VeilConfig, config_path: &Path, verify_watchdog: bool)
     );
 
     if verify_watchdog {
-        let marker =
-            std::env::temp_dir().join(format!("veil-doctor-wd-{}.tmp", std::process::id()));
-        let _ = std::fs::remove_file(&marker);
-        let wd = ArmedWatchdog::arm(Arc::clone(&backend), Some(&marker))?;
-        wd.disarm();
-        if marker.exists() {
-            bail!("watchdog unexpectedly triggered during clean disarm");
-        }
-        println!("Watchdog clean disarm:     OK");
+        let gui_exe = find_gui_binary()?;
+        println!(
+            "GUI daemon binary:         {} ({})",
+            gui_exe.display(),
+            if gui_exe.is_file() { "OK" } else { "NOT FOUND" }
+        );
     }
 
     Ok(())
@@ -2442,23 +2318,6 @@ fn prompt_line(prompt: &str) -> Result<String> {
     let mut buf = String::new();
     io::stdin().read_line(&mut buf)?;
     Ok(buf.trim_end_matches(&['\r', '\n'][..]).to_string())
-}
-
-/// Because `veil.exe` uses `#![windows_subsystem = "windows"]` so double-clicking it from
-/// Windows Explorer never flashes a black console window, attach to the parent terminal's
-/// console when invoked with CLI subcommands/flags (e.g. `veil doctor`, `veil status`, `--help`).
-#[cfg(target_os = "windows")]
-fn attach_parent_console_if_cli() {
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
-
-    let has_cli_args = std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg != "daemon" && arg != "--watchdog");
-    if has_cli_args {
-        unsafe {
-            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
-        }
-    }
 }
 
 #[cfg(test)]

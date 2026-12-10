@@ -37,6 +37,7 @@ pub struct PluginHost {
     default_lock_mode: LockMode,
     search_dirs: Vec<PathBuf>,
     disabled_ids: Arc<HashSet<String>>,
+    enabled_opt_in_ids: Arc<HashSet<String>>,
     plugins: Arc<Mutex<HashMap<String, ManagedPlugin>>>,
 }
 
@@ -46,14 +47,17 @@ impl PluginHost {
         default_lock_mode: LockMode,
         search_dirs: Vec<PathBuf>,
         disabled_ids: &[String],
+        enabled_opt_in_ids: &[String],
     ) -> Self {
         let disabled_set: HashSet<&str> = disabled_ids.iter().map(String::as_str).collect();
+        let opt_in_set: HashSet<&str> = enabled_opt_in_ids.iter().map(String::as_str).collect();
         let discovered = discover_plugins(&search_dirs);
         let mut map = HashMap::new();
 
         for d in discovered {
             let id = d.manifest.id.clone();
-            let is_disabled = disabled_set.contains(id.as_str());
+            let is_disabled = disabled_set.contains(id.as_str())
+                || (!d.manifest.default_enabled && !opt_in_set.contains(id.as_str()));
             map.insert(
                 id,
                 ManagedPlugin {
@@ -70,6 +74,7 @@ impl PluginHost {
             default_lock_mode,
             search_dirs,
             disabled_ids: Arc::new(disabled_ids.iter().cloned().collect()),
+            enabled_opt_in_ids: Arc::new(enabled_opt_in_ids.iter().cloned().collect()),
             plugins: Arc::new(Mutex::new(map)),
         }
     }
@@ -131,11 +136,13 @@ impl PluginHost {
                 Some(existing) => existing.discovered = d,
                 None => {
                     added.push(id.clone());
+                    let is_disabled = self.disabled_ids.contains(&id)
+                        || (!d.manifest.default_enabled && !self.enabled_opt_in_ids.contains(&id));
                     guard.insert(
                         id.clone(),
                         ManagedPlugin {
                             discovered: d,
-                            disabled: self.disabled_ids.contains(&id),
+                            disabled: is_disabled,
                             provided_layouts: Vec::new(),
                             task: None,
                         },

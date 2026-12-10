@@ -17,7 +17,7 @@ use veil_protocol::{LockMode, MonitorRole, PlatformCapabilitiesDto, PluginState,
 use veil_watchdog::ArmedWatchdog;
 
 fn veil_exe() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_veil"))
+    PathBuf::from(env!("CARGO_BIN_EXE_veil-gui"))
 }
 
 fn plugin_bin(stem: &str) -> PathBuf {
@@ -127,7 +127,13 @@ VEIL_HTTP_TOKEN = "secret-tok"
         PlatformCapabilitiesDto::default(),
     );
 
-    let host = PluginHost::new(hub.clone(), LockMode::Ghost, vec![tmp_root.clone()], &[]);
+    let host = PluginHost::new(
+        hub.clone(),
+        LockMode::Ghost,
+        vec![tmp_root.clone()],
+        &[],
+        &["http-gateway".into()],
+    );
     host.start_all().await;
 
     // Wait for `http-gateway` plugin to start accepting connections on ephemeral port.
@@ -264,7 +270,13 @@ VEIL_HTTP_TOKEN = "secret-tok"
     std::fs::write(gw_dir.join("plugin.toml"), manifest_with_wake)
         .expect("write manifest with display.wake");
 
-    let host2 = PluginHost::new(hub.clone(), LockMode::Ghost, vec![tmp_root.clone()], &[]);
+    let host2 = PluginHost::new(
+        hub.clone(),
+        LockMode::Ghost,
+        vec![tmp_root.clone()],
+        &[],
+        &["http-gateway".into()],
+    );
     host2.start_all().await;
 
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -544,6 +556,7 @@ async fn plugin_host_loads_official_templates_and_keeps_layout_orthogonal_to_bus
         hub.clone(),
         LockMode::Ghost,
         vec![workspace_plugins_dir()],
+        &[],
         &[],
     );
     host.start_all().await;

@@ -1691,6 +1691,11 @@ impl StateHub {
             let mut g = self.inner.write().expect("hub lock");
             let mut changes = 0usize;
 
+            let before_agents = g.agents.len();
+            g.agents
+                .retain(|_, agent| agent.owner_pid.is_none_or(is_pid_alive));
+            changes += before_agents.saturating_sub(g.agents.len());
+
             for agent in g.agents.values_mut() {
                 if agent.status == AgentStatus::Running
                     && let Some(ttl) = agent.ttl_secs
@@ -2136,6 +2141,56 @@ fn normalize_module_list(
     out
 }
 
+/// Check whether an OS process ID is still alive.
+/// Used by `StateHub::sweep_expired()` to immediately prune `AgentReport` cards whose
+/// owning agent process has exited (even before `ttl_secs` elapses).
+fn is_pid_alive(pid: u32) -> bool {
+    if pid <= 1 {
+        return true;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        unsafe extern "system" {
+            fn OpenProcess(
+                desired_access: u32,
+                inherit_handle: i32,
+                process_id: u32,
+            ) -> *mut core::ffi::c_void;
+            fn GetExitCodeProcess(handle: *mut core::ffi::c_void, exit_code: *mut u32) -> i32;
+            fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+            fn GetLastError() -> u32;
+        }
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+        const ERROR_ACCESS_DENIED: u32 = 5;
+
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
+        }
+        let mut code: u32 = 0;
+        let ok = unsafe { GetExitCodeProcess(handle, &mut code) } != 0;
+        unsafe { CloseHandle(handle) };
+        ok && code == STILL_ACTIVE
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let rc = unsafe { kill(pid as i32, 0) };
+        if rc == 0 {
+            return true;
+        }
+        // EPERM (1) means the process exists but belongs to another user.
+        std::io::Error::last_os_error().raw_os_error() == Some(1)
+    }
+    #[cfg(not(any(target_os = "windows", unix)))]
+    {
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2219,6 +2274,7 @@ mod tests {
             step: Some("Compiling".into()),
             tags: vec![],
             ttl_secs: Some(60),
+            owner_pid: None,
             pinned: false,
             started_at: Utc::now(),
             updated_at: Utc::now(),
@@ -2233,6 +2289,7 @@ mod tests {
             step: Some("Confirm prod release".into()),
             tags: vec![],
             ttl_secs: None,
+            owner_pid: None,
             pinned: false,
             started_at: Utc::now(),
             updated_at: Utc::now(),
@@ -2573,6 +2630,7 @@ mod tests {
             step: None,
             tags: vec![],
             ttl_secs: Some(120),
+            owner_pid: None,
             pinned: false,
             started_at: t0,
             updated_at: t0,

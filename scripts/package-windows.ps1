@@ -51,9 +51,10 @@ if (Test-Path $stage) {
 }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
-# Core microkernel binary at bundle root
+# Core CLI + GUI daemon binaries at bundle root
 $releaseDir = Join-Path $RepoRoot "target\release"
 Copy-Item (Join-Path $releaseDir "veil.exe") $stage
+Copy-Item (Join-Path $releaseDir "veil-gui.exe") $stage
 
 # Self-contained official plugin bundles under plugins/<id>/
 $bundledPlugins = @(

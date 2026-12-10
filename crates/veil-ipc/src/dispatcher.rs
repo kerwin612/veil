@@ -306,6 +306,27 @@ pub fn dispatch_request(
             });
             IpcResponse::ok(format!("capture scheduled ({})", surface.as_str()))
         }
+        IpcRequest::Batch { requests } => {
+            const MAX_BATCH: usize = 32;
+            if requests.len() > MAX_BATCH {
+                return IpcResponse::error(
+                    "batch_too_large",
+                    format!("batch exceeds maximum size of {MAX_BATCH} requests"),
+                );
+            }
+            let mut results = Vec::with_capacity(requests.len());
+            for inner in requests {
+                if matches!(inner, IpcRequest::Batch { .. }) {
+                    results.push(IpcResponse::error(
+                        "nested_batch",
+                        "nested batch requests are not allowed",
+                    ));
+                } else {
+                    results.push(dispatch_request(inner, hub, default_lock_mode));
+                }
+            }
+            IpcResponse::Batch { results }
+        }
         IpcRequest::Shutdown => {
             hub.emit(HubEvent::ShutdownRequested);
             IpcResponse::ok("shutdown requested")

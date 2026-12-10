@@ -33,6 +33,17 @@ pub fn endpoint_path(pipe_name: &str) -> String {
     {
         if pipe_name.starts_with('/') {
             pipe_name.to_string()
+        } else if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR")
+            && !xdg.trim().is_empty()
+        {
+            format!("{}/veil/{pipe_name}.sock", xdg.trim_end_matches('/'))
+        } else if let Ok(home) = std::env::var("HOME")
+            && !home.trim().is_empty()
+        {
+            format!(
+                "{}/.cache/veil/{pipe_name}.sock",
+                home.trim_end_matches('/')
+            )
         } else {
             format!("/tmp/{pipe_name}.sock")
         }
@@ -117,6 +128,7 @@ async fn serve_windows_named_pipe(
     let path = endpoint_path(&pipe_name);
     let mut server = ServerOptions::new()
         .first_pipe_instance(true)
+        .reject_remote_clients(true)
         .create(&path)?;
 
     info!(endpoint = %path, "Veil Windows Named Pipe IPC server listening");
@@ -125,7 +137,9 @@ async fn serve_windows_named_pipe(
         server.connect().await?;
         let connected = server;
         // Prepare next instance immediately so concurrent CLI/Agent calls never wait.
-        server = ServerOptions::new().create(&path)?;
+        server = ServerOptions::new()
+            .reject_remote_clients(true)
+            .create(&path)?;
 
         let hub = hub.clone();
         let token = auth_token.clone();
@@ -162,11 +176,20 @@ async fn serve_unix_socket(
     default_lock_mode: LockMode,
     auth_token: Option<String>,
 ) -> Result<(), IpcError> {
+    use std::os::unix::fs::PermissionsExt;
     use tokio::net::UnixListener;
 
     let path = endpoint_path(&pipe_name);
+    if let Some(parent) = std::path::Path::new(&path).parent()
+        && !parent.as_os_str().is_empty()
+        && parent != std::path::Path::new("/tmp")
+    {
+        std::fs::create_dir_all(parent)?;
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+    }
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     info!(endpoint = %path, "Veil Unix Domain Socket IPC server listening");
 
     loop {
@@ -237,6 +260,7 @@ mod tests {
             step: Some("Running checks".into()),
             tags: vec![],
             ttl_secs: Some(60),
+            owner_pid: None,
             pinned: false,
             started_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),

@@ -345,11 +345,11 @@ fn main() {
         }
 
         // Query Bus to see which coding agents already have live push-reported telemetry.
-        let active_push_sources = active_push_agent_sources(&client);
+        let (active_push_sources, active_push_pids) = active_push_agents(&client);
 
         sys.refresh_processes(ProcessesToUpdate::All, true);
         #[allow(unused_mut)]
-        let mut discovered = scan_processes(&sys, &active_push_sources);
+        let mut discovered = scan_processes(&sys, &active_push_sources, &active_push_pids);
 
         #[cfg(target_os = "windows")]
         {
@@ -409,12 +409,14 @@ fn main() {
     }
 }
 
-/// Collect `source` identifiers of non-radar agents actively reporting onto `std/agents`
-/// so passive PID scanning automatically yields to richer Agent-side hook integrations.
-fn active_push_agent_sources(client: &VeilPluginClient) -> HashSet<String> {
+/// Collect `source` identifiers and `owner_pid`s of non-radar agents actively reporting onto
+/// `std/agents` so passive PID scanning automatically yields to richer Agent-side hook integrations
+/// (both by explicit PID ownership and by source slug, without needing a hardcoded vendor list).
+fn active_push_agents(client: &VeilPluginClient) -> (HashSet<String>, HashSet<u32>) {
     let mut sources = HashSet::new();
+    let mut pids = HashSet::new();
     let Ok(snap) = client.get_snapshot(Duration::from_millis(300)) else {
-        return sources;
+        return (sources, pids);
     };
     for agent in snap.agents {
         if agent.id.starts_with("radar:") || agent.status == AgentStatus::Stale {
@@ -423,8 +425,11 @@ fn active_push_agent_sources(client: &VeilPluginClient) -> HashSet<String> {
         if let Some(src) = agent.source {
             sources.insert(src.to_ascii_lowercase());
         }
+        if let Some(pid) = agent.owner_pid {
+            pids.insert(pid);
+        }
     }
-    sources
+    (sources, pids)
 }
 
 fn path_basename_lower(token: &str) -> String {
@@ -485,10 +490,11 @@ fn match_signature(
 
     for sig in SIGNATURES {
         // Auto-yield when a richer push hook is already reporting for this agent.
-        if sig
-            .push_sources
-            .iter()
-            .any(|&src| active_push_sources.contains(src))
+        if active_push_sources.contains(sig.key)
+            || sig
+                .push_sources
+                .iter()
+                .any(|&src| active_push_sources.contains(src))
         {
             continue;
         }
@@ -515,13 +521,15 @@ fn match_signature(
 fn scan_processes(
     sys: &System,
     active_push_sources: &HashSet<String>,
+    active_push_pids: &HashSet<u32>,
 ) -> HashMap<String, AgentReport> {
     let mut grouped: HashMap<&'static str, (&'static AgentSignature, usize, u64, f32)> =
         HashMap::new();
     let self_pid = std::process::id();
 
     for (pid, proc_) in sys.processes() {
-        if pid.as_u32() == self_pid {
+        let raw_pid = pid.as_u32();
+        if raw_pid == self_pid || active_push_pids.contains(&raw_pid) {
             continue;
         }
         let name = proc_.name().to_string_lossy().to_string();
@@ -557,6 +565,7 @@ fn scan_processes(
                 step: Some(step),
                 tags: sig.tags.iter().map(|s| (*s).to_string()).collect(),
                 ttl_secs: Some(30),
+                owner_pid: None,
                 pinned: false,
                 started_at: Utc::now(),
                 updated_at: Utc::now(),
@@ -697,6 +706,7 @@ fn scan_linux_rows_for_distro(
                 step: Some(step),
                 tags,
                 ttl_secs: Some(30),
+                owner_pid: None,
                 pinned: false,
                 started_at: Utc::now(),
                 updated_at: Utc::now(),

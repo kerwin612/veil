@@ -203,6 +203,26 @@ pub fn authorize_plugin_request(
                 );
             }
         }
+        IpcRequest::Batch { requests } => {
+            const MAX_BATCH: usize = 32;
+            if requests.len() > MAX_BATCH {
+                return deny(
+                    "batch_too_large",
+                    format!("batch exceeds maximum size of {MAX_BATCH} requests"),
+                );
+            }
+            let mut authorized = Vec::with_capacity(requests.len());
+            for inner in requests.drain(..) {
+                if matches!(inner, IpcRequest::Batch { .. }) {
+                    return deny(
+                        "nested_batch",
+                        "nested batch requests are not allowed".into(),
+                    );
+                }
+                authorized.push(authorize_plugin_request(plugin_id, granted, inner)?);
+            }
+            *requests = authorized;
+        }
     }
 
     Ok(req)

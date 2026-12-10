@@ -1885,13 +1885,17 @@ impl VeilDaemon {
             ManagerAction::PluginAction { id, action } => {
                 match action {
                     PluginActionKind::Disable => {
+                        self.config.plugins.enabled_opt_in.retain(|x| x != &id);
                         if !self.config.plugins.disabled.contains(&id) {
                             self.config.plugins.disabled.push(id.clone());
-                            let _ = self.config.save(&self.config_path);
                         }
+                        let _ = self.config.save(&self.config_path);
                     }
                     PluginActionKind::Enable => {
                         self.config.plugins.disabled.retain(|x| x != &id);
+                        if !self.config.plugins.enabled_opt_in.contains(&id) {
+                            self.config.plugins.enabled_opt_in.push(id.clone());
+                        }
                         let _ = self.config.save(&self.config_path);
                     }
                     PluginActionKind::Restart => {}
@@ -3521,9 +3525,27 @@ impl VeilDaemon {
                 self.refresh_cached_state();
                 Task::none()
             }
-            HubEvent::PluginActionRequested { .. } | HubEvent::PluginUiAction { .. } => {
+            HubEvent::PluginActionRequested { id, action } => {
+                match action {
+                    PluginActionKind::Disable => {
+                        self.config.plugins.enabled_opt_in.retain(|x| x != &id);
+                        if !self.config.plugins.disabled.contains(&id) {
+                            self.config.plugins.disabled.push(id);
+                        }
+                        let _ = self.config.save(&self.config_path);
+                    }
+                    PluginActionKind::Enable => {
+                        self.config.plugins.disabled.retain(|x| x != &id);
+                        if !self.config.plugins.enabled_opt_in.contains(&id) {
+                            self.config.plugins.enabled_opt_in.push(id);
+                        }
+                        let _ = self.config.save(&self.config_path);
+                    }
+                    PluginActionKind::Restart => {}
+                }
                 Task::none()
             }
+            HubEvent::PluginUiAction { .. } => Task::none(),
             HubEvent::ConfigReloadRequested => self.reload_config(),
             HubEvent::CaptureSurfaceRequested {
                 capture_id,
@@ -5281,6 +5303,7 @@ fn seed_demo_data(hub: &StateHub) {
         step: Some("Running integration test suite (41/57 passed)...".into()),
         tags: vec!["rust".into(), "backend".into()],
         ttl_secs: Some(300),
+        owner_pid: None,
         pinned: true,
         started_at: Utc::now(),
         updated_at: Utc::now(),
@@ -5294,6 +5317,7 @@ fn seed_demo_data(hub: &StateHub) {
         step: Some("Checkout modal ready — waiting for human confirmation".into()),
         tags: vec!["gui".into(), "qa".into()],
         ttl_secs: Some(300),
+        owner_pid: None,
         pinned: false,
         started_at: Utc::now(),
         updated_at: Utc::now(),
@@ -5307,6 +5331,7 @@ fn seed_demo_data(hub: &StateHub) {
         step: Some("Indexed 14,820 chunks in 38s".into()),
         tags: vec!["rag".into()],
         ttl_secs: Some(300),
+        owner_pid: None,
         pinned: false,
         started_at: Utc::now(),
         updated_at: Utc::now(),

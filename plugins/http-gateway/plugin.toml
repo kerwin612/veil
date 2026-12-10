@@ -1,12 +1,13 @@
 id = "http-gateway"
 name = "HTTP Telemetry Gateway"
 version = "0.1.0"
-description = "Loopback HTTP/1.1 bridge (127.0.0.1:17420) forwarding external Agent hooks (Claude Code, Gemini CLI, Cursor, OpenCode, Codex) into Veil's Bus with strict bus.publish + rate-limited display.wake least-privilege isolation."
+description = "Optional loopback HTTP/1.1 bridge (127.0.0.1:17420) for WSL2/Docker/curl/HTTP Agent integrations. Disabled by default — local hooks use `veil hook` over native OS IPC with zero open ports."
 author = "Veil Official"
 permissions = ["bus.publish", "display.wake"]
 optional_permissions = ["panel.control", "panel.manage"]
 entry = "veil-plugin-http-gateway"
 auto_restart = true
+default_enabled = false
 
 [env]
 VEIL_HTTP_BIND = "127.0.0.1:17420"

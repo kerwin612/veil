@@ -1888,6 +1888,7 @@ mod tests {
             step: None,
             tags: vec![],
             ttl_secs: None,
+            owner_pid: None,
             pinned: false,
             started_at: now_utc,
             updated_at: now_utc,
