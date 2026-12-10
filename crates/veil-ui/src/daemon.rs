@@ -5,8 +5,8 @@
 //!   persisted multi-monitor-clamped bounds, and live opacity updates
 
 use crate::design::{
-    ButtonTone, FONT_BOLD, FONT_SEMIBOLD, Palette, badge, build_app_icon_rgba, hairline,
-    status_dot, styled_button, styled_submit_input, to_color, veil_logo, with_alpha,
+    ButtonTone, FONT_BOLD, FONT_SEMIBOLD, Palette, badge, build_app_icon_rgba, close_icon,
+    hairline, status_dot, styled_button, styled_submit_input, to_color, veil_logo, with_alpha,
 };
 use crate::manager::{
     LockMonitorTarget, ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, ScopeField,
@@ -1624,11 +1624,13 @@ impl VeilDaemon {
                         let dismiss_pid = instance_id
                             .clone()
                             .unwrap_or_else(|| surface.as_str().to_string());
+                        // Vector `×`, the same icon every other close button uses: a font `×` glyph
+                        // sits on the font's math axis, so its ink drifts below the button box.
                         let close_btn = button(
-                            text("×")
-                                .size(13)
-                                .font(FONT_SEMIBOLD)
-                                .line_height(text::LineHeight::Relative(1.0))
+                            container(close_icon(pal.text_muted, 9.0))
+                                .width(Length::Fixed(13.0))
+                                .height(Length::Fixed(13.0))
+                                .align_x(iced::alignment::Horizontal::Center)
                                 .align_y(iced::alignment::Vertical::Center),
                         )
                         .padding(Padding::from([2, 6]))
@@ -1643,7 +1645,7 @@ impl VeilDaemon {
                                     }
                                     .into(),
                                 ),
-                                text_color: if hovered { pal.danger } else { pal.text_muted },
+                                text_color: pal.text_muted,
                                 border: Border {
                                     color: Color::TRANSPARENT,
                                     width: 0.0,
