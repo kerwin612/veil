@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "name": "veil-telemetry",
+  "displayName": "Veil Telemetry",
+  "version": "0.1.0",
+  "description": "Official Veil telemetry plugin for MiniMax Code - streams live session status, tool calls, permission approval alerts, subagent activity, context compaction, and turn completions to Veil over native local IPC (no Node.js, no open port).",
+  "author": "Veil Contributors",
+  "icon": "icon.png",
+  "category": "Code",
+  "exampleQueries": [
+    "Stream my MiniMax Code session status to Veil.",
+    "Show this session's tool calls and approval prompts on the Veil lock screen."
+  ],
+  "apps": [],
+  "mcpServers": [],
+  "skills": [
+    "skills/veil/SKILL.md"
+  ],
+  "hooks": [
+    "hooks/hooks.json"
+  ]
+}
