@@ -4,6 +4,16 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-10
+
+### Improved
+- **Temporary Panel Header Bar & Live Countdown (`crates/veil-ui/src/daemon.rs`)**:
+  - Replaced the floating corner `×` overlay with a slim non-overlapping top header bar showing `TEMP · <countdown>` (updated live every second) and a clean hover-tinted `×` button when not click-through.
+- **Cleaner System Tray Menu (`crates/veil-ui/src/tray.rs`)**:
+  - Removed redundant per-panel `Hide [Temp]` entries from the tray menu: Show/Hide toggles now apply exclusively to user-persisted panels, while temporary panels have a single clean **`Dismiss Temporary Panels (N)`** action across Windows, macOS, and Ubuntu Linux.
+- **Shared Agent Skill Guidance (`integrations/skills/veil/SKILL.md` & bundled plugin skills)**:
+  - Documented `veil panel push` / `veil panel clear` and added a restrained guideline for pushing a 45–90s temporary countdown panel when long-running autonomous tasks finish or human feedback/approval is needed (reusing one stable ID per agent and never spamming short Q&A).
+
 ## [0.8.4] - 2026-12-10
 
 ### Added — Platform-Level Ephemeral vs. User Panel Ownership & Unified Dismiss

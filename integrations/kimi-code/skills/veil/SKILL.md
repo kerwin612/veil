@@ -287,7 +287,7 @@ Add `entry` (a compiled `.exe`/binary, or script wrapper) and `permissions = ["b
 
 - **Locate, inspect & mutate config**: `veil config path` · `veil config show` · `veil config set <section.key> <value>` (schema-validated scalar update + automatic live reload) · `veil config reload` · `veil config export-theme obsidian|aurora|amber|daylight`
 - **Manage Lock Screen, Panels, layouts & modules**:
-  - `veil panel list|add|show|hide|z-order|remove` — create and control multi-instance unlocked Panels with orthogonal `base_z` (`topmost`|`normal`|`bottom`), `visibility` (`manual`|`always`|`on_activity`), declarative `promote_on` triggers, and per-module `ModuleScope` filters (`--scope-namespace`, `--scope-key`, `--scope-agent-id`, `--scope-agent-source`, `--scope-agent-tag`, `--scope-widget`).
+  - `veil panel list|add|push|clear|show|hide|z-order|remove` — create and control multi-instance unlocked Panels (`add` persists to `config.toml`; `push` creates a runtime-only temporary countdown panel with automatic top-bar TTL & `×` dismiss button; `clear` dismisses all temporary panels without touching user panels). Supports orthogonal `base_z` (`topmost`|`normal`|`bottom`), `visibility` (`manual`|`always`|`on_activity`), declarative `promote_on` triggers, and per-module `ModuleScope` filters (`--scope-namespace`, `--scope-key`, `--scope-agent-id`, `--scope-agent-source`, `--scope-agent-tag`, `--scope-widget`).
   - `veil layout list` · `veil layout use lock <layout_id> [--role primary|secondary|all]`
   - `veil module list [--json]` — list every registered composable module ID (`builtin:*` & `<plugin>:<id>`). Unknown module IDs in `config.toml` emit a warning on reload instead of failing silently.
   - `veil plugin list|enable|disable|restart|grant|revoke|dir` (also shows each plugin's declarative GUI `controls` and opt-in `optional_permissions` grants) · `veil awake on|off` · `veil doctor`
@@ -317,5 +317,13 @@ Add `entry` (a compiled `.exe`/binary, or script wrapper) and `permissions = ["b
 ## 5. Agent Etiquette & Security Red Lines
 
 1. **Always set sensible `ttl_secs`** (e.g. `180`–`600` for temporary spotlights/terminal streams) and reuse your own stable key (e.g. `claude`, `codex`, `antigravity`) so you update cleanly instead of spamming.
-2. **Never overwrite `custom/notice/owner`** — that key belongs to the human user. Always post agent notes on `custom/notice/<agent-name>`.
-3. **Respect Veil's security boundary**: Plugins and HTTP Gateway clients hold least-privilege permissions only — privileged kernel operations (`unlock`, `lock`, `shutdown`, password management, screen capture, raw keystrokes) are strictly forbidden and enforced by the microkernel.
+2. **Use `veil panel push` for high-signal temporary countdown popups (never spam short Q&A)**:
+   - **DO push a 45–90s temporary panel** when (a) a **long-running / multi-step autonomous task finishes** (e.g., build, test suite, refactor, release) or (b) you are **blocked waiting for human feedback / approval / decision**:
+     ```bash
+     veil panel push <agent>-alert --title "<Short Result or Action Needed>" --z-order topmost --visibility always --click-through false --ttl 60 --width 420 --height 240 --module builtin:agents --module builtin:stage
+     ```
+     Veil automatically renders a slim `TEMP · <countdown>` header and a one-click `×` dismiss button (plus tray `Dismiss Temporary Panels`), and never writes to `config.toml`.
+   - **DO NOT push a panel** for quick back-and-forth chat turns or trivial edits — let passive hooks / `custom/stage` update quietly instead.
+   - **Reuse one stable ID per agent** (e.g., `claude-alert`, `mcode-alert`, `codex-alert`) so new alerts cleanly replace the previous card instead of stacking popups.
+3. **Never overwrite `custom/notice/owner`** — that key belongs to the human user. Always post agent notes on `custom/notice/<agent-name>`.
+4. **Respect Veil's security boundary**: Plugins and HTTP Gateway clients hold least-privilege permissions only — privileged kernel operations (`unlock`, `lock`, `shutdown`, password management, screen capture, raw keystrokes) are strictly forbidden and enforced by the microkernel.

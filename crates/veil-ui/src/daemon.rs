@@ -1588,61 +1588,99 @@ impl VeilDaemon {
                         .into()
                 } else if *surface == SurfaceKind::Panel
                     && self.capturing_window != Some(window_id)
-                    && panel_dto.is_some_and(|p| p.spec.ephemeral && !p.spec.click_through)
+                    && let Some(p) = panel_dto
+                    && p.spec.ephemeral
                 {
                     let pal = Palette::from_theme(&self.theme);
-                    let dismiss_pid = instance_id
-                        .clone()
-                        .unwrap_or_else(|| surface.as_str().to_string());
-                    let close_btn = button(
-                        text("×")
-                            .size(13)
-                            .font(FONT_SEMIBOLD)
-                            .line_height(text::LineHeight::Relative(1.0))
-                            .align_y(iced::alignment::Vertical::Center)
-                            .color(pal.text_secondary),
-                    )
-                    .padding(Padding::from([2, 7]))
-                    .style(move |_, status| {
-                        let hovered = matches!(status, button::Status::Hovered);
-                        button::Style {
-                            background: Some(
-                                if hovered {
-                                    with_alpha(pal.danger, 0.85)
-                                } else {
-                                    with_alpha(pal.surface, 0.78)
-                                }
-                                .into(),
-                            ),
-                            text_color: if hovered {
-                                Color::WHITE
-                            } else {
-                                pal.text_secondary
-                            },
-                            border: Border {
-                                color: if hovered {
-                                    pal.danger
-                                } else {
-                                    pal.border_subtle
+                    let ttl_label = match p.ttl_remaining_secs {
+                        Some(secs) if secs >= 60 => format!("{}m {:02}s", secs / 60, secs % 60),
+                        Some(secs) => format!("{secs}s"),
+                        None => "TEMP".to_string(),
+                    };
+                    let mut bar = iced::widget::Row::new()
+                        .spacing(6)
+                        .align_y(Alignment::Center)
+                        .width(Length::Fill)
+                        .push(status_dot(pal.warn, 6.0))
+                        .push(
+                            text("TEMP")
+                                .size(10)
+                                .font(FONT_SEMIBOLD)
+                                .line_height(text::LineHeight::Relative(1.0))
+                                .align_y(iced::alignment::Vertical::Center)
+                                .color(pal.warn),
+                        )
+                        .push(
+                            text(format!("· {ttl_label}"))
+                                .size(10)
+                                .font(crate::design::FONT_MONO)
+                                .line_height(text::LineHeight::Relative(1.0))
+                                .align_y(iced::alignment::Vertical::Center)
+                                .color(pal.text_muted),
+                        )
+                        .push(space().width(Length::Fill));
+
+                    if !p.spec.click_through {
+                        let dismiss_pid = instance_id
+                            .clone()
+                            .unwrap_or_else(|| surface.as_str().to_string());
+                        let close_btn = button(
+                            text("×")
+                                .size(13)
+                                .font(FONT_SEMIBOLD)
+                                .line_height(text::LineHeight::Relative(1.0))
+                                .align_y(iced::alignment::Vertical::Center),
+                        )
+                        .padding(Padding::from([2, 6]))
+                        .style(move |_, status| {
+                            let hovered = matches!(status, button::Status::Hovered);
+                            button::Style {
+                                background: Some(
+                                    if hovered {
+                                        with_alpha(pal.danger, 0.22)
+                                    } else {
+                                        Color::TRANSPARENT
+                                    }
+                                    .into(),
+                                ),
+                                text_color: if hovered { pal.danger } else { pal.text_muted },
+                                border: Border {
+                                    color: Color::TRANSPARENT,
+                                    width: 0.0,
+                                    radius: 5.0.into(),
                                 },
+                                ..Default::default()
+                            }
+                        })
+                        .on_press(Message::DismissEphemeralPanel(dismiss_pid));
+                        bar = bar.push(close_btn);
+                    }
+
+                    let header_bar = container(bar)
+                        .padding(Padding::from([4, 10]))
+                        .width(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(pal.elevated.into()),
+                            border: Border {
+                                color: pal.border_subtle,
                                 width: 1.0,
-                                radius: 999.0.into(),
+                                radius: iced::border::Radius {
+                                    top_left: 8.0,
+                                    top_right: 8.0,
+                                    bottom_right: 0.0,
+                                    bottom_left: 0.0,
+                                },
                             },
                             ..Default::default()
-                        }
-                    })
-                    .on_press(Message::DismissEphemeralPanel(dismiss_pid));
+                        });
 
-                    let close_overlay = container(close_btn)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .align_x(Alignment::End)
-                        .align_y(Alignment::Start)
-                        .padding(6);
-                    stack![body, close_overlay]
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .into()
+                    column![
+                        header_bar,
+                        container(body).width(Length::Fill).height(Length::Fill),
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
                 } else {
                     body
                 }

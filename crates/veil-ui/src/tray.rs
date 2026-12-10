@@ -237,25 +237,25 @@ fn build_tray_menu(
     let mut panel_toggles = Vec::new();
     let mut toggle_all_panels = None;
     let mut dismiss_ephemeral = None;
+    let user_panels: Vec<&PanelMenuSnapshot> = panels.iter().filter(|p| !p.ephemeral).collect();
     let ephemeral_count = panels.iter().filter(|p| p.ephemeral).count();
-    if panels.is_empty() {
+    if user_panels.is_empty() && ephemeral_count == 0 {
         let empty_item = MenuItem::new("No Panels Configured", false, None);
         let _ = menu.append(&empty_item);
     } else {
-        for p in panels {
+        for p in &user_panels {
             let verb = if p.visible { "Hide" } else { "Show" };
             let title = escape_menu_label(&p.title);
-            let tag = if p.ephemeral { "[Temp] " } else { "" };
             let label = match p.hotkey.as_deref() {
-                Some(hk) if !hk.is_empty() => format!("{verb} {tag}{title} ({hk})"),
-                _ => format!("{verb} {tag}{title}"),
+                Some(hk) if !hk.is_empty() => format!("{verb} {title} ({hk})"),
+                _ => format!("{verb} {title}"),
             };
             let item = MenuItem::new(label, true, None);
             panel_toggles.push((item.id().clone(), p.id.clone()));
             let _ = menu.append(&item);
         }
-        if panels.len() > 1 {
-            let any_visible = panels.iter().any(|p| p.visible);
+        if user_panels.len() > 1 {
+            let any_visible = user_panels.iter().any(|p| p.visible);
             let all_label = if any_visible {
                 "Hide All Panels"
             } else {
@@ -854,7 +854,10 @@ impl ksni::Tray for LinuxVeilTray {
             ksni::MenuItem::Separator,
         ];
 
-        if self.panels.is_empty() {
+        let user_panels: Vec<&PanelMenuSnapshot> =
+            self.panels.iter().filter(|p| !p.ephemeral).collect();
+        let ephemeral_count = self.panels.iter().filter(|p| p.ephemeral).count();
+        if user_panels.is_empty() && ephemeral_count == 0 {
             items.push(
                 StandardItem {
                     label: "No Panels Configured".into(),
@@ -864,12 +867,11 @@ impl ksni::Tray for LinuxVeilTray {
                 .into(),
             );
         } else {
-            for p in &self.panels {
+            for p in &user_panels {
                 let verb = if p.visible { "Hide" } else { "Show" };
-                let tag = if p.ephemeral { "[Temp] " } else { "" };
                 let label = match p.hotkey.as_deref() {
-                    Some(hk) if !hk.is_empty() => format!("{verb} {tag}{} ({hk})", p.title),
-                    _ => format!("{verb} {tag}{}", p.title),
+                    Some(hk) if !hk.is_empty() => format!("{verb} {} ({hk})", p.title),
+                    _ => format!("{verb} {}", p.title),
                 };
                 let pid = p.id.clone();
                 items.push(
@@ -883,8 +885,8 @@ impl ksni::Tray for LinuxVeilTray {
                     .into(),
                 );
             }
-            if self.panels.len() > 1 {
-                let any_visible = self.panels.iter().any(|p| p.visible);
+            if user_panels.len() > 1 {
+                let any_visible = user_panels.iter().any(|p| p.visible);
                 items.push(
                     StandardItem {
                         label: if any_visible {
@@ -900,7 +902,6 @@ impl ksni::Tray for LinuxVeilTray {
                     .into(),
                 );
             }
-            let ephemeral_count = self.panels.iter().filter(|p| p.ephemeral).count();
             if ephemeral_count > 0 {
                 items.push(
                     StandardItem {
