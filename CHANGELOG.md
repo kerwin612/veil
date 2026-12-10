@@ -4,6 +4,19 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-10
+
+### Added — Platform-Level Ephemeral vs. User Panel Ownership & Unified Dismiss
+- **Two Clear Panel Lifetimes (`crates/veil-core`, `veil-protocol`, `veil-ipc`, `veil-ui`, `veil`)**:
+  - Clearly distinguished **User Panels** (`ephemeral = false`, persisted in `config.toml`) from **Temporary / AI-pushed Panels** (`ephemeral = true`, runtime-only, optional TTL).
+  - Added `IpcRequest::ClearEphemeralPanels` and `StateHub::clear_ephemeral_panels()` to dismiss all temporary panels in one operation without ever touching user-persisted panels.
+- **Unified Platform Dismiss Entry Points**:
+  - **Window-level `×` button**: Non-click-through temporary panels automatically receive a subtle platform-owned top-right `×` close button (user-persisted panels remain clean so they aren't accidentally dismissed).
+  - **System Tray (Windows / macOS / Ubuntu Linux)**: Temporary panels are tagged `[Temp]` and a **`Dismiss Temporary Panels (N)`** action appears automatically whenever any temporary panel is active.
+  - **Control Center (`Surfaces -> Panels`)**: Temporary panels display a `TEMP` badge, a header **`Dismiss Temporary (N)`** bulk-dismiss button, and a one-click **`Save as User Panel`** action to promote a temporary panel into `config.toml`.
+- **CLI (`veil panel push` & `veil panel clear`)**:
+  - Added `veil panel push` (always `ephemeral = true`, defaults to 300s TTL, never writes to `config.toml`) and `veil panel clear` (dismisses all temporary panels), plus `[USER]` / `[TEMP]` tags in `veil panel list`.
+
 ## [0.8.3] - 2026-12-10
 
 ### Fixed

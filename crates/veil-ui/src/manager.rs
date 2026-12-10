@@ -113,6 +113,8 @@ pub enum ManagerAction {
     OpenPanelSettings(Option<String>),
     CreatePanel,
     DeletePanel(String),
+    DismissAllEphemeralPanels,
+    PersistEphemeralPanel(String),
     PanelTitleChanged(String),
     SavePanelTitle(String),
     TogglePanelEnabled(String, bool),
@@ -1883,50 +1885,53 @@ fn render_surface_panels_tab<'a>(
             pal.text_muted
         };
         let pid = p.spec.id.clone();
+        let mut pill_row = row![
+            status_dot(dot_color, 7.0),
+            text(p.spec.title.as_str())
+                .size(12)
+                .font(if active { FONT_SEMIBOLD } else { FONT_UI })
+                .line_height(text::LineHeight::Relative(1.15))
+                .align_y(iced::alignment::Vertical::Center)
+                .color(if active { pal.text } else { pal.text_secondary })
+                .wrapping(text::Wrapping::None),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+        if p.spec.ephemeral {
+            pill_row = pill_row.push(badge("TEMP", pal.warn));
+        }
         selector_row = selector_row.push(
-            button(
-                row![
-                    status_dot(dot_color, 7.0),
-                    text(p.spec.title.as_str())
-                        .size(12)
-                        .font(if active { FONT_SEMIBOLD } else { FONT_UI })
-                        .line_height(text::LineHeight::Relative(1.15))
-                        .align_y(iced::alignment::Vertical::Center)
-                        .color(if active { pal.text } else { pal.text_secondary })
-                        .wrapping(text::Wrapping::None),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([7, 12]))
-            .style(move |_t, status| {
-                let bg = if active {
-                    with_alpha(pal.accent, 0.22)
-                } else if matches!(status, button::Status::Hovered) {
-                    pal.elevated
-                } else {
-                    pal.input_bg
-                };
-                button::Style {
-                    background: Some(bg.into()),
-                    text_color: pal.text,
-                    border: Border {
-                        color: if active {
-                            with_alpha(pal.accent, 0.65)
-                        } else {
-                            pal.border_subtle
+            button(pill_row)
+                .padding(Padding::from([7, 12]))
+                .style(move |_t, status| {
+                    let bg = if active {
+                        with_alpha(pal.accent, 0.22)
+                    } else if matches!(status, button::Status::Hovered) {
+                        pal.elevated
+                    } else {
+                        pal.input_bg
+                    };
+                    button::Style {
+                        background: Some(bg.into()),
+                        text_color: pal.text,
+                        border: Border {
+                            color: if active {
+                                with_alpha(pal.accent, 0.65)
+                            } else {
+                                pal.border_subtle
+                            },
+                            width: 1.0,
+                            radius: 8.0.into(),
                         },
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(ManagerAction::SelectPanel(pid)),
+                        ..Default::default()
+                    }
+                })
+                .on_press(ManagerAction::SelectPanel(pid)),
         );
     }
 
-    let create_row = row![
+    let ephemeral_count = data.panels.iter().filter(|p| p.spec.ephemeral).count();
+    let mut create_row = row![
         text(format!(
             "PANEL INSTANCES ({} / {})",
             data.panels.len(),
@@ -1936,16 +1941,24 @@ fn render_surface_panels_tab<'a>(
         .font(FONT_SEMIBOLD)
         .color(pal.text_muted),
         space().width(Length::Fill),
-        styled_button(
-            "+ New Panel",
-            ButtonTone::Primary,
-            pal,
-            ManagerAction::CreatePanel,
-        ),
     ]
     .spacing(8)
     .align_y(Alignment::Center)
     .width(Length::Fill);
+    if ephemeral_count > 0 {
+        create_row = create_row.push(styled_button(
+            format!("Dismiss Temporary ({ephemeral_count})"),
+            ButtonTone::Danger,
+            pal,
+            ManagerAction::DismissAllEphemeralPanels,
+        ));
+    }
+    create_row = create_row.push(styled_button(
+        "+ New Panel",
+        ButtonTone::Primary,
+        pal,
+        ManagerAction::CreatePanel,
+    ));
 
     let selector_card = card(
         column![
@@ -2045,11 +2058,19 @@ fn render_surface_panels_tab<'a>(
             pal,
             ManagerAction::CapturePanel(pid_cap),
         ));
-    if data.panels.len() > 1 {
+    if spec.ephemeral {
+        action_btns = action_btns.push(styled_button(
+            "Save as User Panel",
+            ButtonTone::Tinted(pal.success),
+            pal,
+            ManagerAction::PersistEphemeralPanel(pid.clone()),
+        ));
+    }
+    if spec.ephemeral || data.panels.len() > 1 {
         action_btns = action_btns
             .push(space().width(Length::Fill))
             .push(styled_button(
-                "Delete",
+                if spec.ephemeral { "Dismiss" } else { "Delete" },
                 ButtonTone::Danger,
                 pal,
                 ManagerAction::DeletePanel(pid_del),

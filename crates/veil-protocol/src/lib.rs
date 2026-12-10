@@ -381,6 +381,8 @@ pub enum IpcRequest {
     RemovePanel {
         id: String,
     },
+    /// Dismiss all ephemeral (one-off / AI-pushed) Panels without touching user-persisted Panels.
+    ClearEphemeralPanels,
     /// Dynamically show/hide, re-layer (`topmost`/`normal`/`bottom`), or move/resize an existing Panel
     /// (local IPC or user-granted `panel.control` on plugin-controllable panels).
     ControlPanel {

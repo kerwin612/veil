@@ -391,8 +391,12 @@ enum PanelAction {
         #[arg(long)]
         json: bool,
     },
-    /// Create or update an unlocked Panel instance.
+    /// Create or update a user-persisted unlocked Panel instance (saved to config.toml unless `--ephemeral`/`--ttl` is set).
     Add(Box<PanelAddArgs>),
+    /// Push a one-off ephemeral Panel (runtime-only, never saved to config.toml; defaults to 300s TTL if `--ttl` is omitted).
+    Push(Box<PanelAddArgs>),
+    /// Dismiss all ephemeral (one-off / AI-pushed) Panels without touching user-persisted Panels.
+    Clear,
     /// Remove a Panel instance by ID.
     Remove { id: String },
     /// Show / enable a Panel instance.
@@ -1670,9 +1674,11 @@ async fn run_cli_command(
                                     tag
                                 })
                                 .collect();
+                            let kind = if p.spec.ephemeral { "TEMP" } else { "USER" };
                             println!(
-                                "{:<16} [{:<7}] z={:<7} vis={:<11} {}x{} · {} · modules=[{}]",
+                                "{:<16} [{:<4}] [{:<7}] z={:<7} vis={:<11} {}x{} · {} · modules=[{}]",
                                 p.spec.id,
+                                kind,
                                 state,
                                 p.effective_z.as_str(),
                                 p.spec.visibility.as_str(),
@@ -1687,7 +1693,12 @@ async fn run_cli_command(
                     print_response(resp)?;
                 }
             }
-            PanelAction::Add(args) => {
+            act @ (PanelAction::Add(_) | PanelAction::Push(_)) => {
+                let (args, forced_ephemeral) = match act {
+                    PanelAction::Add(a) => (a, false),
+                    PanelAction::Push(a) => (a, true),
+                    _ => unreachable!(),
+                };
                 let PanelAddArgs {
                     id,
                     title,
@@ -1798,8 +1809,12 @@ async fn run_cli_command(
                 if let Some(ct) = click_through {
                     spec.click_through = ct;
                 }
-                spec.ephemeral = ephemeral || ttl.is_some();
-                spec.ttl_secs = ttl;
+                spec.ephemeral = forced_ephemeral || ephemeral || ttl.is_some();
+                spec.ttl_secs = if forced_ephemeral {
+                    ttl.or(Some(300))
+                } else {
+                    ttl
+                };
 
                 if !spec.ephemeral {
                     let norm = spec.clone().normalized();
@@ -1813,6 +1828,10 @@ async fn run_cli_command(
                 }
                 let resp =
                     send_request(&pipe, IpcRequest::UpsertPanel { panel: spec }, token).await?;
+                print_response(resp)?;
+            }
+            PanelAction::Clear => {
+                let resp = send_request(&pipe, IpcRequest::ClearEphemeralPanels, token).await?;
                 print_response(resp)?;
             }
             PanelAction::Remove { id } => {

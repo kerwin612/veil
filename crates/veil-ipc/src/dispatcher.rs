@@ -241,6 +241,10 @@ pub fn dispatch_request(
             Ok(()) => IpcResponse::ok(format!("panel `{id}` removed")),
             Err(msg) => IpcResponse::error("panel_error", msg),
         },
+        IpcRequest::ClearEphemeralPanels => {
+            let n = hub.clear_ephemeral_panels();
+            IpcResponse::ok(format!("dismissed {n} temporary panel(s)"))
+        }
         IpcRequest::ControlPanel { id, patch } => match hub.control_panel(&id, patch, false) {
             Ok(dto) => IpcResponse::ok(format!(
                 "panel `{}` updated (visible={}, z={})",

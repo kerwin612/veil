@@ -46,6 +46,7 @@ struct PanelMenuSnapshot {
     id: String,
     title: String,
     visible: bool,
+    ephemeral: bool,
     hotkey: Option<String>,
 }
 
@@ -56,6 +57,7 @@ fn snapshot_panels(panels: &[PanelRuntimeDto]) -> Vec<PanelMenuSnapshot> {
             id: p.spec.id.clone(),
             title: p.spec.title.clone(),
             visible: p.visible,
+            ephemeral: p.spec.ephemeral,
             hotkey: p.spec.hotkey.clone(),
         })
         .collect()
@@ -76,6 +78,7 @@ struct TrayMenuIds {
     system_lock: Option<MenuId>,
     panel_toggles: Vec<(MenuId, String)>,
     toggle_all_panels: Option<MenuId>,
+    dismiss_ephemeral: Option<MenuId>,
     toggle_awake: Option<MenuId>,
     reload: Option<MenuId>,
     quit: MenuId,
@@ -132,6 +135,7 @@ fn build_tray_menu(
                 system_lock: Some(item_system_lock.id().clone()),
                 panel_toggles: Vec::new(),
                 toggle_all_panels: None,
+                dismiss_ephemeral: None,
                 toggle_awake: None,
                 reload: None,
                 quit: item_quit.id().clone(),
@@ -167,6 +171,7 @@ fn build_tray_menu(
                 system_lock: None,
                 panel_toggles: Vec::new(),
                 toggle_all_panels: None,
+                dismiss_ephemeral: None,
                 toggle_awake: None,
                 reload: None,
                 quit: item_quit.id().clone(),
@@ -231,6 +236,8 @@ fn build_tray_menu(
 
     let mut panel_toggles = Vec::new();
     let mut toggle_all_panels = None;
+    let mut dismiss_ephemeral = None;
+    let ephemeral_count = panels.iter().filter(|p| p.ephemeral).count();
     if panels.is_empty() {
         let empty_item = MenuItem::new("No Panels Configured", false, None);
         let _ = menu.append(&empty_item);
@@ -238,9 +245,10 @@ fn build_tray_menu(
         for p in panels {
             let verb = if p.visible { "Hide" } else { "Show" };
             let title = escape_menu_label(&p.title);
+            let tag = if p.ephemeral { "[Temp] " } else { "" };
             let label = match p.hotkey.as_deref() {
-                Some(hk) if !hk.is_empty() => format!("{verb} {title} ({hk})"),
-                _ => format!("{verb} {title}"),
+                Some(hk) if !hk.is_empty() => format!("{verb} {tag}{title} ({hk})"),
+                _ => format!("{verb} {tag}{title}"),
             };
             let item = MenuItem::new(label, true, None);
             panel_toggles.push((item.id().clone(), p.id.clone()));
@@ -256,6 +264,15 @@ fn build_tray_menu(
             let item_all = MenuItem::new(all_label, true, None);
             toggle_all_panels = Some(item_all.id().clone());
             let _ = menu.append(&item_all);
+        }
+        if ephemeral_count > 0 {
+            let item_dismiss = MenuItem::new(
+                format!("Dismiss Temporary Panels ({ephemeral_count})"),
+                true,
+                None,
+            );
+            dismiss_ephemeral = Some(item_dismiss.id().clone());
+            let _ = menu.append(&item_dismiss);
         }
     }
 
@@ -275,6 +292,7 @@ fn build_tray_menu(
         system_lock: system_lock_id,
         panel_toggles,
         toggle_all_panels,
+        dismiss_ephemeral,
         toggle_awake: Some(item_toggle_awake.id().clone()),
         reload: Some(item_reload.id().clone()),
         quit: item_quit.id().clone(),
@@ -318,6 +336,8 @@ fn handle_menu_event(ev_id: &MenuId, ids: &TrayMenuIds, hub: &StateHub) -> bool 
         hub.toggle_panel(panel_id);
     } else if ids.toggle_all_panels.as_ref().is_some_and(|id| id == ev_id) {
         hub.toggle_all_panels();
+    } else if ids.dismiss_ephemeral.as_ref().is_some_and(|id| id == ev_id) {
+        hub.clear_ephemeral_panels();
     } else if ids.toggle_awake.as_ref().is_some_and(|id| id == ev_id) {
         let current = hub.status().keep_awake;
         hub.set_keep_awake(!current);
@@ -846,9 +866,10 @@ impl ksni::Tray for LinuxVeilTray {
         } else {
             for p in &self.panels {
                 let verb = if p.visible { "Hide" } else { "Show" };
+                let tag = if p.ephemeral { "[Temp] " } else { "" };
                 let label = match p.hotkey.as_deref() {
-                    Some(hk) if !hk.is_empty() => format!("{verb} {} ({hk})", p.title),
-                    _ => format!("{verb} {}", p.title),
+                    Some(hk) if !hk.is_empty() => format!("{verb} {tag}{} ({hk})", p.title),
+                    _ => format!("{verb} {tag}{}", p.title),
                 };
                 let pid = p.id.clone();
                 items.push(
@@ -873,6 +894,19 @@ impl ksni::Tray for LinuxVeilTray {
                         },
                         activate: Box::new(|this: &mut Self| {
                             this.hub.toggle_all_panels();
+                        }),
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            let ephemeral_count = self.panels.iter().filter(|p| p.ephemeral).count();
+            if ephemeral_count > 0 {
+                items.push(
+                    StandardItem {
+                        label: format!("Dismiss Temporary Panels ({ephemeral_count})"),
+                        activate: Box::new(|this: &mut Self| {
+                            this.hub.clear_ephemeral_panels();
                         }),
                         ..Default::default()
                     }

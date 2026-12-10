@@ -1428,6 +1428,26 @@ impl StateHub {
         Ok(())
     }
 
+    /// Dismiss all ephemeral (one-off / AI-pushed) Panels while leaving user-persisted Panels untouched.
+    pub fn clear_ephemeral_panels(&self) -> usize {
+        let now = Utc::now();
+        let (removed, rev) = {
+            let mut g = self.inner.write().expect("hub lock");
+            let before = g.panels.len();
+            g.panels.retain(|e| !e.spec.ephemeral);
+            let removed = before.saturating_sub(g.panels.len());
+            if removed == 0 {
+                return 0;
+            }
+            publish_panels_topology_locked(&mut g, now);
+            g.revision += 1;
+            (removed, g.revision)
+        };
+        self.emit(HubEvent::PanelsChanged);
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+        removed
+    }
+
     /// Apply an imperative `PanelControlPatch` (show/hide, Z-order promotion/demotion, move/resize).
     pub fn control_panel(
         &self,
@@ -2870,5 +2890,33 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn clear_ephemeral_panels_keeps_user_panels_intact() {
+        let hub = StateHub::new(
+            "0.8.4",
+            LockMode::Ghost,
+            true,
+            50,
+            60,
+            PlatformCapabilitiesDto::default(),
+        );
+        let user_panel = PanelSpec::new("user-board", "User Board");
+        let mut temp_panel = PanelSpec::new("ai-temp", "AI Temp");
+        temp_panel.ephemeral = true;
+        temp_panel.ttl_secs = Some(300);
+
+        let initial = hub.list_panels().len();
+        hub.upsert_panel(user_panel, false).expect("user panel");
+        hub.upsert_panel(temp_panel, false).expect("temp panel");
+        assert_eq!(hub.list_panels().len(), initial + 2);
+
+        let removed = hub.clear_ephemeral_panels();
+        assert_eq!(removed, 1);
+        let remaining = hub.list_panels();
+        assert_eq!(remaining.len(), initial + 1);
+        assert!(remaining.iter().any(|p| p.spec.id == "user-board"));
+        assert!(remaining.iter().all(|p| !p.spec.ephemeral));
     }
 }

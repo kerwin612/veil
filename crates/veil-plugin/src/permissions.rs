@@ -193,7 +193,9 @@ pub fn authorize_plugin_request(
                 );
             }
         }
-        IpcRequest::UpsertPanel { .. } | IpcRequest::RemovePanel { .. } => {
+        IpcRequest::UpsertPanel { .. }
+        | IpcRequest::RemovePanel { .. }
+        | IpcRequest::ClearEphemeralPanels => {
             if !has(PluginPermission::PanelManage) {
                 return deny(
                     "permission_denied",

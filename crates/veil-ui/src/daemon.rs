@@ -93,6 +93,7 @@ enum Message {
     DragSurfaceWindow(window::Id),
     DragResizeSurfaceWindow(window::Id, window::Direction),
     FinishPanelEdit(String),
+    DismissEphemeralPanel(String),
     PanelBoundsCaptured(String, Option<(i32, i32, u32, u32)>),
     SetPreviewRole(window::Id, bool, String),
     OpenAllLockPreviews,
@@ -697,6 +698,11 @@ impl VeilDaemon {
             Message::DragSurfaceWindow(id) => window::drag(id),
             Message::DragResizeSurfaceWindow(id, dir) => window::drag_resize(id, dir),
             Message::FinishPanelEdit(panel_id) => self.set_panel_edit_mode(&panel_id, false),
+            Message::DismissEphemeralPanel(panel_id) => {
+                let _ = self.hub.remove_panel(&panel_id, false);
+                self.refresh_cached_state();
+                self.sync_unlocked_surfaces()
+            }
             Message::PanelBoundsCaptured(panel_id, bounds) => {
                 if let Some((x, y, w, h)) = bounds {
                     let patch = PanelControlPatch {
@@ -1577,6 +1583,63 @@ impl VeilDaemon {
                     .width(Length::Fill);
 
                     column![top_edge, mid_row, bottom_edge]
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                } else if *surface == SurfaceKind::Panel
+                    && self.capturing_window != Some(window_id)
+                    && panel_dto.is_some_and(|p| p.spec.ephemeral && !p.spec.click_through)
+                {
+                    let pal = Palette::from_theme(&self.theme);
+                    let dismiss_pid = instance_id
+                        .clone()
+                        .unwrap_or_else(|| surface.as_str().to_string());
+                    let close_btn = button(
+                        text("×")
+                            .size(13)
+                            .font(FONT_SEMIBOLD)
+                            .line_height(text::LineHeight::Relative(1.0))
+                            .align_y(iced::alignment::Vertical::Center)
+                            .color(pal.text_secondary),
+                    )
+                    .padding(Padding::from([2, 7]))
+                    .style(move |_, status| {
+                        let hovered = matches!(status, button::Status::Hovered);
+                        button::Style {
+                            background: Some(
+                                if hovered {
+                                    with_alpha(pal.danger, 0.85)
+                                } else {
+                                    with_alpha(pal.surface, 0.78)
+                                }
+                                .into(),
+                            ),
+                            text_color: if hovered {
+                                Color::WHITE
+                            } else {
+                                pal.text_secondary
+                            },
+                            border: Border {
+                                color: if hovered {
+                                    pal.danger
+                                } else {
+                                    pal.border_subtle
+                                },
+                                width: 1.0,
+                                radius: 999.0.into(),
+                            },
+                            ..Default::default()
+                        }
+                    })
+                    .on_press(Message::DismissEphemeralPanel(dismiss_pid));
+
+                    let close_overlay = container(close_btn)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .align_x(Alignment::End)
+                        .align_y(Alignment::Start)
+                        .padding(6);
+                    stack![body, close_overlay]
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .into()
@@ -2545,6 +2608,25 @@ impl VeilDaemon {
                         Task::none()
                     }
                 }
+            }
+            ManagerAction::DismissAllEphemeralPanels => {
+                let n = self.hub.clear_ephemeral_panels();
+                self.refresh_cached_state();
+                self.manager_form.notice =
+                    Some((format!("Dismissed {n} temporary panel(s)"), false));
+                self.sync_unlocked_surfaces()
+            }
+            ManagerAction::PersistEphemeralPanel(id) => {
+                if let Some(mut spec) = self.hub.get_panel(&id).map(|d| d.spec) {
+                    spec.ephemeral = false;
+                    spec.ttl_secs = None;
+                    let _ = self.hub.upsert_panel(spec, false);
+                    self.persist_panels_to_config();
+                    self.refresh_cached_state();
+                    self.manager_form.notice =
+                        Some((format!("Saved panel `{id}` to config.toml"), false));
+                }
+                self.sync_unlocked_surfaces()
             }
             ManagerAction::DeletePanel(id) => match self.hub.remove_panel(&id, false) {
                 Ok(()) => {
