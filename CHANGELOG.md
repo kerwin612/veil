@@ -4,8 +4,15 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-10
+
 ### Integrations
-- **MiniMax Code (MCode)** (`integrations/mcode/`): Added a native MiniMax Code local Plugin (`.minimax-plugin/plugin.json` + `hooks/hooks.json` + bundled Veil Skill) that streams all 11 MiniMax Code lifecycle events through the native `veil hook --source mcode` reporter over local IPC - no Node.js, no hook script, no open port, fail-open. `integrations/test-hooks.mjs` now statically validates the package contract in CI.
+- **MiniMax Code (MCode)** (`integrations/mcode/`): Added a native MiniMax Code local Plugin (`.minimax-plugin/plugin.json` + `hooks/hooks.json` + bundled Veil Skill) that streams all 11 MiniMax Code lifecycle events through the native `veil hook --source mcode` reporter over local IPC - no Node.js, no hook script, no open port, fail-open. `integrations/test-hooks.mjs` now statically validates the package contract in CI (#11).
+
+### Fixed
+- **Batched `wake_display` & `/api/v1/guide` Batch Contract (`crates/veil-plugin/src/host.rs`, `plugins/http-gateway/src/main.rs`)**:
+  - Moved `IpcRequest::WakeDisplay` inside `apply_authorized_request` (forwarding `plugin_id`) so `wake_display` works inside `POST /api/v1/batch` with the same kernel cooldown and rate-limit enforcement as `POST /api/v1/display/wake`.
+  - Clarified all-or-nothing batch authorization vs. per-item runtime results and documented `schemas.Batch.item_shapes` in `GET /api/v1/guide`.
 
 ## [0.8.1] - 2026-12-10
 

@@ -95,7 +95,10 @@ Copy-Item -Recurse "$env:LOCALAPPDATA\Veil\integrations\mcode\veil-telemetry" "$
 ```
 
 ```bash
-# macOS / Linux
+# macOS
+cp -R /Applications/Veil.app/Contents/Resources/integrations/mcode/veil-telemetry ~/.minimax/plugins/
+
+# Linux
 cp -R ~/.local/share/veil/integrations/mcode/veil-telemetry ~/.minimax/plugins/
 ```
 
