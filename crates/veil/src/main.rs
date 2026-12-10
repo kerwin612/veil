@@ -15,10 +15,10 @@ use veil_core::{VeilConfig, VeilTheme, hash_password};
 use veil_ipc::{endpoint_path, send_request};
 use veil_platform::default_backend;
 use veil_protocol::{
-    AgentReport, AgentStatus, ChannelEntry, IpcRequest, IpcResponse, LockMode, LogEntry, LogLevel,
-    ModuleScope, MonitorRole, PanelControlPatch, PanelModuleSpec, PanelPromoteTrigger, PanelSpec,
-    PanelVisibility, PanelZOrder, PluginActionKind, PluginPermission, SurfaceKind, WidgetItem,
-    WidgetTone,
+    AgentReport, AgentStatus, ChannelEntry, IpcRequest, IpcResponse, LayoutDocument,
+    LayoutRegistration, LockMode, LogEntry, LogLevel, ModuleScope, MonitorRole, PanelControlPatch,
+    PanelModuleSpec, PanelPromoteTrigger, PanelSpec, PanelVisibility, PanelZOrder,
+    PluginActionKind, PluginPermission, SurfaceKind, WidgetItem, WidgetTone,
 };
 
 #[derive(Parser, Debug)]
@@ -297,6 +297,27 @@ enum LayoutAction {
         #[arg(long, value_enum, default_value_t = CliMonitorRole::Primary)]
         role: CliMonitorRole,
     },
+    /// Register a declarative `LayoutDocument` from a local `.toml` / `.json` file (runtime-only).
+    Register {
+        /// Layout ID (e.g. `notice:panel`). `builtin:*` IDs are reserved.
+        id: String,
+        /// Path to a `.toml` or `.json` file containing a `LayoutDocument`.
+        #[arg(long)]
+        file: PathBuf,
+        /// Human-readable display name (defaults to the layout ID).
+        #[arg(long)]
+        name: Option<String>,
+        /// Target surface (`lock` or `panel`).
+        #[arg(long, value_enum, default_value_t = CliSurfaceKind::Panel)]
+        surface: CliSurfaceKind,
+        /// Preferred monitor role.
+        #[arg(long, value_enum, default_value_t = CliMonitorRole::Primary)]
+        role: CliMonitorRole,
+    },
+    /// Unregister a runtime-registered layout (built-in layouts cannot be removed).
+    Unregister {
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -376,6 +397,9 @@ struct PanelAddArgs {
     height: Option<u32>,
     #[arg(long)]
     click_through: Option<bool>,
+    /// Window opacity in `[0.4, 1.0]` (defaults to `0.94`; the daemon clamps out-of-range values).
+    #[arg(long)]
+    opacity: Option<f32>,
     /// Mark panel ephemeral (runtime-only, not saved to config.toml).
     #[arg(long)]
     ephemeral: bool,
@@ -952,6 +976,39 @@ async fn run_cli_command(
                 } else {
                     println!("Bound {surface:?}/{monitor_role:?} -> `{layout_id}` in config.");
                 }
+            }
+            LayoutAction::Register {
+                id,
+                file,
+                name,
+                surface,
+                role,
+            } => {
+                validate_cli_layout_id(&id)?;
+                let document = load_layout_document(&file)?;
+                let resp = send_request(
+                    &pipe,
+                    IpcRequest::RegisterLayout {
+                        layout: LayoutRegistration {
+                            name: name.unwrap_or_else(|| id.clone()),
+                            id: id.clone(),
+                            provider: "cli".into(),
+                            surface: surface.into(),
+                            monitor_role: role.into(),
+                            document,
+                        },
+                    },
+                    token,
+                )
+                .await?;
+                print_response(resp)?;
+                println!(
+                    "Note: runtime-registered layouts are dropped when the daemon restarts; re-run this command to restore `{id}`."
+                );
+            }
+            LayoutAction::Unregister { id } => {
+                let resp = send_request(&pipe, IpcRequest::UnregisterLayout { id }, token).await?;
+                print_response(resp)?;
             }
         },
         Commands::Module { action } => match action {
@@ -1720,6 +1777,7 @@ async fn run_cli_command(
                     width,
                     height,
                     click_through,
+                    opacity,
                     ephemeral,
                     ttl,
                 } = *args;
@@ -1808,6 +1866,9 @@ async fn run_cli_command(
                 }
                 if let Some(ct) = click_through {
                     spec.click_through = ct;
+                }
+                if let Some(op) = opacity {
+                    spec.opacity = op;
                 }
                 spec.ephemeral = forced_ephemeral || ephemeral || ttl.is_some();
                 spec.ttl_secs = if forced_ephemeral {
@@ -2332,6 +2393,36 @@ fn print_response(resp: IpcResponse) -> Result<()> {
     }
 }
 
+/// Parse a declarative `LayoutDocument` from raw `.toml` / `.json` text.
+fn parse_layout_document(raw: &str, ext: &str) -> Result<LayoutDocument> {
+    if ext.eq_ignore_ascii_case("json") {
+        serde_json::from_str(raw).context("invalid layout JSON")
+    } else {
+        toml::from_str(raw).context("invalid layout TOML")
+    }
+}
+
+/// Read a declarative `LayoutDocument` from a local `.toml` / `.json` file.
+fn load_layout_document(path: &Path) -> Result<LayoutDocument> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read layout file `{}`", path.display()))?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    parse_layout_document(&raw, &ext)
+        .with_context(|| format!("invalid layout document in `{}`", path.display()))
+}
+
+/// `builtin:*` IDs belong to Veil's compiled-in layouts and must never be shadowed.
+fn validate_cli_layout_id(id: &str) -> Result<()> {
+    if id.starts_with("builtin:") {
+        bail!("`builtin:*` layout IDs are reserved for Veil's built-in layouts");
+    }
+    Ok(())
+}
+
 fn prompt_line(prompt: &str) -> Result<String> {
     print!("{prompt}");
     io::stdout().flush()?;
@@ -2343,6 +2434,21 @@ fn prompt_line(prompt: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_layout_registration_parses_documents_and_guards_builtin_ids() {
+        assert!(validate_cli_layout_id("notice:panel").is_ok());
+        assert!(validate_cli_layout_id("builtin:panel-default").is_err());
+
+        let toml_doc = parse_layout_document("[root]\ntype = \"column\"\n", "toml").unwrap();
+        assert!(toml_doc.background.is_none());
+        assert_eq!(toml_doc.padding, [24.0, 32.0]);
+
+        let json_doc = parse_layout_document("{\"root\":{\"type\":\"column\"}}", "json").unwrap();
+        assert_eq!(json_doc.root, toml_doc.root);
+
+        assert!(parse_layout_document("not a layout document", "toml").is_err());
+    }
 
     #[test]
     fn config_set_validates_keys_types_and_enums() {

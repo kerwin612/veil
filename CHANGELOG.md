@@ -4,11 +4,17 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **CLI Layout Registration & Panel Opacity (`crates/veil/src/main.rs`, #14)**:
+  - `veil layout register <ID> --file <path> [--name <NAME>] [--surface lock|panel] [--role primary|secondary|all]` registers a declarative `LayoutDocument` (`.toml` or `.json`) over local IPC, so a one-off custom surface no longer needs a `layout.provide` plugin directory. `builtin:*` IDs are refused, and registrations are runtime-only: they are dropped when the daemon restarts and must be re-registered.
+  - `veil layout unregister <ID>` removes a runtime-registered layout (built-in layouts stay protected).
+  - `veil panel add` / `veil panel push` gained `--opacity <0.4..1.0>`; `PanelControlPatch::opacity`, `StateHub::control_panel()`, and the Control Center slider already supported it, but the CLI had no way to set it.
+
 ### Fixed
-- **Panels Could Never Cover a Whole Display (`crates/veil-platform/src/traits.rs`)**:
+- **Panels Could Never Cover a Whole Display (`crates/veil-platform/src/traits.rs`, #13)**:
   - `clamp_bounds_to_monitors()` capped every panel at `1400x1200` logical pixels before its window was opened - narrower than `PanelSpec::normalized()`'s own `2400x1600` ceiling and narrower than a 1440x900 logical display. A full-screen panel (`--x 0 --y 0 --width 1440 --height 900`) was silently shrunk to `1400x900`, leaving a 40-logical-pixel strip of desktop uncovered on the right while `veil panel list` still reported the requested `1440x900`.
   - Panel sizes are now bounded by the host monitor instead of a hardcoded constant: a panel may fill a display edge to edge, but never spills past the monitor it opens on. Minimums (`220x140`) and off-screen snapping behaviour are unchanged.
-- **Temporary Panel `×` Was Not Vertically Centered (`crates/veil-ui/src/daemon.rs`)**:
+- **Temporary Panel `×` Was Not Vertically Centered (`crates/veil-ui/src/daemon.rs`, #13)**:
   - The ephemeral panel header bar drew its dismiss button with a font `×` glyph (`text("×").size(13)`), which sits on the font's math axis: the ink rendered ~1.5 logical pixels below the button box while the status dot, `TEMP` label, and countdown in the same row were centered.
   - It now uses the shared vector `close_icon()` (the icon every other close button already uses), inside a fixed `13x13` box so the button and header bar keep their previous height. Hover feedback stays the danger-tinted background; the icon colour itself is static, matching the Control Center close buttons.
 
