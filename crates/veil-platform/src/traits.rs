@@ -176,8 +176,16 @@ impl Default for PlatformPermissionStatus {
     }
 }
 
+/// Smallest panel footprint, kept from the historical clamp.
+const MIN_PANEL_WIDTH: u32 = 220;
+const MIN_PANEL_HEIGHT: u32 = 140;
+
 /// Clamp a saved `(x, y, width, height)` rectangle so it remains reachable on at least one
 /// currently connected monitor (prevents losing HUD/Desktop after unplugging a secondary display).
+///
+/// Sizes are bounded by the host monitor rather than a hardcoded constant: a panel may cover a
+/// display edge to edge (as `PanelSpec::normalized()` already allows up to 2400x1600), but it
+/// never spills past the monitor it is opened on.
 pub fn clamp_bounds_to_monitors(
     x: i32,
     y: i32,
@@ -185,8 +193,8 @@ pub fn clamp_bounds_to_monitors(
     h: u32,
     monitors: &[MonitorRect],
 ) -> (i32, i32, u32, u32) {
-    let w = w.clamp(220, 1400);
-    let h = h.clamp(140, 1200);
+    let w = w.max(MIN_PANEL_WIDTH);
+    let h = h.max(MIN_PANEL_HEIGHT);
     if monitors.is_empty() {
         return (x.max(0), y.max(0), w, h);
     }
@@ -196,6 +204,7 @@ pub fn clamp_bounds_to_monitors(
     let cy = y + (h as i32) / 2;
     for m in monitors {
         if cx >= m.x && cx < m.x + m.width as i32 && cy >= m.y && cy < m.y + m.height as i32 {
+            let (w, h) = fit_to_monitor(w, h, m);
             let clamped_x = x.clamp(m.x, m.x + (m.width as i32 - w as i32).max(0));
             let clamped_y = y.clamp(m.y, m.y + (m.height as i32 - h as i32).max(0));
             return (clamped_x, clamped_y, w, h);
@@ -207,9 +216,18 @@ pub fn clamp_bounds_to_monitors(
         .iter()
         .find(|m| m.is_primary)
         .unwrap_or(&monitors[0]);
+    let (w, h) = fit_to_monitor(w, h, primary);
     let px = primary.x + (primary.width as i32 - w as i32 - 24).max(0);
     let py = primary.y + 24;
     (px, py, w, h)
+}
+
+/// Cap a panel footprint to its host monitor while keeping the historical minimums.
+fn fit_to_monitor(w: u32, h: u32, m: &MonitorRect) -> (u32, u32) {
+    (
+        w.min(m.width.max(MIN_PANEL_WIDTH)),
+        h.min(m.height.max(MIN_PANEL_HEIGHT)),
+    )
 }
 
 /// Unified OS abstraction implemented per platform (Windows first, macOS & Linux extensible).
@@ -382,4 +400,70 @@ pub fn format_launch_at_startup_command(exe_path: &Path) -> String {
     let raw = exe_path.display().to_string();
     let normalized = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
     format!("\"{normalized}\" daemon --minimized")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitor(x: i32, y: i32, width: u32, height: u32, is_primary: bool) -> MonitorRect {
+        MonitorRect {
+            index: 0,
+            name: "DISPLAY1".into(),
+            x,
+            y,
+            width,
+            height,
+            is_primary,
+            scale_factor: 2.0,
+        }
+    }
+
+    #[test]
+    fn full_screen_panel_covers_the_whole_monitor() {
+        let m = monitor(0, 0, 1440, 900, true);
+        assert_eq!(
+            clamp_bounds_to_monitors(0, 0, 1440, 900, std::slice::from_ref(&m)),
+            (0, 0, 1440, 900)
+        );
+    }
+
+    #[test]
+    fn oversized_panel_is_capped_to_the_host_monitor() {
+        let m = monitor(0, 0, 1440, 900, true);
+        assert_eq!(
+            clamp_bounds_to_monitors(-4, -4, 1464, 904, std::slice::from_ref(&m)),
+            (0, 0, 1440, 900)
+        );
+        assert_eq!(
+            clamp_bounds_to_monitors(0, 0, 2400, 1600, std::slice::from_ref(&m)),
+            (0, 0, 1440, 900)
+        );
+    }
+
+    #[test]
+    fn anchored_hud_bounds_are_unchanged() {
+        let m = monitor(0, 0, 1707, 960, true);
+        assert_eq!(
+            clamp_bounds_to_monitors(1303, 24, 380, 390, std::slice::from_ref(&m)),
+            (1303, 24, 380, 390)
+        );
+    }
+
+    #[test]
+    fn stale_off_screen_bounds_snap_onto_the_primary_monitor() {
+        let m = monitor(0, 0, 1920, 1080, true);
+        let (px, py, w, h) = clamp_bounds_to_monitors(3436, 24, 380, 390, std::slice::from_ref(&m));
+        assert_eq!((w, h), (380, 390));
+        assert_eq!(py, 24);
+        assert!(px + w as i32 <= 1920);
+    }
+
+    #[test]
+    fn empty_monitor_list_keeps_the_minimum_footprint() {
+        assert_eq!(
+            clamp_bounds_to_monitors(-10, -10, 10, 10, &[]),
+            (0, 0, 220, 140)
+        );
+    }
 }
