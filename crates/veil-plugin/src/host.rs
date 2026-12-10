@@ -745,6 +745,13 @@ fn apply_authorized_request(
         IpcRequest::ListPlugins => IpcResponse::Plugins {
             plugins: hub.list_plugins(),
         },
+        IpcRequest::Batch { requests } => {
+            let results = requests
+                .into_iter()
+                .map(|inner| apply_authorized_request(inner, hub, default_lock_mode))
+                .collect();
+            IpcResponse::Batch { results }
+        }
         _ => IpcResponse::error("forbidden", "request not permitted for plugins"),
     }
 }

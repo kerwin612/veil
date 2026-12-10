@@ -490,8 +490,34 @@ fn build_agent_guide() -> serde_json::Value {
             "Batch": {
                 "type": "object",
                 "required": ["requests"],
+                "description": "Accepts either a bare JSON array `[...]` or `{ \"requests\": [...] }` (max 32 items, no nested batches). Every item is authorized individually against http-gateway's permissions.",
                 "properties": {
-                    "requests": { "type": "array", "maxItems": 32, "items": { "type": "object", "required": ["type"] } }
+                    "requests": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "items": {
+                            "type": "object",
+                            "required": ["type"],
+                            "properties": {
+                                "type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "upsert_agent",
+                                        "remove_agent",
+                                        "upsert_widget",
+                                        "remove_widget",
+                                        "push_log",
+                                        "publish_channel",
+                                        "remove_channel",
+                                        "wake_display",
+                                        "upsert_panel",
+                                        "remove_panel",
+                                        "control_panel"
+                                    ]
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },

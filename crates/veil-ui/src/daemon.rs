@@ -4456,9 +4456,15 @@ impl VeilDaemon {
             window::Level::AlwaysOnTop
         };
         let position = if cfg!(target_os = "macos") {
-            self.monitors
+            // Query live OS monitors directly (not `self.monitors`, which filters out Ghost
+            // virtual displays for Lock Screen role assignment) so RemoteUnlock always centers
+            // on the active Ghost Virtual Main Display rather than floating over the physical
+            // Lock Screen.
+            let raw_monitors = self.backend.list_monitors();
+            raw_monitors
                 .iter()
-                .find(|m| m.is_primary)
+                .find(|m| self.ghost_virtual_monitors.iter().any(|v| v == &m.name))
+                .or_else(|| raw_monitors.iter().find(|m| m.is_primary))
                 .map(|m| {
                     let logical = logical_monitor_rect(m);
                     let x = logical.x as f32 + (logical.width as f32 - 450.0) * 0.5;

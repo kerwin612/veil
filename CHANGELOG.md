@@ -4,6 +4,22 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-10
+
+### Fixed
+- **macOS `RemoteUnlock` Virtual Main Display Regression (`crates/veil-ui/src/daemon.rs`)**:
+  - `open_remote_unlock()` now queries `backend.list_monitors()` directly (preferring active Ghost virtual displays / OS primary) instead of reading `self.monitors` (which filters out virtual displays for Lock Screen role assignment since `v0.7.0`), restoring `RemoteUnlock` centering on the Virtual Main Display instead of floating over the physical Lock Screen.
+- **`POST /api/v1/batch` 403 for Authorized Plugin Requests (`crates/veil-plugin/src/host.rs`)**:
+  - Added the missing `IpcRequest::Batch` arm in `dispatch_authorized_plugin_request()` so `http-gateway` batches of authorized `bus.publish` / `display.wake` / granted `panel.*` requests execute properly instead of falling through to `403 forbidden`.
+- **Windows Automatic `owner_pid` in `veil hook` (`crates/veil/src/hook.rs`)**:
+  - Implemented zero-dependency Windows parent PID detection via `ntdll::NtQueryInformationProcess` (`ProcessBasicInformation`), matching Unix `getppid()` so Windows hooks automatically get process-scoped card lifetime without requiring `--owner-pid`.
+- **`GET /api/v1/guide` Batch Item Schema (`plugins/http-gateway/src/main.rs`)**:
+  - Added the complete `type` enum to `schemas.Batch` in `/api/v1/guide`.
+- **`agent-radar` Manifest (`plugins/agent-radar/plugin.toml`)**:
+  - Updated version (`0.3.0`) and description to reflect generic `owner_pid` / `source` auto-yield.
+- **`busy-coder` Case-Safe Pixel Palette (`plugins/busy-coder/src/main.rs`)**:
+  - Replaced `"B"` with `"l"` so `GET /api/v1/snapshot` has zero case-colliding JSON object keys (fixing PowerShell `ConvertFrom-Json` / `Invoke-RestMethod`).
+
 ## [0.8.0] - 2026-12-10
 
 ### Architecture — Lightweight `veil` CLI + `veil-gui` Daemon Split & Zero-Port Default

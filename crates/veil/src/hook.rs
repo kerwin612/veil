@@ -271,7 +271,53 @@ fn current_parent_pid() -> Option<u32> {
         let ppid = unsafe { getppid() };
         if ppid > 1 { Some(ppid as u32) } else { None }
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct ProcessBasicInformation {
+            exit_status: i32,
+            peb_base_address: *mut core::ffi::c_void,
+            affinity_mask: usize,
+            base_priority: i32,
+            unique_process_id: usize,
+            inherited_from_unique_process_id: usize,
+        }
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn NtQueryInformationProcess(
+                process_handle: *mut core::ffi::c_void,
+                process_information_class: u32,
+                process_information: *mut core::ffi::c_void,
+                process_information_length: u32,
+                return_length: *mut u32,
+            ) -> i32;
+        }
+        let current_process = (-1isize) as *mut core::ffi::c_void;
+        let mut pbi = ProcessBasicInformation {
+            exit_status: 0,
+            peb_base_address: core::ptr::null_mut(),
+            affinity_mask: 0,
+            base_priority: 0,
+            unique_process_id: 0,
+            inherited_from_unique_process_id: 0,
+        };
+        let mut ret_len: u32 = 0;
+        let status = unsafe {
+            NtQueryInformationProcess(
+                current_process,
+                0,
+                (&raw mut pbi).cast(),
+                core::mem::size_of::<ProcessBasicInformation>() as u32,
+                &raw mut ret_len,
+            )
+        };
+        if status == 0 && pbi.inherited_from_unique_process_id > 1 {
+            u32::try_from(pbi.inherited_from_unique_process_id).ok()
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
     {
         None
     }
@@ -635,5 +681,10 @@ mod tests {
         let teardown = build_batch_requests("mcode", "MiniMax Code", &req_payload, &ended, None);
         assert_eq!(teardown.len(), 5);
         assert!(matches!(&teardown[0], IpcRequest::RemoveAgent { .. }));
+    }
+
+    #[test]
+    fn detects_parent_pid_on_current_os() {
+        assert!(current_parent_pid().is_some());
     }
 }

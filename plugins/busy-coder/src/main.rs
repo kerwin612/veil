@@ -532,40 +532,40 @@ impl Simulation {
 }
 
 // ---- Crisp 8×10 Pixel Sprites for our Hooded Hacker/Coder ----
-// b/B = blue hoodie, h = face/hands, c = glowing cyan visor/glasses, k = pants, e = white highlight, o = mug
+// b/l = blue hoodie, h = face/hands, c = glowing cyan visor/glasses, k = pants, e = white highlight, o = mug
 
 const CODER_TYPING_A: &[&str] = &[
-    "..bbbb..", ".bBBBBb.", ".bhhccb.", ".bhhhhb.", "..bbbb..", ".bBBBBbb", ".bBBBBhh", "..bBBb..",
+    "..bbbb..", ".bllllb.", ".bhhccb.", ".bhhhhb.", "..bbbb..", ".bllllbb", ".bllllhh", "..bllb..",
     "..k..k..", "..k..k..",
 ];
 
 const CODER_TYPING_B: &[&str] = &[
-    "..bbbb..", ".bBBBBb.", ".bhhccb.", ".bhhhhb.", "..bbbb..", ".bBBBBhh", ".bBBBBbb", "..bBBb..",
+    "..bbbb..", ".bllllb.", ".bhhccb.", ".bhhhhb.", "..bbbb..", ".bllllhh", ".bllllbb", "..bllb..",
     "..k..k..", "..k..k..",
 ];
 
 const CODER_COFFEE_A: &[&str] = &[
-    "..bbbb..", ".bBBBBb.", ".bhhccb.", ".bhhhhb.", "..bbbb..", ".bBBBBbo", ".bBBBBho", "..bBBb..",
+    "..bbbb..", ".bllllb.", ".bhhccb.", ".bhhhhb.", "..bbbb..", ".bllllbo", ".bllllho", "..bllb..",
     "..k..k..", "..k..k..",
 ];
 
 const CODER_COFFEE_B: &[&str] = &[
-    "..bbbb..", ".bBBBBb.", ".bhhccb.", ".bhhhho.", "..bbbbho", ".bBBBBb.", ".bBBBBb.", "..bBBb..",
+    "..bbbb..", ".bllllb.", ".bhhccb.", ".bhhhho.", "..bbbbho", ".bllllb.", ".bllllb.", "..bllb..",
     "..k..k..", "..k..k..",
 ];
 
 const CODER_WALK_A: &[&str] = &[
-    "..bbbb..", ".bBBBBb.", ".bchhcb.", ".bhhhhb.", "..bbbb..", ".hbBBbh.", "..bBBb..", "..k..k..",
+    "..bbbb..", ".bllllb.", ".bchhcb.", ".bhhhhb.", "..bbbb..", ".hbllbh.", "..bllb..", "..k..k..",
     ".k....k.", ".k....k.",
 ];
 
 const CODER_WALK_B: &[&str] = &[
-    "..bbbb..", ".bBBBBb.", ".bchhcb.", ".bhhhhb.", "..bbbb..", "..bBBb..", ".hbBBbh.", "...kk...",
+    "..bbbb..", ".bllllb.", ".bchhcb.", ".bhhhhb.", "..bbbb..", "..bllb..", ".hbllbh.", "...kk...",
     "..k..k..", "..k..k..",
 ];
 
 const CODER_JUMP: &[&str] = &[
-    "h.bbbb.h", ".bBBBBb.", ".bchhcb.", ".bhhhhb.", "..bbbb..", "..bBBb..", "..bBBb..", ".k....k.",
+    "h.bbbb.h", ".bllllb.", ".bchhcb.", ".bhhhhb.", "..bbbb..", "..bllb..", "..bllb..", ".k....k.",
     ".k....k.", "........",
 ];
 
@@ -581,7 +581,7 @@ fn build_palette() -> BTreeMap<String, String> {
         ("g", "#34D399"),
         ("c", "#38BDF8"),
         ("b", "#3B82F6"),
-        ("B", "#60A5FA"),
+        ("l", "#60A5FA"),
         ("p", "#A78BFA"),
         ("y", "#FBBF24"),
         ("r", "#F87171"),

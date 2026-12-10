@@ -1,7 +1,7 @@
 id = "agent-radar"
 name = "Official Agent Radar"
-version = "0.2.0"
-description = "Passive AI agent & Ollama discovery built on veil-sdk — automatically yields to richer push integrations (Claude Code, Gemini CLI, Cursor, OpenCode, Codex) to avoid duplicate cards."
+version = "0.3.0"
+description = "Passive AI agent & Ollama discovery built on veil-sdk — automatically yields to any active push integration matching owner_pid or source slug to avoid duplicate cards."
 author = "Veil Contributors"
 permissions = ["bus.publish", "bus.subscribe"]
 entry = "veil-plugin-agent-radar"
