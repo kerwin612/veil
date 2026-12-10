@@ -4,6 +4,12 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **CLI Layout Registration & Panel Opacity (`crates/veil/src/main.rs`)**:
+  - `veil layout register <ID> --file <path> [--name <NAME>] [--surface lock|panel] [--role primary|secondary|all]` registers a declarative `LayoutDocument` (`.toml` or `.json`) over local IPC, so a one-off custom surface no longer needs a `layout.provide` plugin directory. `builtin:*` IDs are refused, and registrations are runtime-only: they are dropped when the daemon restarts and must be re-registered.
+  - `veil layout unregister <ID>` removes a runtime-registered layout (built-in layouts stay protected).
+  - `veil panel add` / `veil panel push` gained `--opacity <0.4..1.0>`; `PanelControlPatch::opacity`, `StateHub::control_panel()`, and the Control Center slider already supported it, but the CLI had no way to set it.
+
 ## [0.8.5] - 2026-12-10
 
 ### Improved
