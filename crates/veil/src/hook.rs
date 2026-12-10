@@ -262,37 +262,97 @@ fn default_display_title(source: &str) -> String {
     }
 }
 
-fn current_parent_pid() -> Option<u32> {
-    #[cfg(unix)]
-    {
-        unsafe extern "C" {
-            fn getppid() -> i32;
-        }
-        let ppid = unsafe { getppid() };
-        if ppid > 1 { Some(ppid as u32) } else { None }
+/// Maximum number of ancestor hops inspected while resolving the owning agent host process.
+const MAX_OWNER_HOPS: u32 = 8;
+
+/// Normalize a process image path or name for wrapper detection
+/// (`C:\Windows\System32\cmd.exe` -> `cmd`, `/bin/sh` -> `sh`).
+fn normalize_process_name(raw: &str) -> String {
+    let base = raw
+        .trim()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_ascii_lowercase();
+    base.strip_suffix(".exe").unwrap_or(&base).to_string()
+}
+
+/// Short-lived launcher processes agents spawn around a hook command
+/// (`cmd /c ...`, `/bin/sh -c ...`, `powershell -Command ...`).
+fn is_shell_wrapper(raw_name: &str) -> bool {
+    matches!(
+        normalize_process_name(raw_name).as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "ash"
+            | "ksh"
+            | "mksh"
+            | "fish"
+            | "csh"
+            | "tcsh"
+            | "cmd"
+            | "command"
+            | "powershell"
+            | "pwsh"
+            | "env"
+            | "nohup"
+            | "nice"
+            | "timeout"
+            | "stdbuf"
+            | "setsid"
+    )
+}
+
+/// Read `(parent_pid, process_image_name)` for `pid`, or `None` when the OS lookup fails.
+#[cfg(target_os = "windows")]
+fn process_info(pid: u32) -> Option<(u32, String)> {
+    #[repr(C)]
+    struct ProcessBasicInformation {
+        exit_status: i32,
+        peb_base_address: *mut core::ffi::c_void,
+        affinity_mask: usize,
+        base_priority: i32,
+        unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
     }
-    #[cfg(target_os = "windows")]
-    {
-        #[repr(C)]
-        struct ProcessBasicInformation {
-            exit_status: i32,
-            peb_base_address: *mut core::ffi::c_void,
-            affinity_mask: usize,
-            base_priority: i32,
-            unique_process_id: usize,
-            inherited_from_unique_process_id: usize,
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: *mut core::ffi::c_void,
+            process_information_class: u32,
+            process_information: *mut core::ffi::c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut core::ffi::c_void;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+        fn QueryFullProcessImageNameW(
+            process_handle: *mut core::ffi::c_void,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
         }
-        #[link(name = "ntdll")]
-        unsafe extern "system" {
-            fn NtQueryInformationProcess(
-                process_handle: *mut core::ffi::c_void,
-                process_information_class: u32,
-                process_information: *mut core::ffi::c_void,
-                process_information_length: u32,
-                return_length: *mut u32,
-            ) -> i32;
-        }
-        let current_process = (-1isize) as *mut core::ffi::c_void;
+
         let mut pbi = ProcessBasicInformation {
             exit_status: 0,
             peb_base_address: core::ptr::null_mut(),
@@ -302,25 +362,105 @@ fn current_parent_pid() -> Option<u32> {
             inherited_from_unique_process_id: 0,
         };
         let mut ret_len: u32 = 0;
-        let status = unsafe {
-            NtQueryInformationProcess(
-                current_process,
-                0,
-                (&raw mut pbi).cast(),
-                core::mem::size_of::<ProcessBasicInformation>() as u32,
-                &raw mut ret_len,
-            )
-        };
-        if status == 0 && pbi.inherited_from_unique_process_id > 1 {
-            u32::try_from(pbi.inherited_from_unique_process_id).ok()
-        } else {
-            None
+        let status = NtQueryInformationProcess(
+            handle,
+            0,
+            (&raw mut pbi).cast(),
+            core::mem::size_of::<ProcessBasicInformation>() as u32,
+            &raw mut ret_len,
+        );
+
+        let mut name_buf = vec![0u16; 1024];
+        let mut name_len = name_buf.len() as u32;
+        let name_ok =
+            QueryFullProcessImageNameW(handle, 0, name_buf.as_mut_ptr(), &raw mut name_len);
+        CloseHandle(handle);
+
+        if status != 0 || name_ok == 0 || name_len == 0 {
+            return None;
         }
+
+        let parent = u32::try_from(pbi.inherited_from_unique_process_id).ok()?;
+        let end = (name_len as usize).min(name_buf.len());
+        let name = String::from_utf16_lossy(&name_buf[..end]);
+        Some((parent, name))
     }
-    #[cfg(not(any(unix, target_os = "windows")))]
-    {
-        None
+}
+
+/// Read `(parent_pid, process_name)` from `/proc` (no subprocess spawned).
+#[cfg(target_os = "linux")]
+fn process_info(pid: u32) -> Option<(u32, String)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // `comm` may contain spaces and parentheses; fields after the final ')' are stable.
+    let after_comm = stat.rsplit_once(')')?.1;
+    let mut fields = after_comm.split_whitespace();
+    let _state = fields.next()?;
+    let parent: u32 = fields.next()?.parse().ok()?;
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
     }
+    Some((parent, name.to_string()))
+}
+
+/// Read `(parent_pid, process_name)` via `ps` (macOS / BSD have no `/proc`).
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_info(pid: u32) -> Option<(u32, String)> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|line| !line.trim().is_empty())?;
+    let mut parts = line.trim().splitn(2, char::is_whitespace);
+    let parent: u32 = parts.next()?.trim().parse().ok()?;
+    let name = parts.next()?.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some((parent, name.to_string()))
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn process_info(_pid: u32) -> Option<(u32, String)> {
+    None
+}
+
+/// Resolve the owning agent host PID for a hook process.
+///
+/// Agents normally launch hook commands through a short-lived shell wrapper, so tying the card
+/// to the immediate parent would let `StateHub::sweep_expired()` prune it as soon as the hook
+/// returns. Walk up past known wrappers to the first non-wrapper ancestor instead.
+///
+/// Returns `None` (TTL-only card lifetime) whenever the chain cannot be classified, so a failed
+/// lookup can never prune a live card.
+fn resolve_owner_pid_with<F>(start_pid: u32, info_of: F) -> Option<u32>
+where
+    F: Fn(u32) -> Option<(u32, String)>,
+{
+    // `info_of(pid)` yields `(parent_pid, name_of_pid)`, so the hook process itself is never
+    // classified: start from its parent and walk up until an ancestor is not a wrapper.
+    let (parent, _own_name) = info_of(start_pid)?;
+    let mut pid = parent;
+    for _ in 0..MAX_OWNER_HOPS {
+        if pid <= 1 {
+            return None;
+        }
+        let (next_parent, name) = info_of(pid)?;
+        if !is_shell_wrapper(&name) {
+            return Some(pid);
+        }
+        pid = next_parent;
+    }
+    None
+}
+
+fn resolve_owner_pid() -> Option<u32> {
+    resolve_owner_pid_with(std::process::id(), process_info)
 }
 
 /// Build the single-round-trip `IpcRequest::Batch` for a canonical hook event.
@@ -619,7 +759,7 @@ pub async fn run_hook(
     let display_title = title
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| default_display_title(&clean_source));
-    let effective_pid = owner_pid.or_else(current_parent_pid);
+    let effective_pid = owner_pid.or_else(resolve_owner_pid);
 
     let requests = build_batch_requests(
         &clean_source,
@@ -684,7 +824,82 @@ mod tests {
     }
 
     #[test]
-    fn detects_parent_pid_on_current_os() {
-        assert!(current_parent_pid().is_some());
+    fn normalizes_and_detects_shell_wrappers() {
+        assert_eq!(
+            normalize_process_name(r"C:\Windows\System32\cmd.exe"),
+            "cmd"
+        );
+        assert_eq!(normalize_process_name("/bin/sh"), "sh");
+        assert_eq!(normalize_process_name("PowerShell.EXE"), "powershell");
+        assert!(is_shell_wrapper("cmd.exe"));
+        assert!(is_shell_wrapper("/bin/bash"));
+        assert!(is_shell_wrapper("pwsh"));
+        assert!(is_shell_wrapper("env"));
+        assert!(!is_shell_wrapper("node"));
+        assert!(!is_shell_wrapper("MiniMax Code.exe"));
+        assert!(!is_shell_wrapper("claude"));
+    }
+
+    #[test]
+    fn resolves_owner_pid_past_shell_wrappers() {
+        // `info_of(pid)` = (parent_pid, name_of_pid):
+        // hook veil(100) -> cmd(200) -> powershell(300) -> agent host node(400)
+        let chain = |pid: u32| -> Option<(u32, String)> {
+            match pid {
+                100 => Some((200, "veil.exe".to_string())),
+                200 => Some((300, r"C:\Windows\System32\cmd.exe".to_string())),
+                300 => Some((400, "powershell.exe".to_string())),
+                400 => Some((500, "node.exe".to_string())),
+                _ => None,
+            }
+        };
+        assert_eq!(resolve_owner_pid_with(100, chain), Some(400));
+
+        // A non-wrapper immediate parent is returned as-is.
+        let direct = |pid: u32| -> Option<(u32, String)> {
+            match pid {
+                100 => Some((200, "veil.exe".to_string())),
+                200 => Some((300, "node.exe".to_string())),
+                _ => None,
+            }
+        };
+        assert_eq!(resolve_owner_pid_with(100, direct), Some(200));
+    }
+
+    #[test]
+    fn owner_pid_falls_back_to_none_when_chain_is_unreadable() {
+        // Immediate parent is a shell whose own parent cannot be inspected.
+        let unreadable = |pid: u32| -> Option<(u32, String)> {
+            match pid {
+                100 => Some((200, "veil.exe".to_string())),
+                200 => Some((300, "sh".to_string())),
+                _ => None,
+            }
+        };
+        assert_eq!(resolve_owner_pid_with(100, unreadable), None);
+
+        // Chain that never leaves wrappers within the hop budget.
+        let endless_shells =
+            |pid: u32| -> Option<(u32, String)> { Some((pid + 1, "sh".to_string())) };
+        assert_eq!(resolve_owner_pid_with(100, endless_shells), None);
+
+        // Chain that reaches init / root.
+        let to_init = |pid: u32| -> Option<(u32, String)> {
+            match pid {
+                100 => Some((200, "veil.exe".to_string())),
+                _ => Some((1, "sh".to_string())),
+            }
+        };
+        assert_eq!(resolve_owner_pid_with(100, to_init), None);
+
+        // Unreadable hook process / immediate parent.
+        let no_parent = |_pid: u32| -> Option<(u32, String)> { None };
+        assert_eq!(resolve_owner_pid_with(100, no_parent), None);
+    }
+
+    #[test]
+    fn resolves_owner_pid_on_current_os_without_panicking() {
+        // Smoke test for the OS-specific lookup; `None` (TTL-only lifetime) is a valid outcome.
+        let _ = resolve_owner_pid();
     }
 }

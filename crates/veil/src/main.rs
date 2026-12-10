@@ -181,6 +181,7 @@ enum Commands {
         #[arg(long)]
         event: Option<String>,
         /// Optional owning agent host PID (card auto-prunes immediately when that process exits).
+        /// When omitted, Veil walks up past short-lived shell wrappers to the first non-wrapper ancestor.
         #[arg(long)]
         owner_pid: Option<u32>,
     },
