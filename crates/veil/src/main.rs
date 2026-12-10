@@ -2417,7 +2417,11 @@ fn load_layout_document(path: &Path) -> Result<LayoutDocument> {
 
 /// `builtin:*` IDs belong to Veil's compiled-in layouts and must never be shadowed.
 fn validate_cli_layout_id(id: &str) -> Result<()> {
-    if id.starts_with("builtin:") {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        bail!("layout ID must not be empty");
+    }
+    if trimmed.to_ascii_lowercase().starts_with("builtin:") {
         bail!("`builtin:*` layout IDs are reserved for Veil's built-in layouts");
     }
     Ok(())
@@ -2439,6 +2443,8 @@ mod tests {
     fn cli_layout_registration_parses_documents_and_guards_builtin_ids() {
         assert!(validate_cli_layout_id("notice:panel").is_ok());
         assert!(validate_cli_layout_id("builtin:panel-default").is_err());
+        assert!(validate_cli_layout_id("BUILTIN:panel-default").is_err());
+        assert!(validate_cli_layout_id("   ").is_err());
 
         let toml_doc = parse_layout_document("[root]\ntype = \"column\"\n", "toml").unwrap();
         assert!(toml_doc.background.is_none());

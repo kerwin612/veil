@@ -203,8 +203,14 @@ pub fn dispatch_request(
         }
         IpcRequest::RegisterLayout { layout } => {
             let id = layout.id.clone();
-            hub.register_layout(layout);
-            IpcResponse::ok(format!("layout `{id}` registered"))
+            if hub.register_layout(layout) {
+                IpcResponse::ok(format!("layout `{id}` registered"))
+            } else {
+                IpcResponse::error(
+                    "forbidden",
+                    format!("layout ID `{id}` is empty or reserved (`builtin:*`)"),
+                )
+            }
         }
         IpcRequest::UnregisterLayout { id } => {
             if hub.unregister_layout(&id) {

@@ -218,7 +218,7 @@ pub fn clamp_bounds_to_monitors(
         .unwrap_or(&monitors[0]);
     let (w, h) = fit_to_monitor(w, h, primary);
     let px = primary.x + (primary.width as i32 - w as i32 - 24).max(0);
-    let py = primary.y + 24;
+    let py = primary.y + 24.min((primary.height as i32 - h as i32).max(0));
     (px, py, w, h)
 }
 
@@ -465,5 +465,13 @@ mod tests {
             clamp_bounds_to_monitors(-10, -10, 10, 10, &[]),
             (0, 0, 220, 140)
         );
+    }
+
+    #[test]
+    fn full_height_offscreen_panel_does_not_overflow_bottom_edge() {
+        let m = monitor(0, 0, 1440, 900, true);
+        let (px, py, w, h) =
+            clamp_bounds_to_monitors(5000, 5000, 3840, 2160, std::slice::from_ref(&m));
+        assert_eq!((px, py, w, h), (0, 0, 1440, 900));
     }
 }

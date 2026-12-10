@@ -236,7 +236,11 @@ impl PanelSpec {
         self.width = self.width.clamp(220, 2400);
         self.height = self.height.clamp(120, 1600);
         self.margin = self.margin.clamp(0, 240);
-        self.opacity = self.opacity.clamp(0.4, 1.0);
+        self.opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.4, 1.0)
+        } else {
+            0.94
+        };
         self.demote_after_secs = self.demote_after_secs.min(3600);
         self.hotkey = self
             .hotkey

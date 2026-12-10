@@ -725,7 +725,15 @@ impl StateHub {
 
     /// Register a candidate layout from either built-ins or a `layout.provide` plugin.
     /// Registration does NOT hijack the active screen — explicit user binding arbitrates.
-    pub fn register_layout(&self, layout: LayoutRegistration) {
+    /// Register a layout document. Refuses empty IDs or non-builtin attempts to shadow `builtin:*`.
+    pub fn register_layout(&self, layout: LayoutRegistration) -> bool {
+        let trimmed = layout.id.trim();
+        if trimmed.is_empty()
+            || (trimmed.to_ascii_lowercase().starts_with("builtin:")
+                && layout.provider != "builtin")
+        {
+            return false;
+        }
         let rev = {
             let mut g = self.inner.write().expect("hub lock");
             g.layouts.insert(layout.id.clone(), layout);
@@ -733,6 +741,7 @@ impl StateHub {
             g.revision
         };
         self.emit(HubEvent::SnapshotChanged { revision: rev });
+        true
     }
 
     pub fn unregister_layout(&self, id: &str) -> bool {
