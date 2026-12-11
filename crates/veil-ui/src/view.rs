@@ -27,7 +27,6 @@ use veil_protocol::{
 pub enum SurfaceUiEvent {
     PluginAction { plugin_id: String, action: String },
     ExitAmbientDisplay,
-    SystemLockWithAwake,
 }
 
 pub struct ViewContext<'a> {
@@ -1865,12 +1864,6 @@ fn render_unlock_hud<'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, Sur
                 .size(13)
                 .color(pal.text_secondary),
             space().width(Length::Fill),
-            styled_button(
-                "Lock OS + Awake",
-                ButtonTone::Secondary,
-                pal,
-                SurfaceUiEvent::SystemLockWithAwake,
-            ),
             styled_button(
                 "Exit Display (Esc)",
                 ButtonTone::Primary,

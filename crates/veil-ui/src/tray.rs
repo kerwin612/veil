@@ -74,8 +74,6 @@ struct TrayMenuIds {
     open_manager: MenuId,
     preview_lock: Option<MenuId>,
     lock_ghost: Option<MenuId>,
-    lock_strict: Option<MenuId>,
-    system_lock: Option<MenuId>,
     panel_toggles: Vec<(MenuId, String)>,
     toggle_all_panels: Option<MenuId>,
     dismiss_ephemeral: Option<MenuId>,
@@ -100,85 +98,37 @@ fn escape_menu_label(label: &str) -> String {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn build_tray_menu(
     locked: bool,
-    lock_mode: LockMode,
     panels: &[PanelMenuSnapshot],
     permissions_missing: bool,
 ) -> (Menu, TrayMenuIds, String) {
     let menu = Menu::new();
     if locked {
-        #[cfg(target_os = "macos")]
-        {
-            let mode_label = match lock_mode {
-                LockMode::Ghost => "Ghost Mode",
-                LockMode::Strict => "Strict Mode",
-            };
-            let status_item = MenuItem::new(format!("[LOCKED] {mode_label} Active"), false, None);
-            let item_unlock_now = MenuItem::new("Unlock Veil (Enter Password)...", true, None);
-            let item_system_lock = MenuItem::new("Lock OS + Keep Agents Awake", true, None);
-            let item_open_manager = MenuItem::new("Open Control Center (Unlock First)", true, None);
-            let item_quit = MenuItem::new("Quit Veil (Unlock First)", true, None);
+        let status_item = MenuItem::new("[LOCKED] Veil Lock Active", false, None);
+        let item_unlock_now = MenuItem::new("Unlock Veil (Enter Password)...", true, None);
+        let item_open_manager = MenuItem::new("Open Control Center (Unlock First)", true, None);
+        let item_quit = MenuItem::new("Quit Veil (Unlock First)", true, None);
 
-            let _ = menu.append(&status_item);
-            let _ = menu.append(&item_unlock_now);
-            let _ = menu.append(&item_system_lock);
-            let _ = menu.append(&PredefinedMenuItem::separator());
-            let _ = menu.append(&item_open_manager);
-            let _ = menu.append(&item_quit);
+        let _ = menu.append(&status_item);
+        let _ = menu.append(&item_unlock_now);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&item_open_manager);
+        let _ = menu.append(&item_quit);
 
-            let ids = TrayMenuIds {
-                setup_permissions: None,
-                unlock_now: Some(item_unlock_now.id().clone()),
-                open_manager: item_open_manager.id().clone(),
-                preview_lock: None,
-                lock_ghost: None,
-                lock_strict: None,
-                system_lock: Some(item_system_lock.id().clone()),
-                panel_toggles: Vec::new(),
-                toggle_all_panels: None,
-                dismiss_ephemeral: None,
-                toggle_awake: None,
-                reload: None,
-                quit: item_quit.id().clone(),
-            };
-            let tooltip = format!("Veil · LOCKED ({mode_label}) · Click to Unlock");
-            return (menu, ids, tooltip);
-        }
-
-        #[cfg(target_os = "windows")]
-        {
-            let mode_label = match lock_mode {
-                LockMode::Ghost => "Ghost Mode",
-                LockMode::Strict => "Strict Mode",
-            };
-            let status_item = MenuItem::new(format!("[LOCKED] {mode_label} Active"), false, None);
-            let item_unlock_now = MenuItem::new("Unlock Veil (Enter Password)...", true, None);
-            let item_open_manager = MenuItem::new("Open Control Center (Unlock First)", true, None);
-            let item_quit = MenuItem::new("Quit Veil (Unlock First)", true, None);
-
-            let _ = menu.append(&status_item);
-            let _ = menu.append(&item_unlock_now);
-            let _ = menu.append(&PredefinedMenuItem::separator());
-            let _ = menu.append(&item_open_manager);
-            let _ = menu.append(&item_quit);
-
-            let ids = TrayMenuIds {
-                setup_permissions: None,
-                unlock_now: Some(item_unlock_now.id().clone()),
-                open_manager: item_open_manager.id().clone(),
-                preview_lock: None,
-                lock_ghost: None,
-                lock_strict: None,
-                system_lock: None,
-                panel_toggles: Vec::new(),
-                toggle_all_panels: None,
-                dismiss_ephemeral: None,
-                toggle_awake: None,
-                reload: None,
-                quit: item_quit.id().clone(),
-            };
-            let tooltip = format!("Veil · LOCKED ({mode_label}) · Click to Unlock");
-            return (menu, ids, tooltip);
-        }
+        let ids = TrayMenuIds {
+            setup_permissions: None,
+            unlock_now: Some(item_unlock_now.id().clone()),
+            open_manager: item_open_manager.id().clone(),
+            preview_lock: None,
+            lock_ghost: None,
+            panel_toggles: Vec::new(),
+            toggle_all_panels: None,
+            dismiss_ephemeral: None,
+            toggle_awake: None,
+            reload: None,
+            quit: item_quit.id().clone(),
+        };
+        let tooltip = "Veil · LOCKED · Click to Unlock".to_string();
+        return (menu, ids, tooltip);
     }
 
     let setup_permissions = if permissions_missing {
@@ -193,43 +143,18 @@ fn build_tray_menu(
 
     let item_open_manager = MenuItem::new("Open Veil Control Center", true, None);
     let item_preview_lock = MenuItem::new("Safe Preview Lock Screen", true, None);
-    #[cfg(target_os = "windows")]
-    let (lock_ghost_id, lock_strict_id, system_lock_id) = {
-        let item_lock_ghost = MenuItem::new("Lock Screen (Ghost Mode)", true, None);
-        let item_lock_strict = MenuItem::new("Lock Screen (Strict Mode)", true, None);
-        let _ = menu.append(&item_open_manager);
-        let _ = menu.append(&item_preview_lock);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&item_lock_ghost);
-        let _ = menu.append(&item_lock_strict);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        (
-            Some(item_lock_ghost.id().clone()),
-            Some(item_lock_strict.id().clone()),
-            None,
-        )
+    let lock_label = if permissions_missing {
+        "Lock Screen · Setup Needed"
+    } else {
+        "Lock Screen"
     };
-    #[cfg(target_os = "macos")]
-    let (lock_ghost_id, lock_strict_id, system_lock_id) = {
-        let ghost_label = if permissions_missing {
-            "Lock Screen (Ghost Mode) · Setup Needed"
-        } else {
-            "Lock Screen (Ghost Mode)"
-        };
-        let item_lock_ghost = MenuItem::new(ghost_label, true, None);
-        let item_system_lock = MenuItem::new("Lock OS + Keep Agents Awake", true, None);
-        let _ = menu.append(&item_open_manager);
-        let _ = menu.append(&item_preview_lock);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        let _ = menu.append(&item_lock_ghost);
-        let _ = menu.append(&item_system_lock);
-        let _ = menu.append(&PredefinedMenuItem::separator());
-        (
-            Some(item_lock_ghost.id().clone()),
-            None,
-            Some(item_system_lock.id().clone()),
-        )
-    };
+    let item_lock_ghost = MenuItem::new(lock_label, true, None);
+    let _ = menu.append(&item_open_manager);
+    let _ = menu.append(&item_preview_lock);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let _ = menu.append(&item_lock_ghost);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let lock_ghost_id = Some(item_lock_ghost.id().clone());
     let item_toggle_awake = MenuItem::new("Toggle Keep Awake", true, None);
     let item_reload = MenuItem::new(escape_menu_label("Reload Config & Theme"), true, None);
     let item_quit = MenuItem::new("Quit Veil", true, None);
@@ -288,8 +213,6 @@ fn build_tray_menu(
         open_manager: item_open_manager.id().clone(),
         preview_lock: Some(item_preview_lock.id().clone()),
         lock_ghost: lock_ghost_id,
-        lock_strict: lock_strict_id,
-        system_lock: system_lock_id,
         panel_toggles,
         toggle_all_panels,
         dismiss_ephemeral,
@@ -326,12 +249,6 @@ fn handle_menu_event(ev_id: &MenuId, ids: &TrayMenuIds, hub: &StateHub) -> bool 
         hub.emit(HubEvent::LockRequested {
             mode: LockMode::Ghost,
         });
-    } else if ids.lock_strict.as_ref().is_some_and(|id| id == ev_id) {
-        hub.emit(HubEvent::LockRequested {
-            mode: LockMode::Strict,
-        });
-    } else if ids.system_lock.as_ref().is_some_and(|id| id == ev_id) {
-        hub.emit(HubEvent::SystemLockRequested);
     } else if let Some((_, panel_id)) = ids.panel_toggles.iter().find(|(mid, _)| mid == ev_id) {
         hub.toggle_panel(panel_id);
     } else if ids.toggle_all_panels.as_ref().is_some_and(|id| id == ev_id) {
@@ -357,9 +274,9 @@ fn handle_menu_event(ev_id: &MenuId, ids: &TrayMenuIds, hub: &StateHub) -> bool 
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos"))]
-fn build_shield_icon() -> Icon {
+fn build_shield_icon(locked: bool) -> Icon {
     const SIZE: u32 = 32;
-    let rgba = crate::design::build_app_icon_rgba(SIZE);
+    let rgba = crate::design::build_tray_icon_rgba(SIZE, locked);
     Icon::from_rgba(rgba, SIZE, SIZE).expect("valid tray icon")
 }
 
@@ -422,14 +339,10 @@ impl MainThreadTrayHost {
         let last_locked = initial_status.locked;
         let last_lock_mode = initial_status.lock_mode;
         let last_panels = snapshot_panels(&hub.list_panels());
-        let (initial_menu, ids, initial_tooltip) = build_tray_menu(
-            last_locked,
-            last_lock_mode,
-            &last_panels,
-            permissions_missing,
-        );
+        let (initial_menu, ids, initial_tooltip) =
+            build_tray_menu(last_locked, &last_panels, permissions_missing);
 
-        let icon = build_shield_icon();
+        let icon = build_shield_icon(last_locked);
         let tray = match TrayIconBuilder::new()
             .with_menu(Box::new(initial_menu))
             .with_menu_on_left_click(true)
@@ -484,13 +397,13 @@ impl MainThreadTrayHost {
             || cur_panels != self.last_panels
             || permissions_missing != self.last_permissions_missing
         {
+            let locked_changed = cur_status.locked != self.last_locked;
             self.last_locked = cur_status.locked;
             self.last_lock_mode = cur_status.lock_mode;
             self.last_panels = cur_panels;
             self.last_permissions_missing = permissions_missing;
             let (next_menu, next_ids, next_tooltip) = build_tray_menu(
                 self.last_locked,
-                self.last_lock_mode,
                 &self.last_panels,
                 self.last_permissions_missing,
             );
@@ -498,6 +411,9 @@ impl MainThreadTrayHost {
             if let Some(t) = self.tray.as_ref() {
                 t.set_menu(Some(Box::new(next_menu)));
                 let _ = t.set_tooltip(Some(next_tooltip));
+                if locked_changed {
+                    let _ = t.set_icon(Some(build_shield_icon(self.last_locked)));
+                }
             }
             if panel_hotkeys_changed {
                 rebind_hotkeys(
@@ -592,9 +508,9 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
     let mut last_panels = snapshot_panels(&hub.list_panels());
     let mut current_hotkeys = initial_hotkeys;
     let (initial_menu, mut ids, initial_tooltip) =
-        build_tray_menu(last_locked, last_lock_mode, &last_panels, false);
+        build_tray_menu(last_locked, &last_panels, false);
 
-    let icon = build_shield_icon();
+    let icon = build_shield_icon(last_locked);
     let tray: Option<TrayIcon> = match TrayIconBuilder::new()
         .with_menu(Box::new(initial_menu))
         .with_menu_on_left_click(false)
@@ -637,15 +553,19 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
             || cur_status.lock_mode != last_lock_mode
             || cur_panels != last_panels
         {
+            let locked_changed = cur_status.locked != last_locked;
             last_locked = cur_status.locked;
             last_lock_mode = cur_status.lock_mode;
             last_panels = cur_panels;
             let (next_menu, next_ids, next_tooltip) =
-                build_tray_menu(last_locked, last_lock_mode, &last_panels, false);
+                build_tray_menu(last_locked, &last_panels, false);
             ids = next_ids;
             if let Some(t) = tray.as_ref() {
                 t.set_menu(Some(Box::new(next_menu)));
                 let _ = t.set_tooltip(Some(next_tooltip));
+                if locked_changed {
+                    let _ = t.set_icon(Some(build_shield_icon(last_locked)));
+                }
             }
             if panel_hotkeys_changed {
                 rebind_hotkeys(
@@ -783,14 +703,6 @@ impl ksni::Tray for LinuxVeilTray {
                     ..Default::default()
                 }
                 .into(),
-                StandardItem {
-                    label: "Lock OS + Keep Agents Awake".into(),
-                    activate: Box::new(|this: &mut Self| {
-                        this.hub.emit(HubEvent::SystemLockRequested);
-                    }),
-                    ..Default::default()
-                }
-                .into(),
                 ksni::MenuItem::Separator,
                 StandardItem {
                     label: "Open Veil Control Center".into(),
@@ -839,14 +751,6 @@ impl ksni::Tray for LinuxVeilTray {
                     this.hub.emit(HubEvent::LockRequested {
                         mode: LockMode::Strict,
                     });
-                }),
-                ..Default::default()
-            }
-            .into(),
-            StandardItem {
-                label: "Lock OS + Keep Agents Awake".into(),
-                activate: Box::new(|this: &mut Self| {
-                    this.hub.emit(HubEvent::SystemLockRequested);
                 }),
                 ..Default::default()
             }
@@ -960,9 +864,9 @@ impl ksni::Tray for LinuxVeilTray {
 }
 
 #[cfg(target_os = "linux")]
-fn build_argb32_shield_icon() -> Vec<u8> {
+fn build_argb32_shield_icon(locked: bool) -> Vec<u8> {
     const SIZE: u32 = 32;
-    let rgba = crate::design::build_app_icon_rgba(SIZE);
+    let rgba = crate::design::build_tray_icon_rgba(SIZE, locked);
     let mut argb = Vec::with_capacity(rgba.len());
     for px in rgba.chunks_exact(4) {
         argb.push(px[3]); // A
@@ -988,7 +892,7 @@ fn run_linux_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mo
         locked: last_locked,
         lock_mode: last_lock_mode,
         panels: last_panels.clone(),
-        icon_argb32: build_argb32_shield_icon(),
+        icon_argb32: build_argb32_shield_icon(last_locked),
     };
     let handle = match tray_service.spawn() {
         Ok(h) => Some(h),
@@ -1022,6 +926,7 @@ fn run_linux_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mo
             || cur_status.lock_mode != last_lock_mode
             || cur_panels != last_panels
         {
+            let locked_changed = cur_status.locked != last_locked;
             last_locked = cur_status.locked;
             last_lock_mode = cur_status.lock_mode;
             last_panels = cur_panels;
@@ -1029,10 +934,14 @@ fn run_linux_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mo
                 let locked_copy = last_locked;
                 let mode_copy = last_lock_mode;
                 let panels_copy = last_panels.clone();
+                let next_icon = locked_changed.then(|| build_argb32_shield_icon(locked_copy));
                 h.update(move |tray: &mut LinuxVeilTray| {
                     tray.locked = locked_copy;
                     tray.lock_mode = mode_copy;
                     tray.panels = panels_copy;
+                    if let Some(icon) = next_icon {
+                        tray.icon_argb32 = icon;
+                    }
                 });
             }
             if panel_hotkeys_changed {

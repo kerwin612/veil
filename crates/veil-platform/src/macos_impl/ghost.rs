@@ -162,7 +162,7 @@ pub fn check_permissions() -> PlatformPermissionStatus {
         None
     } else if !ax_ok && !im_ok {
         Some(
-            "Ghost Lock requires Accessibility & Input Monitoring permissions so Veil can block physical HID input while passing Remote Desktop & AI Agent input through to the Virtual Display. Click Grant below (or use `Lock OS + Keep Awake` with zero permissions).".into(),
+            "Lock Screen requires Accessibility & Input Monitoring permissions so Veil can block physical HID input while passing Remote Desktop & AI Agent input through to the Virtual Display. Click Grant below to enable.".into(),
         )
     } else if !ax_ok {
         Some(

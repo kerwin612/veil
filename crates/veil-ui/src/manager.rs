@@ -217,7 +217,6 @@ pub enum ManagerAction {
     ToggleShareOptions,
     OpenScreenshotsDir,
     EngageRealLock(LockMode),
-    SystemLockWithAwake,
     PushDemoData,
     ClearDemoData,
     ClearCompletedAgents,
@@ -768,12 +767,12 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     } else if !data.permissions.all_granted {
         "Permission Required"
     } else {
-        "Ghost Mode Ready"
+        "Ready"
     };
     let banner_title = if security_lock_os {
         "Lock Screen"
     } else {
-        "Ambient Display & OS Lock"
+        "Ambient Status Display"
     };
 
     let banner_actions: Element<'a, ManagerAction> = if !security_lock_os {
@@ -783,12 +782,6 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 ButtonTone::Ghost,
                 pal,
                 ManagerAction::SelectTab(ManagerTab::Surfaces),
-            ),
-            styled_button(
-                "Lock OS + Awake",
-                ButtonTone::Tinted(pal.warn),
-                pal,
-                ManagerAction::SystemLockWithAwake,
             ),
             styled_button(
                 "Enter Display",
@@ -823,23 +816,18 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 ManagerAction::EngageRealLock(LockMode::Ghost),
             )
         };
-        let mut r = row![styled_button(
-            "Configure",
-            ButtonTone::Ghost,
-            pal,
-            ManagerAction::SelectTab(ManagerTab::Surfaces),
-        ),]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        if caps.platform == "macos" {
-            r = r.push(styled_button(
-                "Lock OS + Awake",
-                ButtonTone::Secondary,
+        row![
+            styled_button(
+                "Configure",
+                ButtonTone::Ghost,
                 pal,
-                ManagerAction::SystemLockWithAwake,
-            ));
-        }
-        r.push(lock_cta).into()
+                ManagerAction::SelectTab(ManagerTab::Surfaces),
+            ),
+            lock_cta,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .into()
     };
 
     let lock_banner = card(
@@ -3513,15 +3501,10 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
             18.0,
         )
     } else {
-        let os_lock_hint = if caps.platform == "macos" {
-            "On macOS, Veil requires zero Accessibility or Input Monitoring permissions. Use Ambient Display for live desk status (press Esc to exit) and macOS native Lock Screen (⌘⌃Q) with Keep-Awake for hardware-grade security while background AI coding agents stay online."
-        } else {
-            "On Ubuntu Linux, Veil requires zero input-grab hooks. Use Ambient Display for live desk status (press Esc to exit) and native OS Lock (Super+L / loginctl) with Keep-Awake for hardware-grade security while background AI coding agents stay online."
-        };
         card(
             column![
                 row![
-                    text("NATIVE OS LOCK & ZERO-PERMISSION SECURITY")
+                    text("AMBIENT STATUS DISPLAY")
                         .size(11)
                         .font(FONT_SEMIBOLD)
                         .color(pal.text_muted),
@@ -3529,21 +3512,9 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                     badge("ZERO PERMISSIONS", pal.success),
                 ]
                 .align_y(Alignment::Center),
-                text(os_lock_hint).size(12.5).color(pal.text_secondary),
-                row![
-                    styled_button(
-                        "Lock OS + Keep Agents Awake",
-                        ButtonTone::Tinted(pal.warn),
-                        pal,
-                        ManagerAction::SystemLockWithAwake,
-                    ),
-                    text("Arms Keep-Awake (CPU & network active) and immediately engages native OS lock.")
-                        .size(12)
-                        .color(pal.text_muted)
-                        .width(Length::Fill),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
+                text("On Ubuntu Linux, Veil runs as a zero-permission Ambient Status Display (press Esc to exit) while Keep-Awake keeps background AI coding agents online.")
+                    .size(12.5)
+                    .color(pal.text_secondary),
             ]
             .spacing(12)
             .into(),

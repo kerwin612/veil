@@ -683,9 +683,6 @@ impl VeilDaemon {
                     Task::none()
                 }
             }
-            Message::SurfaceUi(SurfaceUiEvent::SystemLockWithAwake) => {
-                self.engage_native_os_lock_with_awake()
-            }
             Message::RemoteUnlockInputChanged(s) => {
                 self.remote_unlock_input = s;
                 Task::none()
@@ -2459,7 +2456,6 @@ impl VeilDaemon {
                 Task::none()
             }
             ManagerAction::EngageRealLock(mode) => self.enter_lock(mode),
-            ManagerAction::SystemLockWithAwake => self.engage_native_os_lock_with_awake(),
             ManagerAction::PushDemoData => {
                 seed_demo_data(&self.hub);
                 self.refresh_cached_state();

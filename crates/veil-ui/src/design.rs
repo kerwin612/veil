@@ -225,11 +225,37 @@ pub fn veil_logo<'a, M: 'a>(pal: Palette, size: f32) -> Element<'a, M> {
 /// Render Veil's unified obsidian squircle + faceted diamond crystal icon into raw RGBA8 bytes
 /// (visually identical to `assets/veil.ico`) for window title bars, taskbar, and system tray.
 pub fn build_app_icon_rgba(size: u32) -> Vec<u8> {
+    build_tray_icon_rgba(size, false)
+}
+
+/// Render the Veil shield icon for system tray / Menu Bar.
+/// When `locked` is true, renders a warm amber rim and a high-contrast amber status badge dot in
+/// the bottom-right corner so Remote Desktop users can tell at a glance that Veil Lock is active.
+pub fn build_tray_icon_rgba(size: u32, locked: bool) -> Vec<u8> {
     fn mix_f(a: f32, b: f32, t: f32) -> f32 {
         a + (b - a) * t.clamp(0.0, 1.0)
     }
 
-    fn sample(nx: f32, ny: f32) -> [f32; 4] {
+    fn sample(nx: f32, ny: f32, locked: bool) -> [f32; 4] {
+        if locked {
+            // High-contrast bottom-right status badge (visible even at 16px in menu bar / RDP).
+            let bd = (nx - 0.56).hypot(ny - 0.56);
+            if bd <= 0.34 {
+                // Bright amber core (#F59E0B) with subtle top highlight (#FCD34D).
+                let hi = ((0.56 - ny) / 0.68 + 0.5).clamp(0.0, 1.0);
+                return [
+                    mix_f(245.0, 252.0, hi * 0.45),
+                    mix_f(158.0, 211.0, hi * 0.45),
+                    mix_f(11.0, 77.0, hi * 0.45),
+                    255.0,
+                ];
+            }
+            if bd <= 0.46 {
+                // Dark cutout ring so the amber dot pops on both light and dark taskbars.
+                return [11.0, 17.0, 32.0, 255.0];
+            }
+        }
+
         let r = 0.28_f32;
         let qx = nx.abs() - (0.90 - r);
         let qy = ny.abs() - (0.90 - r);
@@ -245,15 +271,28 @@ pub fn build_app_icon_rgba(size: u32) -> Vec<u8> {
 
         let glow_dist = nx.hypot(ny + 0.15);
         let glow = (-glow_dist * glow_dist * 2.8).exp() * 0.30;
-        cr = mix_f(cr, 56.0, glow);
-        cg = mix_f(cg, 189.0, glow);
-        cb = mix_f(cb, 248.0, glow);
+        if locked {
+            cr = mix_f(cr, 245.0, glow);
+            cg = mix_f(cg, 158.0, glow);
+            cb = mix_f(cb, 11.0, glow);
+        } else {
+            cr = mix_f(cr, 56.0, glow);
+            cg = mix_f(cg, 189.0, glow);
+            cb = mix_f(cb, 248.0, glow);
+        }
 
-        if sd_box > -0.045 {
-            let rim_t = ((sd_box + 0.045) / 0.045).clamp(0.0, 1.0);
-            cr = mix_f(cr, 96.0, 0.48 * rim_t);
-            cg = mix_f(cg, 165.0, 0.48 * rim_t);
-            cb = mix_f(cb, 250.0, 0.48 * rim_t);
+        let rim_w = if locked { 0.085 } else { 0.045 };
+        if sd_box > -rim_w {
+            let rim_t = ((sd_box + rim_w) / rim_w).clamp(0.0, 1.0);
+            if locked {
+                cr = mix_f(cr, 245.0, 0.85 * rim_t);
+                cg = mix_f(cg, 158.0, 0.85 * rim_t);
+                cb = mix_f(cb, 11.0, 0.85 * rim_t);
+            } else {
+                cr = mix_f(cr, 96.0, 0.48 * rim_t);
+                cg = mix_f(cg, 165.0, 0.48 * rim_t);
+                cb = mix_f(cb, 250.0, 0.48 * rim_t);
+            }
         }
 
         let d_outer = nx.abs() / 0.58 + ny.abs() / 0.64;
@@ -297,7 +336,7 @@ pub fn build_app_icon_rgba(size: u32) -> Vec<u8> {
                 for sx in 0..SS {
                     let nx = ((x as f32 + (sx as f32 + 0.5) / SS as f32) / s as f32) * 2.0 - 1.0;
                     let ny = ((y as f32 + (sy as f32 + 0.5) / SS as f32) / s as f32) * 2.0 - 1.0;
-                    let p = sample(nx, ny);
+                    let p = sample(nx, ny, locked);
                     let a = p[3] / 255.0;
                     acc[0] += p[0] * a;
                     acc[1] += p[1] * a;
