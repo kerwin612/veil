@@ -3788,7 +3788,18 @@ impl VeilDaemon {
             self.hub.sweep_expired();
             let panels_ticked = self.hub.tick_panels();
             self.sync_surface_geometries();
-            self.permissions = self.backend.check_permissions();
+            // Only poll OS permissions while they are still missing AND the Control Center is
+            // open — polling macOS TCC / CGEventTapCreate every 1s in the background spams
+            // `tccd` (`TCCAccessRequest()`) and WindowServer Mach ports 86,400 times/day.
+            if !self.permissions.all_granted
+                && !self.locked
+                && self
+                    .windows
+                    .values()
+                    .any(|r| matches!(r, WindowRole::Manager))
+            {
+                self.permissions = self.backend.check_permissions();
+            }
             self.refresh_cached_state();
             if panels_ticked && !self.locked {
                 let sync_task = self.sync_unlocked_surfaces();

@@ -8,7 +8,7 @@
 
 use super::{
     CFRelease, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayModeGetPixelWidth,
-    CGDisplayModeRelease, CGGetActiveDisplayList, CGMainDisplayID, CGRect, CGSize,
+    CGDisplayModeRelease, CGGetActiveDisplayList, CGMainDisplayID, CGPoint, CGRect, CGSize,
 };
 use crate::traits::{
     GhostDisplayIsolation, InputGateGuard, PermissionKind, PhysicalKeyEvent, PlatformError,
@@ -110,7 +110,8 @@ unsafe extern "C" {
 }
 
 unsafe extern "C" {
-    fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut c_void;
+    fn dispatch_queue_create(label: *const std::ffi::c_char, attr: *const c_void) -> *mut c_void;
+    fn dispatch_release(object: *mut c_void);
 }
 
 fn ns_string(s: &CStr) -> *mut AnyObject {
@@ -253,11 +254,12 @@ fn prompt_accessibility() {
 
 struct MacOsVirtualDisplayGuard {
     display: *mut AnyObject,
+    queue: *mut c_void,
     id: u32,
 }
 
-// SAFETY: `CGVirtualDisplay` is a reference-counted CoreGraphics ObjC object that only needs
-// to be kept alive until unlock and released on drop.
+// SAFETY: `CGVirtualDisplay` and its serial `dispatch_queue_t` are reference-counted CoreGraphics /
+// libdispatch objects that only need to stay alive until unlock and be released on drop.
 unsafe impl Send for MacOsVirtualDisplayGuard {}
 
 impl VirtualDisplayGuard for MacOsVirtualDisplayGuard {}
@@ -274,6 +276,12 @@ impl Drop for MacOsVirtualDisplayGuard {
                 let _: () = msg_send![self.display, release];
             }
             self.display = null_mut();
+        }
+        if !self.queue.is_null() {
+            unsafe {
+                dispatch_release(self.queue);
+            }
+            self.queue = null_mut();
         }
     }
 }
@@ -425,13 +433,17 @@ pub fn prepare_ghost_display() -> Result<GhostDisplayIsolation, PlatformError> {
                 code: 1,
             });
         }
-        let queue = dispatch_get_global_queue(0, 0) as *mut AnyObject;
+        // Dedicated serial queue per Apple's CGVirtualDisplayDescriptor contract.
+        let queue_raw = dispatch_queue_create(c"io.veil-rs.veil.vdisplay".as_ptr(), null_mut());
+        let queue = queue_raw as *mut AnyObject;
         let has_dispatch: Bool = msg_send![desc, respondsToSelector: sel!(setDispatchQueue:)];
         let has_queue: Bool = msg_send![desc, respondsToSelector: sel!(setQueue:)];
-        if has_dispatch.as_bool() {
-            let _: () = msg_send![desc, setDispatchQueue: queue];
-        } else if has_queue.as_bool() {
-            let _: () = msg_send![desc, setQueue: queue];
+        if !queue.is_null() {
+            if has_dispatch.as_bool() {
+                let _: () = msg_send![desc, setDispatchQueue: queue];
+            } else if has_queue.as_bool() {
+                let _: () = msg_send![desc, setQueue: queue];
+            }
         }
         let _: () = msg_send![desc, setName: ns_string(c"Veil Ghost Workspace")];
         let _: () = msg_send![desc, setMaxPixelsWide: max_px_w];
@@ -440,11 +452,23 @@ pub fn prepare_ghost_display() -> Result<GhostDisplayIsolation, PlatformError> {
         let _: () = msg_send![desc, setProductID: 0x5645u32];
         let _: () = msg_send![desc, setVendorID: 0x5649u32];
         let _: () = msg_send![desc, setSerialNum: serial_num];
+        // Standard sRGB chromaticity coordinates so ColorSync / WindowServer never fall back
+        // on degenerate (0, 0) primaries.
+        let has_wp: Bool = msg_send![desc, respondsToSelector: sel!(setWhitePoint:)];
+        if has_wp.as_bool() {
+            let _: () = msg_send![desc, setWhitePoint: CGPoint { x: 0.3127, y: 0.3290 }];
+            let _: () = msg_send![desc, setRedPrimary: CGPoint { x: 0.6400, y: 0.3300 }];
+            let _: () = msg_send![desc, setGreenPrimary: CGPoint { x: 0.3000, y: 0.6000 }];
+            let _: () = msg_send![desc, setBluePrimary: CGPoint { x: 0.1500, y: 0.0600 }];
+        }
 
         let alloc: *mut AnyObject = msg_send![disp_cls, alloc];
         let display: *mut AnyObject = msg_send![alloc, initWithDescriptor: desc];
         let _: () = msg_send![desc, release];
         if display.is_null() {
+            if !queue_raw.is_null() {
+                dispatch_release(queue_raw);
+            }
             return Err(PlatformError::OsError {
                 api: "CGVirtualDisplay.initWithDescriptor",
                 code: 2,
@@ -467,7 +491,11 @@ pub fn prepare_ghost_display() -> Result<GhostDisplayIsolation, PlatformError> {
         let _: () = msg_send![mode, release];
         let _: () = msg_send![settings, release];
         let id: u32 = msg_send![display, displayID];
-        let guard = MacOsVirtualDisplayGuard { display, id };
+        let guard = MacOsVirtualDisplayGuard {
+            display,
+            queue: queue_raw,
+            id,
+        };
         if !applied.as_bool() {
             return Err(PlatformError::OsError {
                 api: "CGVirtualDisplay.applySettings",
