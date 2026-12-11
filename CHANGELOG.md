@@ -4,6 +4,37 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.8.9] - 2026-12-11
+
+### Fixed
+- **macOS 1Hz TCC / `CGEventTap` Polling Storm Causing Remote Desktop Freezes (`crates/veil-ui/src/daemon.rs`)**:
+  - `handle_tick()` previously called `backend.check_permissions()` every 1 second unconditionally — even after all macOS permissions were granted and while locked — sending `TCCAccessRequest()` IPCs and probing `CGEventTapCreate` Mach ports 3,600 times/hour, which could stall `tccd` / `WindowServer` and freeze remote desktop video capture after long sessions.
+  - Background permission polling now runs **only** when permissions are still missing, Veil is unlocked, and the Control Center window is open (explicit checks on startup, lock entry, and Grant/Recheck/Reset remain intact).
+- **macOS `CGVirtualDisplayDescriptor` Hardening (`crates/veil-platform/src/macos_impl/ghost.rs`)**:
+  - Switched `CGVirtualDisplayDescriptor` from the global concurrent queue to a dedicated serial `dispatch_queue_t` (released cleanly on drop).
+  - Populated standard sRGB chromaticity coordinates (`whitePoint`, `redPrimary`, `greenPrimary`, `bluePrimary`) so ColorSync and WindowServer no longer fall back on degenerate `(0, 0)` primaries.
+
+## [0.8.8] - 2026-12-11
+
+### Changed
+- **Focused Lock Screen UX Across All Platforms (`crates/veil-ui/src/tray.rs`, `manager.rs`, `view.rs`, `daemon.rs`)**:
+  - Removed redundant `Strict Mode` (Windows) and `Lock OS + Keep Agents Awake` (macOS / Linux) entries from the System Tray and Control Center to eliminate cognitive overhead and focus on Veil's core Lock Screen / Ambient Display experience.
+
+### Added
+- **Live Locked-State Tray Icon Badge (`crates/veil-ui/src/design.rs`, `tray.rs`)**:
+  - Added a high-contrast amber rim and bottom-right status badge dot (`#F59E0B` with dark cutout ring) to the tray / Menu Bar icon whenever Veil Lock is active across Windows, macOS, and Ubuntu Linux, so Remote Desktop users can tell at a glance whether Veil Lock is engaged.
+
+## [0.8.7] - 2026-12-10
+
+### Fixed
+- **macOS Headless / External-Monitor-Off Ghost Lock Handling (`crates/veil-ui/src/daemon.rs`)**:
+  - Added `select_physical_lock_monitors()` and 1Hz display-topology reconciliation (`sync_ghost_lock_monitors`) during Ghost Lock so Veil **never** falls back to covering the `CGVirtualDisplay` when all physical monitors are powered off or disconnected (e.g. Mac mini with external monitor turned off), and automatically covers/uncovers physical displays on hotplug.
+- **macOS Lock Window Level & WindowServer Stability (`crates/veil-platform/src/macos_impl.rs`)**:
+  - Lowered macOS Lock windows from legacy `CGShieldingWindowLevel` (`2147483628`) to standard `NS_SCREEN_SAVER_WINDOW_LEVEL` (`1000`, with `RemoteUnlock` at `1001`) while keeping full Menu Bar & Dock coverage via `constrainFrameRect:` / `setLevel:` hooks, avoiding `ScreenCaptureKit` shield-layer conflicts.
+  - Stopped 1Hz `reassert_panel_z_order` (`orderFrontRegardless`) calls on tracked macOS Lock windows.
+- **`veil diag cover` Missing `AppKit` Framework Link (`crates/veil-platform/src/macos_impl/diag.rs`)**:
+  - Explicitly linked `AppKit` so the split lightweight `veil` CLI binary can instantiate `NSWindow` during cover diagnostics.
+
 ## [0.8.6] - 2026-12-10
 
 ### Added
