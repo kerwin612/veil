@@ -23,7 +23,6 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kerwin612/veil"
-homepage = "https://github.com/kerwin612/veil"
 description = "Ghost-overlay lock screen and AI agent telemetry dashboard that keeps desktop sessions and computer-use agents running uninterrupted."
 keywords = ["lock-screen", "overlay", "agent", "macos", "linux"]
 categories = ["gui", "command-line-utilities", "os"]
@@ -53,7 +52,7 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tokio = { version = "1", features = ["full"] }
-argon2 = "0.5"
+argon2 = { version = "0.5", features = ["std"] }
 rand = "0.8"
 directories = "6"
 png = "0.18"

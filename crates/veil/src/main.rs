@@ -171,7 +171,7 @@ enum Commands {
     },
     /// Native zero-dependency canonical Agent Hook reporter (reads JSON payload from stdin, sends over local IPC).
     Hook {
-        /// Agent source identifier (e.g. `claude-code`, `mcode`, `gemini-cli`, `cursor`, `codex-cli`, `opencode`).
+        /// Agent source identifier (e.g. `antigravity`, `claude-code`, `mcode`, `gemini-cli`, `cursor`, `codex-cli`, `opencode`).
         #[arg(long, default_value = "agent")]
         source: String,
         /// Optional human-readable display title (defaults to a friendly name for known sources).
@@ -180,10 +180,14 @@ enum Commands {
         /// Optional explicit canonical or vendor event name override (e.g. `approval.resolved`, `session.ended`).
         #[arg(long)]
         event: Option<String>,
-        /// Optional owning agent host PID (card auto-prunes immediately when that process exits).
+        /// Optional owning agent host PID (card auto-prunes immediately when that process exits; pass `0` to opt out).
         /// When omitted, Veil walks up past short-lived shell wrappers to the first non-wrapper ancestor.
         #[arg(long)]
         owner_pid: Option<u32>,
+        /// Print `{}` to stdout on exit (required by agents like Antigravity, Gemini CLI, and Cursor
+        /// that strictly parse hook stdout as JSON).
+        #[arg(long)]
+        stdout_json: bool,
     },
     /// Capture a GPU screenshot of `lock` or an unlocked `panel` (optionally by `--id`).
     Capture {
@@ -1505,8 +1509,9 @@ async fn run_cli_command(
             title,
             event,
             owner_pid,
+            stdout_json,
         } => {
-            hook::run_hook(&pipe, token, source, title, event, owner_pid).await;
+            hook::run_hook(&pipe, token, source, title, event, owner_pid, stdout_json).await;
         }
         Commands::Agent { action } => {
             let req = match action {

@@ -2,7 +2,7 @@
 
 > **Important Distinction**
 > - **`plugins/`** are **Veil-side plugins** that run *inside* Veil (e.g. `agent-radar`, `system-metrics`, `busy-coder`).
-> - **`integrations/`** are **Agent-side hooks & plugins** installed *inside your AI coding agent* (Claude Code, Gemini CLI, Cursor, OpenCode, Codex CLI). They **push** exact, real-time session events back into Veil's loopback HTTP API (`http://127.0.0.1:17420/api/v1/agents`).
+> - **`integrations/`** are **Agent-side hooks & plugins** installed *inside your AI coding agent* (Antigravity, Claude Code, Gemini CLI, Cursor, OpenCode, Codex CLI, MiniMax Code, Kimi Code, ZCode, etc.). Native `veil hook` plugins (Antigravity, MiniMax Code) **push** events directly over Veil's local IPC (no open port, no Node.js), while script-based hooks push via the opt-in loopback HTTP API (`http://127.0.0.1:17420/api/v1/agents`) or WSL2 Interop.
 
 Why use Agent-side integrations instead of passive process sniffing alone?
 - Passive sniffing (`agent-radar`) only knows that a `claude` or `cursor` process is alive.
@@ -15,6 +15,7 @@ Why use Agent-side integrations instead of passive process sniffing alone?
 
 | Agent | Integration Path | Native Mechanism | Events Streamed to Veil |
 | :--- | :--- | :--- | :--- |
+| **Antigravity (`agy` / 2.0 / IDE)** | [`antigravity/`](antigravity/) | Native `~/.gemini/config/plugins/veil-telemetry/` Plugin (`plugin.json` + root `hooks.json` + bundled Skill) | `SessionStart`, `PreInvocation`, `PreToolUse` (including `ask_question` → `WaitingAttention`), `PostToolUse`, `Stop` via native `veil hook --source antigravity --stdout-json` — no Node.js, no open port |
 | **Claude Code** | [`claude-code/`](claude-code/) | `.claude-plugin` & `~/.claude/settings.json` Hooks | `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`, `Notification`, `Stop`, `SessionEnd` |
 | **Gemini CLI** | [`gemini-cli/`](gemini-cli/) | `~/.gemini/settings.json` Hooks | `SessionStart`, `BeforeAgent`, `BeforeTool`, `AfterTool`, `Notification`, `AfterAgent`, `SessionEnd` |
 | **Cursor** | [`cursor/`](cursor/) | `~/.cursor/hooks.json` Agent Hooks | `beforeSubmitPrompt`, `preToolUse`, `postToolUse`, `beforeShellExecution`, `stop` |
@@ -44,6 +45,7 @@ All integrations are **zero-dependency** (Node.js 18+ built-in `fetch`), **fail-
 
 ```powershell
 # Install for a specific coding agent:
+node integrations/install.mjs --agent antigravity      # Native Antigravity plugin (~/.gemini/config/plugins/veil-telemetry) + WSL2 veil symlink
 node integrations/install.mjs --agent claude-code
 node integrations/install.mjs --agent gemini-cli
 node integrations/install.mjs --agent cursor
@@ -85,6 +87,17 @@ The TOML installer and native plugin are alternatives: **do not enable both**, o
 4. Start a new ZCode task — ZCode automatically activates plugin hooks and registers the Veil Skill with zero CLI commands required.
 
 As with Kimi Code, **do not enable both** the native ZCode plugin and `~/.zcode/cli/config.json` hooks at the same time (or the same event will be reported twice).
+
+### Antigravity Native Plugin Mode (`agy` / Antigravity 2.0 / IDE)
+`integrations/antigravity/veil-telemetry/` is a self-contained native Antigravity Plugin (`plugin.json` + root `hooks.json` + bundled Veil Skill). Install it into Antigravity's global discovery directory (`~/.gemini/config/plugins/veil-telemetry/`) via the installer or manual copy:
+
+```bash
+node integrations/install.mjs --agent antigravity
+# Validate with Antigravity CLI:
+agy plugin validate --strict ~/.gemini/config/plugins/veil-telemetry
+```
+
+Like MiniMax Code, this plugin ships **no hook script**: all lifecycle hooks invoke Veil's native `veil hook --source antigravity --stdout-json` reporter over local IPC (strict protojson `{}` stdout, fail-open, zero Node.js, no open port). On WSL2, `install.mjs` also links `~/.local/bin/veil` to Windows `veil.exe` so bare `veil` resolves instantly. See [`antigravity/README.md`](antigravity/README.md) for the full event mapping (including `ask_question` → pinned `ATTENTION` spotlight) and manual install commands.
 
 ### MiniMax Code Native Plugin Mode (Recommended for MiniMax Code)
 `integrations/mcode/veil-telemetry/` is a self-contained native MiniMax Code local Plugin (`.minimax-plugin/plugin.json` + `hooks/hooks.json` + bundled Veil Skill). Copy it into the `plugins/` folder of your MiniMax Code data directory (default `~/.minimax/plugins/`):

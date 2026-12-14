@@ -469,6 +469,63 @@ try {
   );
   console.log("[OK] MiniMax Code plugin package validated (11 events -> veil hook --source mcode)");
 
+  // 8. Antigravity native plugin package + installer verification.
+  //    Antigravity handlers invoke Veil's native `veil hook --source antigravity --stdout-json`
+  //    over local IPC, so validate the native plugin contract, SKILL.md sync, and installer.
+  const agyDir = path.join(__dirname, "antigravity", "veil-telemetry");
+  const agyManifest = JSON.parse(fs.readFileSync(path.join(agyDir, "plugin.json"), "utf8"));
+  const agyHooks = JSON.parse(fs.readFileSync(path.join(agyDir, "hooks.json"), "utf8"));
+  assert.equal(agyManifest.name, "veil-telemetry");
+  assert.ok(typeof agyManifest.version === "string" && agyManifest.version.length > 0);
+  assert.ok(agyManifest.logo && fs.existsSync(path.join(agyDir, agyManifest.logo)));
+  const agyLogo = fs.readFileSync(path.join(agyDir, agyManifest.logo));
+  assert.ok(
+    agyLogo.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    "Antigravity plugin logo must be a real PNG file",
+  );
+  assert.deepEqual(
+    fs.readFileSync(path.join(agyDir, "skills", "veil", "SKILL.md"), "utf8"),
+    fs.readFileSync(path.join(__dirname, "skills", "veil", "SKILL.md"), "utf8"),
+    "Native Antigravity plugin SKILL.md must stay in sync with the canonical Veil SKILL.md",
+  );
+  const agyHookSpec = agyHooks["veil-telemetry"];
+  assert.ok(agyHookSpec && typeof agyHookSpec === "object", "Antigravity hooks.json must define top-level named hook");
+  const agyFlatEvents = ["SessionStart", "PreInvocation", "Stop"];
+  const agyGroupedEvents = ["PreToolUse", "PostToolUse"];
+  assert.deepEqual(
+    Object.keys(agyHookSpec).sort(),
+    [...agyFlatEvents, ...agyGroupedEvents].sort(),
+  );
+  for (const ev of agyFlatEvents) {
+    assert.ok(Array.isArray(agyHookSpec[ev]) && agyHookSpec[ev].length === 1);
+    const handler = agyHookSpec[ev][0];
+    assert.equal(handler.type, "command");
+    assert.equal(handler.command, "veil hook --source antigravity --stdout-json");
+    assert.ok(Number.isInteger(handler.timeout) && handler.timeout >= 1 && handler.timeout <= 10);
+  }
+  for (const ev of agyGroupedEvents) {
+    assert.ok(Array.isArray(agyHookSpec[ev]) && agyHookSpec[ev].length === 1);
+    assert.equal(agyHookSpec[ev][0].matcher, "*");
+    const handler = agyHookSpec[ev][0].hooks[0];
+    assert.equal(handler.type, "command");
+    assert.equal(handler.command, "veil hook --source antigravity --stdout-json");
+    assert.ok(Number.isInteger(handler.timeout) && handler.timeout >= 1 && handler.timeout <= 10);
+  }
+
+  const agyHome = fs.mkdtempSync(path.join(os.tmpdir(), "veil-agy-installer-"));
+  try {
+    const agyEnv = { ...env, HOME: agyHome, USERPROFILE: agyHome };
+    await runHook([path.join(__dirname, "install.mjs"), "--agent", "antigravity"], { env: agyEnv });
+    const installedDir = path.join(agyHome, ".gemini", "config", "plugins", "veil-telemetry");
+    assert.ok(fs.existsSync(path.join(installedDir, "plugin.json")));
+    assert.ok(fs.existsSync(path.join(installedDir, "hooks.json")));
+    assert.ok(fs.existsSync(path.join(installedDir, "skills", "veil", "SKILL.md")));
+    assert.ok(fs.existsSync(path.join(agyHome, ".agents", "skills", "veil", "SKILL.md")));
+  } finally {
+    fs.rmSync(agyHome, { recursive: true, force: true });
+  }
+  console.log("[OK] Antigravity native plugin package & installer validated (5 events -> veil hook --source antigravity --stdout-json)");
+
   const agentStates = received
     .filter((r) => r.url === "/api/v1/agents")
     .map((r) => `${r.body.id}:${r.body.status}`);

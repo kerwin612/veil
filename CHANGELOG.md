@@ -4,6 +4,26 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Official Native Antigravity Plugin (`integrations/antigravity/veil-telemetry/`, `crates/veil/src/hook.rs`, `integrations/install.mjs`)**:
+  - Added a self-contained native Antigravity plugin (`plugin.json` + root `hooks.json` + logo + bundled Veil Skill) streaming `SessionStart`, `PreInvocation`, `PreToolUse` (including `ask_question` → pinned `ATTENTION` spotlight), `PostToolUse`, and `Stop` directly over local IPC via `veil hook --source antigravity --stdout-json` (zero Node.js, zero open port, passes `agy plugin validate --strict`).
+  - Added `--stdout-json` to `veil hook` so strict JSON / protojson hook consumers (Antigravity, Gemini CLI, Cursor) always receive `{}` on stdout even on fail-open exits.
+  - Added native Antigravity camelCase payload mapping (`conversationId`, `workspacePaths`, `modelName`, `toolCall.{name,args}` with PascalCase tool args, `PreInvocation.invocationNum` quiet mid-turn updates, `ask_question` / `AskUserQuestion` approval spotlights, and `Stop.terminationReason` status mapping).
+  - Upgraded `integrations/install.mjs --agent antigravity` (alias `agy`, and `--agent all`) to install the full native plugin into `~/.gemini/config/plugins/veil-telemetry/` and maintain a fast `~/.local/bin/veil` → `veil.exe` symlink on WSL2.
+- **`agent-radar` Discovery Coverage (`plugins/agent-radar/src/main.rs`)**:
+  - Extended passive host + WSL2 detection to recognize Antigravity CLI (`agy` / `agy.exe`) and MiniMax Code (`mcode` / `minimax-code`), with automatic push-source yielding.
+
+### Fixed
+- **`veil hook` Silent `terminal` & `stage` Schema Mismatches (`crates/veil/src/hook.rs`, `crates/veil-ui/src/view.rs`)**:
+  - Fixed `veil hook` publishing `"line"` instead of `"text"` on `custom/terminal/*` (previously ignored by `render_terminal_feed`) and `"headline"` without `"spotlight": true` / `"pinned": true` on `custom/stage/*` ATTENTION cards (previously missing body text and spotlight pinning). Added backward-compatible fallback reads in `view.rs`.
+- **`veil hook` Empty Error String & WSL2 `owner_pid` Hardening (`crates/veil/src/hook.rs`)**:
+  - Treated empty `"error": ""` / `"error": false` as non-error in `PostToolUse` and `Stop`.
+  - Stopped `resolve_owner_pid()` at WSL2 interop bridges (`wslrelay.exe`, `wslhost.exe`, `wsl.exe`) so cards pushed from WSL2 agents fall back to TTL-only lifetime instead of being pruned when an ephemeral interop relay exits; normalized `--owner-pid 0` to explicit `None` opt-out.
+- **Standalone `veil-core` / `veil` Build Without Workspace Feature Unification (`Cargo.toml`)**:
+  - Enabled `argon2`'s `std` feature explicitly so `argon2::password_hash::rand_core::OsRng` compiles cleanly when building `-p veil` or `-p veil-core` in isolation (previously relied on `veil-ui`/`iced` pulling in `rand_core/getrandom`).
+- **Canonical `SKILL.md` Under 24 KB Body Cap (`integrations/skills/veil/SKILL.md`)**:
+  - Tightened JSON/ASCII formatting in `SKILL.md` so its body fits cleanly under Antigravity's 24,000-byte skill body limit without truncating Section 5 (Agent Etiquette & Security Red Lines).
+
 ## [0.8.9] - 2026-12-11
 
 ### Fixed

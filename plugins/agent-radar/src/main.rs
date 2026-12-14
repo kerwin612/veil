@@ -71,12 +71,33 @@ const SIGNATURES: &[AgentSignature] = &[
     },
     AgentSignature {
         key: "antigravity",
-        title: "Antigravity Agent",
+        title: "Antigravity",
         source: "agent-radar",
-        push_sources: &["antigravity"],
-        tags: &["ide", "agent"],
-        process_names: &["antigravity", "antigravity.exe"],
-        cmd_keywords: &["antigravity"],
+        push_sources: &["antigravity", "agy"],
+        tags: &["cli", "ide", "coding-agent"],
+        process_names: &["antigravity", "antigravity.exe", "agy", "agy.exe"],
+        cmd_keywords: &[
+            "antigravity",
+            "antigravity-cli",
+            "antigravity-ide",
+            "/.gemini/antigravity-cli/",
+            "\\.gemini\\antigravity-cli\\",
+        ],
+    },
+    AgentSignature {
+        key: "mcode",
+        title: "MiniMax Code",
+        source: "agent-radar",
+        push_sources: &["mcode", "minimax-code"],
+        tags: &["cli", "coding-agent", "minimax"],
+        process_names: &["mcode", "mcode.exe", "minimax-code", "minimax-code.exe"],
+        cmd_keywords: &[
+            "minimax-code",
+            "/.minimax-code/",
+            "\\.minimax-code\\",
+            "/.minimax/",
+            "\\.minimax\\",
+        ],
     },
     AgentSignature {
         key: "cursor",
@@ -1041,6 +1062,59 @@ mod tests {
 
         let mut push = HashSet::new();
         push.insert("kimi-code".to_string());
+        assert!(scan_linux_rows_for_distro("Ubuntu", &rows, &push).is_empty());
+    }
+
+    #[test]
+    fn matches_antigravity_cli_and_mcode_and_yields_to_push_hooks() {
+        let empty = HashSet::new();
+
+        // Antigravity CLI (`agy`), desktop/IDE (`antigravity.exe`), and WSL process
+        assert_eq!(
+            match_signature(
+                "agy",
+                &[
+                    "/home/dev/.gemini/antigravity-cli/bin/agy".into(),
+                    "--dangerously-skip-permissions".into()
+                ],
+                &empty
+            )
+            .map(|s| s.key),
+            Some("antigravity")
+        );
+        assert_eq!(
+            match_signature("agy.exe", &["agy.exe".into()], &empty).map(|s| s.key),
+            Some("antigravity")
+        );
+        assert_eq!(
+            match_signature("antigravity.exe", &["antigravity.exe".into()], &empty).map(|s| s.key),
+            Some("antigravity")
+        );
+
+        // MiniMax Code (`mcode` / `minimax-code`)
+        assert_eq!(
+            match_signature("mcode.exe", &["mcode.exe".into()], &empty).map(|s| s.key),
+            Some("mcode")
+        );
+        assert_eq!(
+            match_signature(
+                "minimax-code",
+                &["/home/dev/.minimax-code/bin/minimax-code".into()],
+                &empty
+            )
+            .map(|s| s.key),
+            Some("mcode")
+        );
+
+        // WSL ps discovery + automatic yield when Antigravity push hook reports `antigravity`
+        let ps = "  610 340000 1.3 agy --conversation abc\n  612 2048 0.0 grep agy\n";
+        let rows = parse_ps_output(ps);
+        let found = scan_linux_rows_for_distro("Ubuntu", &rows, &empty);
+        assert!(found.contains_key("radar:wsl:ubuntu:antigravity"));
+        assert_eq!(found.len(), 1);
+
+        let mut push = HashSet::new();
+        push.insert("antigravity".to_string());
         assert!(scan_linux_rows_for_distro("Ubuntu", &rows, &push).is_empty());
     }
 }
