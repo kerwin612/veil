@@ -3,6 +3,7 @@
  * Safe, idempotent installer for Veil's official Agent-Side Integrations.
  *
  * Usage:
+ *   node integrations/install.mjs --agent antigravity [--without-hooks]
  *   node integrations/install.mjs --agent claude-code
  *   node integrations/install.mjs --agent gemini-cli
  *   node integrations/install.mjs --agent cursor
@@ -354,9 +355,66 @@ function installZCode(withHooks = true, forceHooks = false) {
   console.log(`[OK] ZCode hooks (hooks.enabled=true + 7 process events) installed -> ${cfgPath}`);
 }
 
-function installAntigravitySkill() {
-  const dst = copySkill(path.join(HOME, ".gemini", "antigravity", "skills", "veil"));
-  if (dst) console.log(`[OK] Antigravity full Veil Skill installed -> ${dst}`);
+function copyDirRecursive(srcDir, destDir) {
+  ensureDir(destDir);
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(srcPath, dstPath);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, dstPath);
+    }
+  }
+}
+
+function ensureWslVeilSymlink() {
+  if (!process.env.WSL_DISTRO_NAME) return null;
+  const exe = findWslVeilExe();
+  if (!exe || exe === "veil.exe" || !fs.existsSync(exe)) return null;
+  const binDir = path.join(HOME, ".local", "bin");
+  ensureDir(binDir);
+  const linkPath = path.join(binDir, "veil");
+  try {
+    const stat = fs.lstatSync(linkPath);
+    if (!stat.isSymbolicLink()) {
+      // Never clobber a native Linux `veil` binary.
+      return null;
+    }
+    if (fs.readlinkSync(linkPath) === exe) {
+      return linkPath;
+    }
+    fs.unlinkSync(linkPath);
+  } catch {
+    // Link does not exist yet.
+  }
+  try {
+    fs.symlinkSync(exe, linkPath);
+    console.log(`[OK] WSL2 veil CLI symlink ready -> ${linkPath} -> ${exe}`);
+    return linkPath;
+  } catch {
+    return null;
+  }
+}
+
+function installAntigravity(withHooks = true) {
+  installSharedAgentsSkill();
+  if (!withHooks) {
+    const cfgSkill = copySkill(path.join(HOME, ".gemini", "config", "skills", "veil"));
+    const legacySkill = copySkill(path.join(HOME, ".gemini", "antigravity", "skills", "veil"));
+    if (cfgSkill) console.log(`[OK] Antigravity Veil Skill installed -> ${cfgSkill}`);
+    if (legacySkill) console.log(`[OK] Antigravity legacy Veil Skill installed -> ${legacySkill}`);
+    console.log(`[INFO] Antigravity lifecycle hooks skipped by --without-hooks.`);
+    return;
+  }
+
+  const pluginSrc = path.join(__dirname, "antigravity", "veil-telemetry");
+  const pluginDst = path.join(HOME, ".gemini", "config", "plugins", "veil-telemetry");
+  copyDirRecursive(pluginSrc, pluginDst);
+  // Keep bundled SKILL.md synchronized with the canonical copy.
+  copySkill(path.join(pluginDst, "skills", "veil"));
+  ensureWslVeilSymlink();
+  console.log(`[OK] Antigravity native plugin (veil-telemetry) installed -> ${pluginDst}`);
 }
 
 function quoteCmd(scriptPath) {
@@ -424,10 +482,8 @@ function installGeminiCli() {
 
   writeJsonPretty(settingsPath, settings);
   const skillDst = copySkill(path.join(HOME, ".gemini", "skills", "veil"));
-  const agySkillDst = copySkill(path.join(HOME, ".gemini", "antigravity", "skills", "veil"));
   console.log(`[OK] Gemini CLI hooks installed -> ${settingsPath}`);
   if (skillDst) console.log(`[OK] Gemini CLI full Veil Skill installed -> ${skillDst}`);
-  if (agySkillDst) console.log(`[OK] Antigravity full Veil Skill installed -> ${agySkillDst}`);
 }
 
 function installCursor() {
@@ -553,7 +609,8 @@ async function main() {
     qwen: installQwenCode,
     trae: installTrae,
     "trae-cn": installTrae,
-    antigravity: installAntigravitySkill,
+    antigravity: () => installAntigravity(withHooks),
+    agy: () => installAntigravity(withHooks),
   };
 
   if (agent === "all") {
@@ -564,6 +621,15 @@ async function main() {
     }
     if (fs.existsSync(path.join(HOME, ".gemini"))) {
       installGeminiCli();
+      installed++;
+    }
+    if (
+      fs.existsSync(path.join(HOME, ".gemini", "antigravity-cli")) ||
+      fs.existsSync(path.join(HOME, ".gemini", "antigravity")) ||
+      fs.existsSync(path.join(HOME, ".gemini", "antigravity-ide")) ||
+      fs.existsSync(path.join(HOME, ".gemini", "config"))
+    ) {
+      installAntigravity(withHooks);
       installed++;
     }
     if (fs.existsSync(path.join(HOME, ".cursor"))) {
@@ -612,7 +678,7 @@ async function main() {
     installers[agent]();
   } else {
     console.error(
-      `Unknown agent "${agent}". Supported: claude-code, gemini-cli, cursor, opencode, codex-cli, kimi-code, zcode, workbuddy, qoder, qwen-code, trae, antigravity, all`,
+      `Unknown agent "${agent}". Supported: antigravity (agy), claude-code, gemini-cli, cursor, opencode, codex-cli, kimi-code, zcode, workbuddy, qoder, qwen-code, trae, all`,
     );
     process.exit(1);
   }

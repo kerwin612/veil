@@ -1,6 +1,6 @@
 # Official Plugin Template: `agent-radar`
 
-An ordinary, least-privilege Veil plugin (`permissions = ["bus.publish", "bus.subscribe"]`) that scans native host and WSL2 processes for local AI coding agents and inference servers (**Claude Code, OpenCode, Codex CLI, Gemini CLI, Antigravity, Cursor, Kimi Code CLI & Desktop, ZCode, WorkBuddy / CodeBuddy, Qoder, Qwen Code, Trae, Tongyi Lingma, Baidu Comate, Windsurf, Kiro, Aider, Computer-Use workers, Ollama / llama.cpp**) and publishes them to Veil's unified Bus (`std/agents`, `std/widgets`, and `custom/agent-radar`), automatically yielding whenever an official Agent-side push hook is active.
+An ordinary, least-privilege Veil plugin (`permissions = ["bus.publish", "bus.subscribe"]`) that scans native host and WSL2 processes for local AI coding agents and inference servers (**Antigravity (`agy` / IDE), Claude Code, OpenCode, Codex CLI, Gemini CLI, MiniMax Code (`mcode`), Cursor, Kimi Code CLI & Desktop, ZCode, WorkBuddy / CodeBuddy, Qoder, Qwen Code, Trae, Tongyi Lingma, Baidu Comate, Windsurf, Kiro, Aider, Computer-Use workers, Ollama / llama.cpp**) and publishes them to Veil's unified Bus (`std/agents`, `std/widgets`, and `custom/agent-radar`), automatically yielding whenever an official Agent-side push hook is active.
 
 ## Why This Matters Architecturally
 

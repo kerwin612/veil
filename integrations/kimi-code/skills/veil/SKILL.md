@@ -21,24 +21,12 @@ All surface rendering, live telemetry, plugin authoring, and configuration capab
 ### A. Self-Discovery & Status
 - `GET http://127.0.0.1:17420/api/v1/guide` — returns live capability manifest, primitives & examples.
 - `GET http://127.0.0.1:17420/api/v1/status` — daemon status envelope: `{"type":"status","status":{...}}`.
-- `GET http://127.0.0.1:17420/api/v1/snapshot` — full Bus snapshot envelope (note the nested `snapshot` object!):
+- `GET http://127.0.0.1:17420/api/v1/snapshot` — full Bus snapshot envelope (nested `snapshot` object):
   ```json
-  {
-    "type": "snapshot",
-    "snapshot": {
-      "status": { "version": "0.2.5", "locked": false, "active_agents": 1, "...": "..." },
-      "agents": [ { "id": "claude-1", "status": "running", "...": "..." } ],
-      "widgets": [ { "id": "cpu", "label": "CPU", "value": "12%", "...": "..." } ],
-      "logs": [ { "source": "veil", "level": "info", "message": "..." } ],
-      "channels": [ { "namespace": "stage", "key": "claude", "value": { "...": "..." } } ],
-      "layouts": [ { "id": "builtin:lock-default", "surface": "lock", "...": "..." } ],
-      "plugins": [ { "id": "away-notice", "state": "running", "controls": [ "..." ] } ]
-    }
-  }
+  {"type":"snapshot","snapshot":{"status":{"version":"0.8.9","locked":false,"active_agents":1},"agents":[{"id":"claude-1","status":"running"}],"widgets":[{"id":"cpu","label":"CPU","value":"12%"}],"logs":[{"source":"veil","level":"info","message":"..."}],"channels":[{"namespace":"stage","key":"claude","value":{}}],"layouts":[{"id":"builtin:lock-default","surface":"lock"}],"plugins":[{"id":"away-notice","state":"running","controls":[]}]}}
   ```
-- `GET http://127.0.0.1:17420/api/v1/modules` (or `veil module list`) — all registered composable surface modules (`id`, `name`, `description`, `provider`).
-- `GET http://127.0.0.1:17420/api/v1/panels` (or `veil panel list`) — live unlocked **Panels** topology (multi-instance Panels, live Z-order `topmost|normal|bottom`, visibility mode `manual|always|on_activity`, and every module's fine-grained `ModuleScope` routing filters).
-- `GET http://127.0.0.1:17420/api/v1/layouts` · `GET http://127.0.0.1:17420/api/v1/plugins` — wrapped in `{"type":"layouts","layouts":[...],"active":{...}}` and `{"type":"plugins","plugins":[...]}`.
+- `GET http://127.0.0.1:17420/api/v1/modules` (`veil module list`) · `GET /api/v1/panels` (`veil panel list`) — registered composable modules (`id`, `name`, `description`, `provider`) and unlocked **Panels** topology (Z-order `topmost|normal|bottom`, visibility `manual|always|on_activity`, per-module `ModuleScope`).
+- `GET http://127.0.0.1:17420/api/v1/layouts` · `GET /api/v1/plugins` — wrapped in `{"type":"layouts","layouts":[...],"active":{...}}` and `{"type":"plugins","plugins":[...]}`.
 
 ### A2. Multi-Instance Panels & Fine-Grained `ModuleScope` Routing
 Veil models all unlocked windows as composable **Panels** (`[[surfaces.panels]]`):
@@ -55,17 +43,10 @@ Use **`POST /api/v1/stage`** (or `veil stage push` / `veil stage card`) whenever
 **1. Spotlight + Sparkline + Terminal snippet (`POST /api/v1/stage`):**
 ```json
 {
-  "key": "claude",
-  "title": "33/33 TESTS PASSED",
-  "subtitle": "claude-code · my-repo",
-  "text": "Auth refactor verified and ready for review.",
-  "badge": "SPOTLIGHT",
-  "tone": "success",
-  "sparkline": [24, 42, 65, 84, 100],
-  "lines": ["$ cargo test --workspace", "test result: ok. 33 passed"],
-  "priority": 20,
-  "spotlight": true,
-  "ttl_secs": 300
+  "key": "claude", "title": "33/33 TESTS PASSED", "subtitle": "claude-code · my-repo",
+  "text": "Auth refactor verified and ready for review.", "badge": "SPOTLIGHT", "tone": "success",
+  "sparkline": [24, 42, 65, 84, 100], "lines": ["$ cargo test --workspace", "test result: ok. 33 passed"],
+  "priority": 20, "spotlight": true, "ttl_secs": 300
 }
 ```
 CLI equivalent:
@@ -76,40 +57,20 @@ veil stage push claude --title "33/33 TESTS PASSED" --subtitle "claude-code · m
 ```
 
 **2. Agent-Authored Sandboxed Declarative UI Card (`node`):**
-Any agent can dynamically compose its own custom UI card using Veil's declarative `LayoutNode` AST (automatically sanitized by Veil: `slot_unlock_hud`, `action_button`, and recursive `slot_stage` are stripped for safety):
+Any agent can compose custom UI cards using Veil's `LayoutNode` AST (sanitized: `slot_unlock_hud`, `action_button`, and recursive `slot_stage` are stripped):
 ```json
 {
-  "key": "benchmark",
-  "title": "LIVE BENCHMARK MATRIX",
-  "badge": "DYNAMIC JSON",
-  "tone": "info",
-  "priority": 15,
-  "ttl_secs": 300,
+  "key": "benchmark", "title": "LIVE BENCHMARK MATRIX", "badge": "DYNAMIC JSON",
+  "tone": "info", "priority": 15, "ttl_secs": 300,
   "node": {
-    "type": "column",
-    "spacing": 8,
-    "width": { "kind": "fill" },
+    "type": "column", "spacing": 8, "width": { "kind": "fill" },
     "children": [
-      {
-        "type": "row",
-        "spacing": 8,
-        "width": { "kind": "fill" },
-        "align": "center",
-        "children": [
-          { "type": "badge", "label": "P95 LATENCY", "color": "accent" },
-          { "type": "spacer", "width": { "kind": "fill" } },
-          { "type": "text", "content": "38 ms", "size": 13, "color": "success", "monospace": true }
-        ]
-      },
-      {
-        "type": "sparkline",
-        "values": [92, 74, 61, 49, 41, 38],
-        "label": "API P95",
-        "unit": " ms",
-        "color": "info",
-        "height": 54,
-        "fill": true
-      },
+      { "type": "row", "spacing": 8, "width": { "kind": "fill" }, "align": "center", "children": [
+        { "type": "badge", "label": "P95 LATENCY", "color": "accent" },
+        { "type": "spacer", "width": { "kind": "fill" } },
+        { "type": "text", "content": "38 ms", "size": 13, "color": "success", "monospace": true }
+      ]},
+      { "type": "sparkline", "values": [92,74,61,49,41,38], "label": "API P95", "unit": " ms", "color": "info", "height": 54, "fill": true },
       { "type": "progress_bar", "value": 92, "girth": 6, "color": "accent" }
     ]
   }
@@ -165,13 +126,7 @@ All Lock Screen layouts, Panel layouts, composable modules, and `SlotStage` card
      - **3 modules**: `Col1=[0]` (58%) | `Col2=[1, 2]` (42%) *(ultrawide: 3 cols `[0] | [1] | [2]`)*.
      - **4 modules**: 2×2 **row-major** — `Col1=[0, 2]` (52%) | `Col2=[1, 3]` (48%) *(ultrawide: `[0] | [1] | [2, 3]`)*.
      - **5 modules (wide `≥ 1180px`)**: hero + 2×2 — `Col1=[0]` (38%) | `Col2=[1, 2]` (32%) | `Col3=[3, 4]` (30%).
-     - **6+ modules (wide `≥ 1180px`)**: **column pairs** — overflow items (`5..N`) auto-fold into a Smart-Stack `Carousel` in Col3:
-       ```text
-       +------------+------------+------------------+
-       |  [0] top   |  [2] top   |  [4] top         |
-       |  [1] bot   |  [3] bot   |  [5..N] carousel |
-       +------------+------------+------------------+
-       ```
+     - **6+ modules (wide `≥ 1180px`)**: **column pairs** — overflow (`5..N`) folds into a Smart-Stack `Carousel` in Col3: `[0]/[1] | [2]/[3] | [4]/[5..N carousel]`.
    - `carousel`: `interval_secs` (default 8), `show_indicator` (default true), `width`, `height`, `children: []` — **card-level Smart Stack**
    - `scroll`: `width`, `height`, `child` (note: automatically rendered scrollbar-free on Lock Screen)
    - `spacer`: `width`, `height` · `divider`: `color?`, `thickness`

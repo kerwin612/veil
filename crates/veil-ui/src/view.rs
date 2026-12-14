@@ -2649,6 +2649,7 @@ fn render_terminal_feed<'a>(
                 } else if let Some(s) = obj
                     .get("text")
                     .or_else(|| obj.get("message"))
+                    .or_else(|| obj.get("line"))
                     .and_then(|v| v.as_str())
                 {
                     let prefix = obj
@@ -2954,6 +2955,7 @@ fn collect_stage_items(
                 let text = obj
                     .get("text")
                     .or_else(|| obj.get("message"))
+                    .or_else(|| obj.get("headline"))
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())

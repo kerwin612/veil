@@ -12,6 +12,20 @@ Your agent will automatically:
 
 ---
 
+## Antigravity (`agy` / Antigravity 2.0 / IDE)
+
+**English:**
+```text
+Install Veil from the latest GitHub release of `kerwin612/veil` (using `install.ps1` on Windows or `install.sh` on macOS/Linux if not already installed), run `node <veil-dir>/integrations/install.mjs --agent antigravity` to install the official native Antigravity plugin (`~/.gemini/config/plugins/veil-telemetry/`), validate it with `agy plugin validate --strict ~/.gemini/config/plugins/veil-telemetry`, ensure Veil is running in the background, and verify that `install.mjs` reports `[OK] Connected`.
+```
+
+**中文：**
+```text
+请帮我从 GitHub 仓库 `kerwin612/veil` 的最新 Release 安装 Veil（若已安装则跳过），运行 `node <veil目录>/integrations/install.mjs --agent antigravity` 安装官方 Antigravity 原生插件（`~/.gemini/config/plugins/veil-telemetry/`，WSL2 会自动建好 `~/.local/bin/veil` 软链），用 `agy plugin validate --strict ~/.gemini/config/plugins/veil-telemetry` 校验通过，确保后台启动 Veil 并确认 `install.mjs` 输出 `[OK] Connected`。
+```
+
+---
+
 ## Claude Code
 
 **English:**

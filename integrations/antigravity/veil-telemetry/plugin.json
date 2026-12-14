@@ -1,0 +1,12 @@
+{
+  "name": "veil-telemetry",
+  "version": "0.1.0",
+  "description": "Official Veil telemetry plugin for Antigravity — streams live session status, tool calls, interactive question alerts, and turn completions to Veil over native local IPC (zero Node.js, zero open port).",
+  "logo": "icon.png",
+  "author": {
+    "name": "Veil Contributors",
+    "url": "https://github.com/kerwin612/veil"
+  },
+  "homepage": "https://github.com/kerwin612/veil",
+  "repository": "https://github.com/kerwin612/veil"
+}
