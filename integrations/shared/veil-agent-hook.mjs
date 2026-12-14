@@ -11,11 +11,81 @@
 
 import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const VEIL_URL = (process.env.VEIL_HTTP_URL || "http://127.0.0.1:17420").replace(/\/$/, "");
 const VEIL_TOKEN = process.env.VEIL_AUTH_TOKEN || "";
-let cachedWslVeilExe;
+let cachedVeilCli;
+
+function findVeilCli() {
+  if (cachedVeilCli !== undefined) return cachedVeilCli;
+  if (process.env.VEIL_EXE && fs.existsSync(process.env.VEIL_EXE)) {
+    cachedVeilCli = process.env.VEIL_EXE;
+    return cachedVeilCli;
+  }
+  if (process.env.WSL_DISTRO_NAME) {
+    try {
+      for (const user of fs.readdirSync("/mnt/c/Users")) {
+        const marker = `/mnt/c/Users/${user}/AppData/Roaming/veil-rs/veil/config/daemon-exe.txt`;
+        if (!fs.existsSync(marker)) continue;
+        const winPath = fs.readFileSync(marker, "utf8").trim();
+        const m = /^([A-Za-z]):[\\/](.+)$/.exec(winPath);
+        if (m) {
+          const wslPath = `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}`;
+          if (fs.existsSync(wslPath)) {
+            cachedVeilCli = wslPath;
+            return cachedVeilCli;
+          }
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    cachedVeilCli = "veil.exe";
+    return cachedVeilCli;
+  }
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || "";
+    const localAppData = process.env.LOCALAPPDATA || "";
+    try {
+      const marker = path.join(appData, "veil-rs", "veil", "config", "daemon-exe.txt");
+      if (fs.existsSync(marker)) {
+        const p = fs.readFileSync(marker, "utf8").trim();
+        if (p && fs.existsSync(p)) {
+          cachedVeilCli = p;
+          return cachedVeilCli;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    const defaultExe = path.join(localAppData, "Veil", "veil.exe");
+    cachedVeilCli = fs.existsSync(defaultExe) ? defaultExe : "veil.exe";
+    return cachedVeilCli;
+  }
+  const home = os.homedir();
+  const candidates =
+    process.platform === "darwin"
+      ? [
+          "/Applications/Veil.app/Contents/MacOS/veil",
+          path.join(home, ".local", "bin", "veil"),
+          "/usr/local/bin/veil",
+        ]
+      : [
+          path.join(home, ".local", "bin", "veil"),
+          path.join(home, ".local", "share", "veil", "veil"),
+          "/usr/local/bin/veil",
+        ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) {
+      cachedVeilCli = c;
+      return cachedVeilCli;
+    }
+  }
+  cachedVeilCli = "veil";
+  return cachedVeilCli;
+}
 
 function parseArgs() {
   const args = process.argv.slice(2);
@@ -29,34 +99,7 @@ function parseArgs() {
   return { source: cleanSource, displayTitle: String(title).trim() || cleanSource };
 }
 
-function findWslVeilExe() {
-  if (cachedWslVeilExe !== undefined) return cachedWslVeilExe;
-  if (process.env.VEIL_EXE && fs.existsSync(process.env.VEIL_EXE)) {
-    cachedWslVeilExe = process.env.VEIL_EXE;
-    return cachedWslVeilExe;
-  }
-  try {
-    for (const user of fs.readdirSync("/mnt/c/Users")) {
-      const marker = `/mnt/c/Users/${user}/AppData/Roaming/veil-rs/veil/config/daemon-exe.txt`;
-      if (!fs.existsSync(marker)) continue;
-      const winPath = fs.readFileSync(marker, "utf8").trim();
-      const m = /^([A-Za-z]):[\\/](.+)$/.exec(winPath);
-      if (m) {
-        const wslPath = `/mnt/${m[1].toLowerCase()}/${m[2].replace(/\\/g, "/")}`;
-        if (fs.existsSync(wslPath)) {
-          cachedWslVeilExe = wslPath;
-          return cachedWslVeilExe;
-        }
-      }
-    }
-  } catch {
-    // Ignore
-  }
-  cachedWslVeilExe = "veil.exe";
-  return cachedWslVeilExe;
-}
-
-function pushViaWslInterop(endpoint, body) {
+function pushViaCliIpc(endpoint, body) {
   let args = null;
   if (endpoint === "/api/v1/agents" && body?.id && body?.title) {
     const cliStatus = body.status === "waiting_attention" ? "waiting" : (body.status || "running");
@@ -85,7 +128,7 @@ function pushViaWslInterop(endpoint, body) {
   }
   if (!args) return Promise.resolve();
   return new Promise((resolve) => {
-    execFile(findWslVeilExe(), args, { timeout: 1500, windowsHide: true }, () => resolve());
+    execFile(findVeilCli(), args, { timeout: 1500, windowsHide: true }, () => resolve());
   });
 }
 
@@ -120,9 +163,9 @@ async function postJson(endpoint, body) {
       signal: controller.signal,
     });
   } catch {
-    if (process.env.WSL_DISTRO_NAME) {
-      await pushViaWslInterop(endpoint, body);
-    }
+    // `http-gateway` is opt-in since v0.8.0 (and unreachable in WSL2 NAT mode);
+    // fall back transparently to Veil's native local IPC CLI on all platforms.
+    await pushViaCliIpc(endpoint, body);
   } finally {
     clearTimeout(timer);
   }

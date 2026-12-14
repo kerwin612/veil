@@ -564,6 +564,42 @@ function findWslVeilExe() {
   return "veil.exe";
 }
 
+function findLocalVeilCli() {
+  if (process.env.VEIL_EXE && fs.existsSync(process.env.VEIL_EXE)) return process.env.VEIL_EXE;
+  if (process.env.WSL_DISTRO_NAME) return findWslVeilExe();
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || "";
+    const localAppData = process.env.LOCALAPPDATA || "";
+    try {
+      const marker = path.join(appData, "veil-rs", "veil", "config", "daemon-exe.txt");
+      if (fs.existsSync(marker)) {
+        const p = fs.readFileSync(marker, "utf8").trim();
+        if (p && fs.existsSync(p)) return p;
+      }
+    } catch {
+      // Ignore
+    }
+    const defaultExe = path.join(localAppData, "Veil", "veil.exe");
+    return fs.existsSync(defaultExe) ? defaultExe : "veil.exe";
+  }
+  const candidates =
+    process.platform === "darwin"
+      ? [
+          "/Applications/Veil.app/Contents/MacOS/veil",
+          path.join(HOME, ".local", "bin", "veil"),
+          "/usr/local/bin/veil",
+        ]
+      : [
+          path.join(HOME, ".local", "bin", "veil"),
+          path.join(HOME, ".local", "share", "veil", "veil"),
+          "/usr/local/bin/veil",
+        ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return "veil";
+}
+
 async function checkVeilHealth() {
   const url = (process.env.VEIL_HTTP_URL || "http://127.0.0.1:17420").replace(/\/$/, "");
   try {
@@ -573,19 +609,18 @@ async function checkVeilHealth() {
       return;
     }
   } catch {
-    // Ignore and check WSL interop if running inside WSL2
+    // `http-gateway` is opt-in since v0.8.0; fall back to local IPC (`veil status --json`).
   }
-  if (process.env.WSL_DISTRO_NAME) {
-    const exe = findWslVeilExe();
-    const ok = await new Promise((resolve) => {
-      execFile(exe, ["status", "--json"], { timeout: 1500, windowsHide: true }, (err) => resolve(!err));
-    });
-    if (ok) {
-      console.log(`[OK] Connected to Windows Veil daemon via WSL Interop (${exe}) — Named Pipe bridge active!`);
-      return;
-    }
+  const exe = findLocalVeilCli();
+  const ok = await new Promise((resolve) => {
+    execFile(exe, ["status", "--json"], { timeout: 1500, windowsHide: true }, (err) => resolve(!err));
+  });
+  if (ok) {
+    const mode = process.env.WSL_DISTRO_NAME ? "WSL Interop Named Pipe" : "local IPC";
+    console.log(`[OK] Connected to live Veil daemon via ${mode} (${exe})`);
+    return;
   }
-  console.log(`[INFO] Veil daemon is not currently reachable at ${url} — launch veil.exe and telemetry will stream automatically.`);
+  console.log(`[INFO] Veil daemon is not currently reachable via local IPC (${exe}) or ${url} — launch Veil and telemetry will stream automatically.`);
 }
 
 async function main() {
@@ -683,6 +718,7 @@ async function main() {
     process.exit(1);
   }
 
+  ensureWslVeilSymlink();
   await checkVeilHealth();
 }
 

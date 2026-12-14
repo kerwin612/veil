@@ -4,16 +4,20 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
 ### Added
 - **Official Native Antigravity Plugin (`integrations/antigravity/veil-telemetry/`, `crates/veil/src/hook.rs`, `integrations/install.mjs`)**:
   - Added a self-contained native Antigravity plugin (`plugin.json` + root `hooks.json` + logo + bundled Veil Skill) streaming `SessionStart`, `PreInvocation`, `PreToolUse` (including `ask_question` → pinned `ATTENTION` spotlight), `PostToolUse`, and `Stop` directly over local IPC via `veil hook --source antigravity --stdout-json` (zero Node.js, zero open port, passes `agy plugin validate --strict`).
   - Added `--stdout-json` to `veil hook` so strict JSON / protojson hook consumers (Antigravity, Gemini CLI, Cursor) always receive `{}` on stdout even on fail-open exits.
   - Added native Antigravity camelCase payload mapping (`conversationId`, `workspacePaths`, `modelName`, `toolCall.{name,args}` with PascalCase tool args, `PreInvocation.invocationNum` quiet mid-turn updates, `ask_question` / `AskUserQuestion` approval spotlights, and `Stop.terminationReason` status mapping).
-  - Upgraded `integrations/install.mjs --agent antigravity` (alias `agy`, and `--agent all`) to install the full native plugin into `~/.gemini/config/plugins/veil-telemetry/` and maintain a fast `~/.local/bin/veil` → `veil.exe` symlink on WSL2.
+  - Upgraded `integrations/install.mjs --agent antigravity` (alias `agy`, and `--agent all`) to install the full native plugin into `~/.gemini/config/plugins/veil-telemetry/` and maintain a fast `~/.local/bin/veil` → `veil.exe` symlink on WSL2 for all agents.
 - **`agent-radar` Discovery Coverage (`plugins/agent-radar/src/main.rs`)**:
   - Extended passive host + WSL2 detection to recognize Antigravity CLI (`agy` / `agy.exe`) and MiniMax Code (`mcode` / `minimax-code`), with automatic push-source yielding.
 
 ### Fixed
+- **Cross-Platform Local IPC Fallback Across All Agent Hook Scripts & Installer (`integrations/`)**:
+  - Upgraded all 5 JS hook reporters (`veil-agent-hook.mjs` + synced Kimi/ZCode plugin copies, `veil-claude-hook.mjs`, `veil-gemini-hook.mjs`, `veil-cursor-hook.mjs`, `veil-codex-notify.mjs`) and `integrations/install.mjs` `checkVeilHealth()` to fall back to Veil's local CLI IPC (`veil` / `veil.exe`) on **Windows, macOS, Linux, and WSL2** whenever the opt-in `http-gateway` plugin is disabled (the default since `v0.8.0`).
 - **`veil hook` Silent `terminal` & `stage` Schema Mismatches (`crates/veil/src/hook.rs`, `crates/veil-ui/src/view.rs`)**:
   - Fixed `veil hook` publishing `"line"` instead of `"text"` on `custom/terminal/*` (previously ignored by `render_terminal_feed`) and `"headline"` without `"spotlight": true` / `"pinned": true` on `custom/stage/*` ATTENTION cards (previously missing body text and spotlight pinning). Added backward-compatible fallback reads in `view.rs`.
 - **`veil hook` Empty Error String & WSL2 `owner_pid` Hardening (`crates/veil/src/hook.rs`)**:
