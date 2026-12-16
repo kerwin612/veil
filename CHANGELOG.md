@@ -14,7 +14,7 @@ All notable changes to **Veil** will be documented in this file.
 ### Improved
 - **Dynamic Lock Screen `AgentList` Row Capacity & CJK-Safe 1-Line Compact Steps (`crates/veil-ui/src/view.rs`, #18)**:
   - Replaced hardcoded 3/4/5-row Lock Screen thresholds with container-measured dynamic sizing via `iced::widget::responsive()` (while keeping `SurfaceKind::Panel` free of `Length::Fill`-inside-`Scroll` and respecting explicit `max_items`).
-  - Compact-mode `step` text is now normalized and truncated to a guaranteed single display line (`Wrapping::None`) using CJK/wide-character display-column widths (2 cols for CJK/fullwidth/emoji, 1 col for ASCII), making compact card heights exact and preventing both CJK bottom clipping and page-count jitter as tool steps change. Non-compact height estimation also uses display-column widths.
+  - Compact-mode agent `title` and `step` are now normalized and truncated to a guaranteed single display line each (`Wrapping::None`) using CJK/wide-character display-column widths (2 cols for CJK/fullwidth/emoji, 1 col for ASCII), making compact card heights exact and preventing both CJK bottom clipping and page-count jitter as tool steps or long project names change. Non-compact height estimation also uses display-column widths.
   - Softened ambient agent page rotation cadence from `8s` → `12s`.
   - *Layout note for third-party Lock layouts*: `SlotAgentList` on `SurfaceKind::Lock` now fills its parent container (`Length::Fill`) via `responsive()`; place it inside bounded/proportional containers (such as `BentoGrid` or fixed/fill-portion tiles) rather than shrink-height columns above sibling widgets.
 

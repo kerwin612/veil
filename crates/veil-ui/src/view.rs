@@ -927,6 +927,18 @@ fn compact_step_max_cols(container_width: f32) -> usize {
     ((usable_w / 6.6).floor() as usize).max(16)
 }
 
+/// Display-column budget for a compact card title (12px semibold) on a single line.
+/// Reserves room for the status dot, row spacing, and the right-aligned elapsed/progress label.
+fn compact_title_max_cols(container_width: f32) -> usize {
+    let usable_w = if container_width.is_finite() && container_width > 60.0 {
+        (container_width - 20.0 - 62.0).max(80.0)
+    } else {
+        300.0
+    };
+    // 12px semibold: ~7.2px per ASCII column, ~14.4px per CJK 2-column glyph.
+    ((usable_w / 7.2).floor() as usize).max(10)
+}
+
 /// Estimate the rendered logical height of a single agent card given the container's inner width.
 fn estimate_agent_card_height(agent: &AgentReport, compact: bool, container_width: f32) -> f32 {
     let step_trimmed = agent
@@ -958,6 +970,8 @@ fn estimate_agent_card_height(agent: &AgentReport, compact: bool, container_widt
         if let Some(step) = step_trimmed {
             let step_cols = str_display_cols(step);
             let cols_per_line = (usable_w / 7.2).max(18.0);
+            // Non-compact steps are not line-capped at render time; the 3-line ceiling only keeps
+            // the estimate bounded. Built-in Lock layouts all use compact mode (exact heights).
             let lines = ((step_cols as f32) / cols_per_line).ceil().clamp(1.0, 3.0);
             h += 8.0 + lines * 17.5;
         }
@@ -1256,10 +1270,22 @@ fn render_agent_card<'a, M: 'a>(
         .align_y(Alignment::Center)
         .width(Length::Fill);
     header = header.push(status_dot(status_color, if compact { 6.0 } else { 7.5 }));
-    let title_text = text(agent.title.clone())
-        .size(if compact { 12 } else { 15 })
+    let title_text = if compact {
+        // Single line keeps compact card height exact (no wrap on long / CJK project names).
+        text(truncate_to_display_cols(
+            &agent.title,
+            compact_title_max_cols(container_width),
+        ))
+        .size(12)
         .font(FONT_SEMIBOLD)
-        .color(pal.text);
+        .wrapping(text::Wrapping::None)
+        .color(pal.text)
+    } else {
+        text(agent.title.clone())
+            .size(15)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text)
+    };
     if compact {
         header = header.push(title_text.width(Length::Fill));
     } else {
@@ -3912,20 +3938,29 @@ mod tests {
             5
         );
 
-        // Compact card height is deterministic across short ASCII vs long CJK prompts (zero jitter).
-        let mut cjk_agent = make_agent(0);
-        cjk_agent.step = Some(
-            "Prompt: 请帮我完整排查并修复 Windows 11 下 WSL2 跨系统进程号命名空间隔离导致卡片被清理的问题"
-                .into(),
-        );
+        // Compact truncation budgets: CJK glyphs count as 2 columns, so even long Chinese step /
+        // title text is cut to fit a single line inside the card's usable width.
+        let cjk_step = "Prompt: 请帮我完整排查并修复 Windows 11 下 WSL2 跨系统进程号命名空间隔离导致卡片被清理的问题";
+        let step_budget = compact_step_max_cols(320.0);
+        let step_line = truncate_to_display_cols(cjk_step, step_budget);
+        assert!(step_line.ends_with('…'));
+        assert!(str_display_cols(&step_line) <= step_budget);
+        // 2-column CJK glyphs rendered at ~11px always fit inside 320px - card padding.
+        assert!((str_display_cols(&step_line) as f32) * 6.6 <= 320.0 - 20.0);
+
+        let cjk_title = "Claude Code · 企业级多租户计费结算平台后端服务重构项目";
+        let title_budget = compact_title_max_cols(320.0);
+        let title_line = truncate_to_display_cols(cjk_title, title_budget);
+        assert!(title_line.ends_with('…'));
+        assert!(str_display_cols(&title_line) <= title_budget);
+        assert!((str_display_cols(&title_line) as f32) * 7.2 <= 320.0 - 20.0 - 62.0);
+
+        // Short text is left intact, and whitespace / newlines collapse to a single line.
         assert_eq!(
-            estimate_agent_card_height(&make_agent(0), true, 320.0),
-            estimate_agent_card_height(&cjk_agent, true, 320.0),
-            "compact card height must stay fixed across ASCII and long CJK steps"
+            truncate_to_display_cols("Kimi Code · api", 40),
+            "Kimi Code · api"
         );
-        // Wide CJK truncation counts each CJK glyph as 2 display columns.
-        let truncated = truncate_to_display_cols("Prompt: 修复中文换行与裁剪问题测试", 16);
-        assert!(truncated.ends_with('…'));
-        assert!(str_display_cols(&truncated) <= 16);
+        assert_eq!(truncate_to_display_cols("a\n  b\tc", 40), "a b c");
+        assert_eq!(str_display_cols("中文ab"), 6);
     }
 }
