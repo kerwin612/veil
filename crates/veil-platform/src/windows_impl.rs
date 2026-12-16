@@ -56,10 +56,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetMessageW,
-    GetWindowLongPtrW, GetWindowRect, HHOOK, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
-    KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT,
-    PostThreadMessageW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    CallNextHookEx, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetCursorPos,
+    GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsWindowVisible, KBDLLHOOKSTRUCT,
+    LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
@@ -587,14 +588,29 @@ impl PlatformBackend for WindowsBackend {
         unsafe {
             match z_order {
                 PanelZOrder::Topmost => {
+                    // Avoid slamming DWM with redundant `SetWindowPos(HWND_TOPMOST)` calls every
+                    // second (and stop multi-monitor Veil surfaces from fighting each other for
+                    // Z-order #1): only reassert when `hwnd` lacks `WS_EX_TOPMOST` or an external
+                    // visible window sits above it.
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                    let is_topmost = (ex & WS_EX_TOPMOST) != 0;
+                    if is_topmost && !has_external_visible_window_above(hwnd) {
+                        return Ok(());
+                    }
                     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
                 }
                 PanelZOrder::Normal => {
-                    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
-                    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flags);
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                    if (ex & WS_EX_TOPMOST) != 0 {
+                        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                        SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, flags);
+                    }
                 }
                 PanelZOrder::Bottom => {
-                    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                    let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                    if (ex & WS_EX_TOPMOST) != 0 {
+                        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                    }
                     SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0, flags);
                 }
             }
@@ -799,6 +815,32 @@ impl Drop for WindowsInputGateGuard {
             }
         }
     }
+}
+
+/// Returns `true` if any visible window belonging to a different process currently sits above
+/// `hwnd` in Z-order. Used by `reassert_panel_z_order(Topmost)` to skip no-op `SetWindowPos`
+/// churn (especially across multiple Veil lock-screen windows on multi-monitor setups).
+unsafe fn has_external_visible_window_above(hwnd: HWND) -> bool {
+    let mut self_pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut self_pid);
+    }
+    let mut cur = unsafe { GetWindow(hwnd, GW_HWNDPREV) };
+    let mut steps = 0usize;
+    while !cur.is_null() && steps < 64 {
+        steps += 1;
+        if unsafe { IsWindowVisible(cur) } != 0 {
+            let mut pid: u32 = 0;
+            unsafe {
+                GetWindowThreadProcessId(cur, &mut pid);
+            }
+            if pid != 0 && pid != self_pid {
+                return true;
+            }
+        }
+        cur = unsafe { GetWindow(cur, GW_HWNDPREV) };
+    }
+    false
 }
 
 fn extract_hwnd(handle: RawWindowHandle) -> Result<HWND, PlatformError> {

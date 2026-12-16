@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use veil_core::{StateHub, VeilConfig};
-use veil_ipc::{endpoint_path, send_request, serve_ipc};
+use veil_ipc::{endpoint_path, remove_runtime_marker, send_request, serve_inbox, serve_ipc};
 use veil_platform::default_backend;
 use veil_plugin::PluginHost;
 use veil_protocol::{IpcRequest, LockMode, LogEntry, LogLevel};
@@ -201,6 +201,18 @@ fn start_daemon(
         }
     }
 
+    let cli_exe: Option<PathBuf> = std::env::current_exe().ok().map(|exe| {
+        let sibling_name = if cfg!(target_os = "windows") {
+            "veil.exe"
+        } else {
+            "veil"
+        };
+        exe.parent()
+            .map(|d| d.join(sibling_name))
+            .filter(|p| p.is_file())
+            .unwrap_or(exe)
+    });
+
     // On Windows, prefer DirectX 12 for wgpu so DirectComposition `PreMultiplied` alpha gives
     // true per-pixel transparent HUD / Desktop surfaces.
     #[cfg(target_os = "windows")]
@@ -210,16 +222,10 @@ fn start_daemon(
                 std::env::set_var("WGPU_BACKEND", "dx12");
             }
         }
-        // Record sibling lightweight `veil.exe` CLI path next to config.toml so WSL2 Agent hooks
-        // can push telemetry via fast console `veil.exe` over WSL Interop.
-        if let Ok(exe) = std::env::current_exe() {
-            let cli_exe = exe
-                .parent()
-                .map(|d| d.join("veil.exe"))
-                .filter(|p| p.is_file())
-                .unwrap_or(exe);
+        // Keep legacy `daemon-exe.txt` populated alongside `daemon-runtime.json` for older hooks.
+        if let Some(exe) = cli_exe.as_ref() {
             let marker = config_path.with_file_name("daemon-exe.txt");
-            let _ = std::fs::write(marker, cli_exe.to_string_lossy().as_bytes());
+            let _ = std::fs::write(marker, exe.to_string_lossy().as_bytes());
         }
     }
 
@@ -261,6 +267,14 @@ fn start_daemon(
     let pipe_name = cfg.ipc.pipe_name.clone();
     let auth_token = cfg.ipc.auth_token.clone();
     let default_mode = cfg.general.default_lock_mode;
+    let config_dir = config_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let inbox_config_dir = config_dir.clone();
+    let inbox_hub = hub.clone();
+    let inbox_token = cfg.ipc.auth_token.clone();
+    let inbox_cli_exe = cli_exe;
 
     std::thread::Builder::new()
         .name("veil-runtime".into())
@@ -272,6 +286,14 @@ fn start_daemon(
                 .expect("tokio runtime");
 
             rt.block_on(async move {
+                tokio::spawn(serve_inbox(
+                    inbox_config_dir,
+                    inbox_hub,
+                    default_mode,
+                    inbox_token,
+                    inbox_cli_exe,
+                ));
+
                 if plugins_enabled {
                     let host = PluginHost::new(
                         ipc_hub.clone(),
@@ -315,7 +337,7 @@ fn start_daemon(
         "launching Veil 3-surface Iced daemon"
     );
 
-    run_daemon(DaemonRuntime {
+    let res = run_daemon(DaemonRuntime {
         config_path,
         theme_path,
         config: cfg,
@@ -325,5 +347,7 @@ fn start_daemon(
         initial_lock_mode,
         start_minimized,
     })
-    .map_err(|e| anyhow::anyhow!("Iced daemon error: {e}"))
+    .map_err(|e| anyhow::anyhow!("Iced daemon error: {e}"));
+    remove_runtime_marker(&config_dir);
+    res
 }

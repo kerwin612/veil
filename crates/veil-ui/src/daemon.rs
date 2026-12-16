@@ -189,6 +189,7 @@ struct VeilDaemon {
     last_physical_activity: Instant,
     last_unlocked_at: Instant,
     lock_blacked_out: bool,
+    state_dirty: bool,
     timed_wake_until: Option<Instant>,
     last_owner_notice_wake_at: Option<Instant>,
     last_attention_count: usize,
@@ -373,6 +374,7 @@ impl VeilDaemon {
             last_physical_activity: Instant::now(),
             last_unlocked_at: Instant::now(),
             lock_blacked_out: false,
+            state_dirty: false,
             timed_wake_until: None,
             last_owner_notice_wake_at: None,
             last_attention_count: 0,
@@ -574,9 +576,44 @@ impl VeilDaemon {
         }
     }
 
+    fn is_ui_visible(&self) -> bool {
+        if self.windows.is_empty() {
+            return false;
+        }
+        if self.locked && self.lock_blacked_out {
+            return self.windows.values().any(|r| {
+                !matches!(
+                    r,
+                    WindowRole::Surface {
+                        surface: SurfaceKind::Lock,
+                        ..
+                    }
+                )
+            });
+        }
+        true
+    }
+
+    fn sync_ui_visibility(&mut self) {
+        let visible = self.is_ui_visible();
+        self.hub.set_ui_visible(visible);
+        if visible && self.state_dirty {
+            self.state_dirty = false;
+            self.refresh_cached_state();
+        }
+    }
+
     fn has_active_overlay_window(&self) -> bool {
         if self.active_lock_overlays.is_empty() {
             return false;
+        }
+        // Pure `#000000` Screen Care blackout renders no overlay actors — stop the 60 FPS
+        // `OverlayFrame` timer & cursor polling until the screen wakes up.
+        if self.locked && self.lock_blacked_out {
+            return self
+                .windows
+                .values()
+                .any(|r| matches!(r, WindowRole::LockPreview { .. }));
         }
         self.windows.values().any(|r| {
             matches!(
@@ -666,6 +703,12 @@ impl VeilDaemon {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.update_inner(message);
+        self.sync_ui_visibility();
+        task
+    }
+
+    fn update_inner(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::HubEvent(ev) => self.handle_hub_event(ev),
             Message::PhysicalKey(ev) => self.handle_physical_key(ev),
@@ -3549,7 +3592,12 @@ impl VeilDaemon {
         match ev {
             HubEvent::SnapshotChanged { .. } => {
                 let panel_changed = self.hub.tick_panels();
-                self.refresh_cached_state();
+                if self.is_ui_visible() || panel_changed {
+                    self.state_dirty = false;
+                    self.refresh_cached_state();
+                } else {
+                    self.state_dirty = true;
+                }
                 if panel_changed && !self.locked {
                     return self.sync_unlocked_surfaces();
                 }
@@ -3800,7 +3848,12 @@ impl VeilDaemon {
             {
                 self.permissions = self.backend.check_permissions();
             }
-            self.refresh_cached_state();
+            if self.is_ui_visible() || panels_ticked {
+                self.state_dirty = false;
+                self.refresh_cached_state();
+            } else {
+                self.state_dirty = true;
+            }
             if panels_ticked && !self.locked {
                 let sync_task = self.sync_unlocked_surfaces();
                 return sync_task;
@@ -3829,7 +3882,7 @@ impl VeilDaemon {
 
         if self.locked {
             let now_inst = Instant::now();
-            let cur_attention = self.snapshot.status.attention_count;
+            let cur_attention = self.hub.status().attention_count;
             if self.config.display.wake_on_agent_attention
                 && cur_attention > self.last_attention_count
             {

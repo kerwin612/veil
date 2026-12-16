@@ -164,6 +164,7 @@ struct HubInner {
     lock_mode: LockMode,
     keep_awake: bool,
     watchdog_armed: bool,
+    ui_visible: bool,
     locked_since: Option<DateTime<Utc>>,
     monitors: usize,
     monitor_roles: Vec<MonitorRoleDto>,
@@ -233,6 +234,7 @@ impl StateHub {
             lock_mode: default_lock_mode,
             keep_awake,
             watchdog_armed: false,
+            ui_visible: true,
             locked_since: None,
             monitors: 1,
             monitor_roles: Vec::new(),
@@ -1774,6 +1776,27 @@ impl StateHub {
         changed
     }
 
+    pub fn set_ui_visible(&self, visible: bool) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            if g.ui_visible == visible {
+                return;
+            }
+            g.ui_visible = visible;
+            g.revision = g.revision.saturating_add(1);
+            g.revision
+        };
+        // Wake subscribed visual plugins promptly when transitioning visible so animations resume
+        // with zero perceived delay.
+        if visible {
+            let _ = self.tx.send(HubEvent::SnapshotChanged { revision: rev });
+        }
+    }
+
+    pub fn ui_visible(&self) -> bool {
+        self.inner.read().expect("hub lock").ui_visible
+    }
+
     pub fn status(&self) -> DaemonStatus {
         let g = self.inner.read().expect("hub lock");
         Self::status_from(&g)
@@ -1861,6 +1884,7 @@ impl StateHub {
             monitor_roles: g.monitor_roles.clone(),
             active_layouts: g.active_layouts.clone(),
             capabilities: g.capabilities.clone(),
+            ui_visible: g.ui_visible,
         }
     }
 }

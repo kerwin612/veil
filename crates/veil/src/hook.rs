@@ -637,6 +637,12 @@ where
 }
 
 fn resolve_owner_pid() -> Option<u32> {
+    // When Windows `veil.exe` is invoked from WSL2 via interop, avoid unnecessary `OpenProcess` /
+    // `NtQueryInformationProcess` ancestor walks that always terminate at `wslrelay`/`wslhost`.
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("WSL_DISTRO_NAME").is_some() || std::env::var_os("WSL_INTEROP").is_some() {
+        return None;
+    }
     resolve_owner_pid_with(std::process::id(), process_info)
 }
 

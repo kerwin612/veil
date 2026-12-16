@@ -315,6 +315,30 @@ try {
     } finally {
       fs.rmSync(nativePluginHome, { recursive: true, force: true });
     }
+    // Verify managed plugin detection (`plugins/managed/veil-telemetry`) also skips TOML hooks
+    // and cleans up any legacy duplicate Veil [[hooks]] blocks in config.toml.
+    const managedPluginHome = fs.mkdtempSync(path.join(os.tmpdir(), "veil-kimi-managed-guard-"));
+    try {
+      const managedDir = path.join(managedPluginHome, ".kimi-code", "plugins", "managed", "veil-telemetry");
+      fs.mkdirSync(managedDir, { recursive: true });
+      fs.writeFileSync(path.join(managedDir, "kimi.plugin.json"), '{"name":"veil-telemetry"}\n');
+      const cfgPath = path.join(managedPluginHome, ".kimi-code", "config.toml");
+      fs.writeFileSync(
+        cfgPath,
+        'default_model = "test"\n\n[[hooks]]\nevent = "PreToolUse"\ncommand = "user-custom-hook"\n\n# Veil live session telemetry\n[[hooks]]\nevent = "PreToolUse"\ncommand = "node \\"/tmp/veil-agent-hook.mjs\\" --source kimi-code"\ntimeout = 3\n',
+      );
+      const managedEnv = { ...env, HOME: managedPluginHome, USERPROFILE: managedPluginHome };
+      await runHook([path.join(__dirname, "install.mjs"), "--agent", "kimi-code"], { env: managedEnv });
+      const cleanedCfg = fs.readFileSync(cfgPath, "utf8");
+      assert.ok(cleanedCfg.includes('command = "user-custom-hook"'), "Non-Veil Kimi hooks must be preserved");
+      assert.equal(
+        cleanedCfg.includes("veil-agent-hook.mjs"),
+        false,
+        "Installer must remove duplicate Veil TOML hooks when managed veil-telemetry plugin is active",
+      );
+    } finally {
+      fs.rmSync(managedPluginHome, { recursive: true, force: true });
+    }
   } finally {
     fs.rmSync(installerHome, { recursive: true, force: true });
   }
@@ -584,6 +608,97 @@ try {
     rpcs.includes("remove_channel:stage/zcode-z1"),
     "ZCode PostToolUse after approval must clear stale ATTENTION spotlight card",
   );
+
+  // 10. WSL2 zero-interop atomic Inbox batching & stopped-daemon circuit breaker (Issue #16)
+  const wslTmp = fs.mkdtempSync(path.join(os.tmpdir(), "veil-wsl-inbox-"));
+  try {
+    const configDir = path.join(wslTmp, "config");
+    const inboxDir = path.join(configDir, "inbox");
+    const cacheFile = path.join(wslTmp, "bridge-cache.json");
+    const sentinelFlag = path.join(wslTmp, "interop-invoked.flag");
+    const sentinelExe = path.join(wslTmp, "fake-veil.sh");
+    fs.mkdirSync(inboxDir, { recursive: true });
+    fs.writeFileSync(sentinelExe, `#!/bin/sh\necho called > "${sentinelFlag}"\n`, { mode: 0o755 });
+
+    // 10a. Live daemon-runtime.json -> writes 1 atomic batch JSON into inbox/, 0 interop spawns.
+    fs.writeFileSync(
+      path.join(configDir, "daemon-runtime.json"),
+      JSON.stringify({
+        pid: 12345,
+        version: "0.9.0",
+        protocol_version: 1,
+        updated_at_ms: Date.now(),
+        inbox_dir: inboxDir,
+      }),
+    );
+    const wslEnv = {
+      ...process.env,
+      WSL_DISTRO_NAME: "Ubuntu-24.04",
+      VEIL_CONFIG_DIR: configDir,
+      VEIL_INBOX_DIR: inboxDir,
+      VEIL_BRIDGE_CACHE: cacheFile,
+      VEIL_EXE: sentinelExe,
+    };
+    delete wslEnv.VEIL_HTTP_URL;
+
+    await runHook([kimiHook, "--source", "kimi-code", "--title", "Kimi Code"], {
+      env: wslEnv,
+      input: JSON.stringify({
+        session_id: "wsl1",
+        cwd: "/home/dev/proj",
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: { command: "echo hi" },
+      }),
+    });
+    const inboxFiles = fs.readdirSync(inboxDir).filter((f) => f.endsWith(".json"));
+    const tmpFiles = fs.readdirSync(inboxDir).filter((f) => f.endsWith(".tmp"));
+    assert.equal(inboxFiles.length, 1, "WSL2 hook must collapse all updates into 1 atomic inbox batch file");
+    assert.equal(tmpFiles.length, 0, "No leftover .tmp files after atomic rename");
+    assert.equal(fs.existsSync(sentinelFlag), false, "WSL2 hook must NOT spawn veil.exe over interop");
+
+    const batch = JSON.parse(fs.readFileSync(path.join(inboxDir, inboxFiles[0]), "utf8"));
+    assert.equal(batch.version, 1);
+    assert.ok(Array.isArray(batch.requests) && batch.requests.length >= 2, "Batch must contain agent + terminal requests");
+    assert.equal(batch.requests[0].type, "upsert_agent");
+    assert.equal(batch.requests[0].agent.id, "kimi-code-wsl1");
+    assert.equal(batch.requests[1].type, "publish_channel");
+    assert.equal(batch.requests[1].entry.namespace, "terminal");
+    fs.rmSync(path.join(inboxDir, inboxFiles[0]));
+
+    // 10b. Stopped/stale daemon-runtime.json -> circuit breaker skips both inbox write and interop spawn.
+    fs.writeFileSync(
+      path.join(configDir, "daemon-runtime.json"),
+      JSON.stringify({
+        pid: 12345,
+        version: "0.9.0",
+        protocol_version: 1,
+        updated_at_ms: Date.now() - 120_000,
+        inbox_dir: inboxDir,
+      }),
+    );
+    await runHook([claudeHook], {
+      env: wslEnv,
+      input: JSON.stringify({
+        session_id: "wsl2",
+        cwd: "/home/dev/proj",
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: { command: "echo stale" },
+      }),
+    });
+    assert.equal(
+      fs.readdirSync(inboxDir).filter((f) => f.endsWith(".json")).length,
+      0,
+      "Stale daemon-runtime.json must not enqueue inbox files",
+    );
+    assert.equal(fs.existsSync(sentinelFlag), false, "Stopped daemon must never spawn veil.exe over WSL2 interop");
+    const cached = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+    assert.ok(cached.daemonDownUntil > Date.now(), "Stopped daemon must activate local circuit-breaker backoff");
+    console.log("[OK] WSL2 zero-interop atomic Inbox batching & circuit breaker validated");
+  } finally {
+    fs.rmSync(wslTmp, { recursive: true, force: true });
+  }
 
   console.log("PASS: All Agent-Side Integrations (Claude, Gemini, Cursor, Codex, OpenCode + Universal Kimi/Qoder/ZCode) verified!", {
     totalEvents: received.length,

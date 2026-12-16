@@ -11,7 +11,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{self, BufRead, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use sysinfo::{Disks, System};
 use veil_protocol::{
     ChannelEntry, HostToPluginMessage, IpcRequest, PROTOCOL_VERSION, PluginToHostMessage,
@@ -59,12 +59,22 @@ fn main() {
     sys.refresh_cpu_usage();
     std::thread::sleep(Duration::from_millis(200));
 
+    // Disk capacity changes slowly; throttle full OS volume enumeration to once every 30s to
+    // minimize repeated storage / encryption / EDR minifilter I/O on Windows hosts.
+    let disk_refresh_interval = Duration::from_secs(30.max(interval_secs));
+    let mut last_disk_refresh: Option<Instant> = None;
+
     while !stop.load(Ordering::SeqCst) {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
-        disks.refresh(true);
+        let refresh_disks = last_disk_refresh.is_none_or(|t| t.elapsed() >= disk_refresh_interval);
+        if refresh_disks {
+            disks.refresh(true);
+            last_disk_refresh = Some(Instant::now());
+        }
 
         let ttl = interval_secs * 4;
+        let disk_ttl = disk_refresh_interval.as_secs() * 4;
 
         // 1. CPU Widget
         let cpu_pct = sys.global_cpu_usage();
@@ -167,7 +177,7 @@ fn main() {
                     progress: Some(pct),
                     tone,
                     priority: disk_priority,
-                    ttl_secs: Some(ttl),
+                    ttl_secs: Some(disk_ttl),
                     updated_at: Utc::now(),
                 },
             });

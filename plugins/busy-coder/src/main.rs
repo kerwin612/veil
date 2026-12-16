@@ -628,7 +628,9 @@ fn main() {
 
     let mut sim = Simulation::new();
     let mut snapshot_dirty = true;
+    let mut ui_visible = true;
     let mut last_snapshot_fetch = Instant::now() - Duration::from_secs(5);
+    let mut last_status_fetch = Instant::now() - Duration::from_secs(5);
     let mut last_mood = String::new();
     let mut last_cmd = String::new();
     let mut last_stats = String::new();
@@ -640,18 +642,52 @@ fn main() {
             match ev {
                 PluginEvent::SnapshotChanged { .. } => {
                     snapshot_dirty = true;
+                    last_status_fetch = Instant::now() - Duration::from_secs(5);
                 }
                 PluginEvent::UiAction { action, .. } => {
                     sim.handle_ui_action(&action);
                 }
                 PluginEvent::LockRequested { .. } => {
                     // Instantly look super busy when lock screen engages!
+                    ui_visible = true;
                     sim.set_state(CoderState::Turbo);
                     sim.manual_override_ticks = 40;
                 }
                 PluginEvent::Shutdown => return,
                 PluginEvent::Welcome { .. } => {}
             }
+        }
+
+        // Check whether any non-blacked-out Veil UI window is currently visible (<= 0.5 Hz,
+        // or immediately upon `SnapshotChanged`). When hidden in tray or during pure-black
+        // `soft_blackout`, pause 8 FPS pixel publishing to keep background idle CPU near zero.
+        if last_status_fetch.elapsed() >= Duration::from_secs(2) {
+            last_status_fetch = Instant::now();
+            if let Ok(status) = client.get_status(Duration::from_millis(300)) {
+                ui_visible = status.ui_visible;
+            }
+        }
+
+        if !ui_visible {
+            if let Some(ev) = client.recv_event_timeout(Duration::from_secs(1)) {
+                match ev {
+                    PluginEvent::Shutdown => return,
+                    PluginEvent::SnapshotChanged { .. } => {
+                        snapshot_dirty = true;
+                        last_status_fetch = Instant::now() - Duration::from_secs(5);
+                    }
+                    PluginEvent::UiAction { action, .. } => {
+                        sim.handle_ui_action(&action);
+                    }
+                    PluginEvent::LockRequested { .. } => {
+                        ui_visible = true;
+                        sim.set_state(CoderState::Turbo);
+                        sim.manual_override_ticks = 40;
+                    }
+                    PluginEvent::Welcome { .. } => {}
+                }
+            }
+            continue;
         }
 
         // 2. Periodically sync real Agent state from Veil Bus (throttled to <= 1.25 Hz).

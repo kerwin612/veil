@@ -357,6 +357,10 @@ fn main() {
 
     let mut sys = System::new();
     let mut prev_agent_ids: HashSet<String> = HashSet::new();
+    #[cfg(target_os = "windows")]
+    let mut last_wsl_scan: Option<std::time::Instant> = None;
+    #[cfg(target_os = "windows")]
+    let mut cached_wsl_discovered: HashMap<String, AgentReport> = HashMap::new();
 
     loop {
         while let Some(ev) = client.try_recv_event() {
@@ -374,8 +378,27 @@ fn main() {
 
         #[cfg(target_os = "windows")]
         {
-            for (id, report) in scan_wsl_processes(&sys, &active_push_sources) {
-                discovered.insert(id, report);
+            // Throttle WSL interop scans (12s when push hooks are active, 8s otherwise) to avoid
+            // spawning `wsl.exe` chains every 4s while preserving passive WSL agent discovery.
+            let wsl_interval = if active_push_sources.is_empty() {
+                Duration::from_secs(8.max(interval_secs))
+            } else {
+                Duration::from_secs(12.max(interval_secs))
+            };
+            if last_wsl_scan.is_none_or(|t| t.elapsed() >= wsl_interval) {
+                cached_wsl_discovered = scan_wsl_processes(&sys, &active_push_sources);
+                last_wsl_scan = Some(std::time::Instant::now());
+            }
+            for (id, report) in &cached_wsl_discovered {
+                if !report
+                    .source
+                    .as_deref()
+                    .is_some_and(|s| active_push_sources.contains(s))
+                {
+                    let mut fresh = report.clone();
+                    fresh.updated_at = Utc::now();
+                    discovered.insert(id.clone(), fresh);
+                }
             }
         }
 
@@ -739,13 +762,138 @@ fn scan_linux_rows_for_distro(
 
 #[cfg(target_os = "windows")]
 fn has_active_wsl_host(sys: &System) -> bool {
+    // Do NOT match `wslservice.exe`: the background WSL service remains running even when no WSL
+    // distro/VM is active, which previously caused futile `wsl.exe` spawns on idle Windows hosts.
     sys.processes().values().any(|p| {
         let n = p.name().to_string_lossy().to_ascii_lowercase();
-        matches!(
-            n.as_str(),
-            "vmmemwsl" | "vmmem" | "wslhost.exe" | "wsl.exe" | "wslservice.exe"
-        )
+        matches!(n.as_str(), "vmmemwsl" | "vmmem" | "wslhost.exe" | "wsl.exe")
     })
+}
+
+/// RAII Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so terminating a
+/// timed-out `wsl.exe` kills the entire spawned child tree (`conhost.exe`, stub children) and
+/// closes inherited stdout pipes immediately, preventing stdout reader-thread leaks.
+#[cfg(target_os = "windows")]
+struct KillOnDropJob(*mut core::ffi::c_void);
+
+#[cfg(target_os = "windows")]
+impl KillOnDropJob {
+    fn attach_child(child: &std::process::Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+
+        const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION: u32 = 9;
+        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct JobObjectBasicLimitInformation {
+            per_process_user_time_limit: i64,
+            per_job_user_time_limit: i64,
+            limit_flags: u32,
+            minimum_working_set_size: usize,
+            maximum_working_set_size: usize,
+            active_process_limit: u32,
+            affinity: usize,
+            priority_class: u32,
+            scheduling_class: u32,
+        }
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct IoCounters {
+            read_operation_count: u64,
+            write_operation_count: u64,
+            other_operation_count: u64,
+            read_transfer_count: u64,
+            write_transfer_count: u64,
+            other_transfer_count: u64,
+        }
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct JobObjectExtendedLimitInformation {
+            basic_limit_information: JobObjectBasicLimitInformation,
+            io_info: IoCounters,
+            process_memory_limit: usize,
+            job_memory_limit: usize,
+            peak_process_memory_used: usize,
+            peak_job_memory_used: usize,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateJobObjectW(
+                lp_job_attributes: *mut core::ffi::c_void,
+                lp_name: *const u16,
+            ) -> *mut core::ffi::c_void;
+            fn SetInformationJobObject(
+                h_job: *mut core::ffi::c_void,
+                job_object_information_class: u32,
+                lp_job_object_information: *const core::ffi::c_void,
+                cb_job_object_information_length: u32,
+            ) -> i32;
+            fn AssignProcessToJobObject(
+                h_job: *mut core::ffi::c_void,
+                h_process: *mut core::ffi::c_void,
+            ) -> i32;
+            fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+        }
+
+        let job = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
+        if job.is_null() {
+            return None;
+        }
+
+        let mut info = JobObjectExtendedLimitInformation::default();
+        info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let ok = unsafe {
+            SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                (&raw const info).cast(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            )
+        };
+        if ok == 0 {
+            unsafe {
+                CloseHandle(job);
+            }
+            return None;
+        }
+
+        let assigned = unsafe { AssignProcessToJobObject(job, child.as_raw_handle().cast()) };
+        if assigned == 0 {
+            unsafe {
+                CloseHandle(job);
+            }
+            return None;
+        }
+        Some(Self(job))
+    }
+
+    fn terminate_and_close(self) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn TerminateJobObject(h_job: *mut core::ffi::c_void, u_exit_code: u32) -> i32;
+        }
+        unsafe {
+            TerminateJobObject(self.0, 1);
+        }
+        drop(self);
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for KillOnDropJob {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+        }
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -765,6 +913,8 @@ fn run_hidden_wsl(args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
         .spawn()
         .ok()?;
 
+    let job = KillOnDropJob::attach_child(&child);
+
     let mut stdout = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -776,9 +926,13 @@ fn run_hidden_wsl(args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     match rx.recv_timeout(timeout) {
         Ok(buf) => {
             let _ = child.wait();
+            drop(job);
             Some(buf)
         }
         Err(_) => {
+            if let Some(job) = job {
+                job.terminate_and_close();
+            }
             let _ = child.kill();
             let _ = child.wait();
             None

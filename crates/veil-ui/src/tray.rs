@@ -539,44 +539,11 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
     let menu_rx = MenuEvent::receiver();
     let tray_rx = TrayIconEvent::receiver();
     let hotkey_rx = GlobalHotKeyEvent::receiver();
+    let mut state_sync_needed = false;
+    let mut last_safety_sync = std::time::Instant::now();
 
     loop {
         pump_windows_messages();
-
-        let cur_status = hub.status();
-        let cur_panels = snapshot_panels(&hub.list_panels());
-        let panel_hotkeys_changed = cur_panels
-            .iter()
-            .map(|p| (&p.id, &p.hotkey))
-            .ne(last_panels.iter().map(|p| (&p.id, &p.hotkey)));
-        if cur_status.locked != last_locked
-            || cur_status.lock_mode != last_lock_mode
-            || cur_panels != last_panels
-        {
-            let locked_changed = cur_status.locked != last_locked;
-            last_locked = cur_status.locked;
-            last_lock_mode = cur_status.lock_mode;
-            last_panels = cur_panels;
-            let (next_menu, next_ids, next_tooltip) =
-                build_tray_menu(last_locked, &last_panels, false);
-            ids = next_ids;
-            if let Some(t) = tray.as_ref() {
-                t.set_menu(Some(Box::new(next_menu)));
-                let _ = t.set_tooltip(Some(next_tooltip));
-                if locked_changed {
-                    let _ = t.set_icon(Some(build_shield_icon(last_locked)));
-                }
-            }
-            if panel_hotkeys_changed {
-                rebind_hotkeys(
-                    &hotkey_manager,
-                    &mut bound,
-                    &current_hotkeys,
-                    &last_panels,
-                    &hub,
-                );
-            }
-        }
 
         loop {
             match hub_rx.try_recv() {
@@ -595,15 +562,72 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
                         &last_panels,
                         &hub,
                     );
+                    state_sync_needed = true;
                 }
                 Ok(HubEvent::ShutdownRequested) => {
                     if !hub.is_locked() {
                         return;
                     }
                 }
+                Ok(
+                    HubEvent::PanelsChanged
+                    | HubEvent::LockRequested { .. }
+                    | HubEvent::UnlockRequested { .. }
+                    | HubEvent::RemoteUnlockRequested { .. }
+                    | HubEvent::ConfigReloadRequested,
+                ) => {
+                    state_sync_needed = true;
+                }
+                Ok(HubEvent::SnapshotChanged { .. }) => {
+                    if hub.is_locked() != last_locked {
+                        state_sync_needed = true;
+                    }
+                }
                 Ok(_) => continue,
-                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                    state_sync_needed = true;
+                    continue;
+                }
                 Err(_) => break,
+            }
+        }
+
+        if state_sync_needed || last_safety_sync.elapsed() >= Duration::from_secs(2) {
+            state_sync_needed = false;
+            last_safety_sync = std::time::Instant::now();
+            let cur_status = hub.status();
+            let cur_panels = snapshot_panels(&hub.list_panels());
+            let panel_hotkeys_changed = cur_panels
+                .iter()
+                .map(|p| (&p.id, &p.hotkey))
+                .ne(last_panels.iter().map(|p| (&p.id, &p.hotkey)));
+            if cur_status.locked != last_locked
+                || cur_status.lock_mode != last_lock_mode
+                || cur_panels != last_panels
+            {
+                let locked_changed = cur_status.locked != last_locked;
+                last_locked = cur_status.locked;
+                last_lock_mode = cur_status.lock_mode;
+                last_panels = cur_panels;
+                let (next_menu, next_ids, next_tooltip) =
+                    build_tray_menu(last_locked, &last_panels, false);
+                ids = next_ids;
+                if let Some(t) = tray.as_ref() {
+                    t.set_menu(Some(Box::new(next_menu)));
+                    let _ = t.set_tooltip(Some(next_tooltip));
+                    if locked_changed {
+                        let _ = t.set_icon(Some(build_shield_icon(last_locked)));
+                    }
+                }
+                if panel_hotkeys_changed {
+                    rebind_hotkeys(
+                        &hotkey_manager,
+                        &mut bound,
+                        &current_hotkeys,
+                        &last_panels,
+                        &hub,
+                    );
+                }
             }
         }
 
@@ -634,7 +658,7 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
             dispatch_hotkey_event(&ev, &bound, &hub, default_mode);
         }
 
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(50));
     }
 }
 

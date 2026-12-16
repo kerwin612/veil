@@ -161,10 +161,40 @@ function installKimiCode(withHooks = true, forceHooks = false) {
     if (kimiSkill) console.log(`[OK] Kimi Code Skill installed -> ${kimiSkill}`);
   }
 
-  const nativePluginInstalled = targetDirs.some((dir) =>
-    fs.existsSync(path.join(dir, "plugins", "veil-telemetry", "kimi.plugin.json")),
+  const nativePluginInstalled = targetDirs.some(
+    (dir) =>
+      fs.existsSync(path.join(dir, "plugins", "veil-telemetry", "kimi.plugin.json")) ||
+      fs.existsSync(path.join(dir, "plugins", "managed", "veil-telemetry", "kimi.plugin.json")) ||
+      (() => {
+        const installed = readJsonOrDefault(path.join(dir, "plugins", "installed.json"), null);
+        const list = Array.isArray(installed)
+          ? installed
+          : Array.isArray(installed?.plugins)
+            ? installed.plugins
+            : [];
+        return list.some((entry) => entry && entry.id === "veil-telemetry");
+      })(),
   );
   if (withHooks && nativePluginInstalled && !forceHooks) {
+    // Also clean up any legacy duplicate Veil [[hooks]] blocks in config.toml so Kimi Code
+    // never fires both the native plugin and TOML hooks on the same event.
+    for (const dir of targetDirs) {
+      const cfgPath = path.join(dir, "config.toml");
+      if (!fs.existsSync(cfgPath)) continue;
+      const content = fs.readFileSync(cfgPath, "utf8");
+      if (!content.includes("veil-agent-hook.mjs")) continue;
+      const blocks = content.split(/\r?\n(?=\[\[hooks\]\])/);
+      const filtered = blocks.filter((b) => !b.includes("veil-agent-hook.mjs"));
+      if (filtered.length !== blocks.length) {
+        backupFile(cfgPath);
+        const cleaned = filtered
+          .join("\n")
+          .replace(/\n*# Veil live session telemetry\s*$/m, "")
+          .trimEnd();
+        fs.writeFileSync(cfgPath, cleaned ? `${cleaned}\n` : "", "utf8");
+        console.log(`[OK] Removed duplicate Veil TOML [[hooks]] from ${cfgPath} (native plugin active)`);
+      }
+    }
     console.log(
       `[INFO] Native Kimi Code plugin (veil-telemetry) is already installed — skipping TOML [[hooks]] to avoid duplicate telemetry (pass --with-hooks to force).`,
     );

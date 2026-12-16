@@ -256,6 +256,15 @@ pub struct DaemonStatus {
     pub monitor_roles: Vec<MonitorRoleDto>,
     pub active_layouts: ActiveLayoutsDto,
     pub capabilities: PlatformCapabilitiesDto,
+    /// `true` when at least one non-blacked-out Veil UI window (Manager, Panel, Preview, or active
+    /// Lock screen) is currently visible. Plugins may pause high-frequency visual rendering while
+    /// `false` to keep background idle CPU near zero.
+    #[serde(default = "default_ui_visible")]
+    pub ui_visible: bool,
+}
+
+fn default_ui_visible() -> bool {
+    true
 }
 
 /// Full read-only state snapshot consumed by the Surface Engine and subscribed plugins.
