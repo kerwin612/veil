@@ -9,7 +9,9 @@ use crate::design::{
 use crate::overlay::{AnchorBox, GeometryCollector};
 use chrono::{DateTime, Local, Utc};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path, Stroke};
-use iced::widget::{Column, Row, column, container, mouse_area, progress_bar, row, space, text};
+use iced::widget::{
+    Column, Row, column, container, mouse_area, progress_bar, responsive, row, space, text,
+};
 use iced::{
     Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Shadow, Size,
     Theme, Vector,
@@ -861,6 +863,194 @@ fn render_page_indicator<'a, M: 'a>(
     strip.width(Length::Fill).into()
 }
 
+/// Calm ambient pagination cadence (seconds per page) when agents exceed visible tile capacity.
+const AGENT_PAGE_INTERVAL_SECS: u64 = 12;
+
+/// Estimate the rendered logical height of a single agent card given the container's inner width.
+fn estimate_agent_card_height(agent: &AgentReport, compact: bool, container_width: f32) -> f32 {
+    let usable_w = if container_width.is_finite() && container_width > 60.0 {
+        (container_width - if compact { 20.0 } else { 34.0 }).max(120.0)
+    } else {
+        360.0
+    };
+    let step_chars = agent
+        .step
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().count())
+        .unwrap_or(0);
+
+    if compact {
+        // padding(9)*2 + border(2) + 12px title line
+        let mut h = 36.0;
+        if step_chars > 0 {
+            let chars_per_line = (usable_w / 6.2).max(16.0);
+            let lines = ((step_chars as f32) / chars_per_line)
+                .ceil()
+                .clamp(1.0, 2.0);
+            h += 4.0 + lines * 14.5;
+        }
+        if agent.progress.is_some() {
+            h += 8.0;
+        }
+        h
+    } else {
+        // padding(16)*2 + border(2) + 15px title/badges line
+        let mut h = 56.0;
+        if step_chars > 0 {
+            let chars_per_line = (usable_w / 7.2).max(18.0);
+            let lines = ((step_chars as f32) / chars_per_line)
+                .ceil()
+                .clamp(1.0, 2.0);
+            h += 8.0 + lines * 17.5;
+        }
+        if agent.progress.is_some() {
+            h += 24.0;
+        }
+        h
+    }
+}
+
+/// Dynamically compute how many agent rows fit inside the container's measured height `bounds`
+/// (or a height-proportional fallback when rendered inside an unbounded scrollable Panel).
+fn dynamic_agent_page_size(
+    agents: &[AgentReport],
+    compact: bool,
+    bounds: Size,
+    surface: SurfaceKind,
+    viewport_height: f32,
+    max_items: Option<usize>,
+) -> usize {
+    if agents.is_empty() {
+        return 1;
+    }
+    let hard_cap = max_items.unwrap_or(agents.len()).max(1);
+    let effective_total = agents.len().min(hard_cap);
+
+    let avail_h = if bounds.height.is_finite() && bounds.height > 1.0 {
+        bounds.height
+    } else {
+        match surface {
+            SurfaceKind::Lock => {
+                let body_h = (viewport_height - 230.0).max(160.0);
+                if compact { body_h * 0.50 } else { body_h }
+            }
+            SurfaceKind::Panel => (viewport_height - 140.0).max(180.0),
+        }
+    };
+
+    let gap = if compact { 7.0 } else { 10.0 };
+    let heights: Vec<f32> = agents
+        .iter()
+        .take(effective_total)
+        .map(|a| estimate_agent_card_height(a, compact, bounds.width))
+        .collect();
+
+    // If all agents fit cleanly inside the container with zero pagination, show every one of them.
+    let all_height: f32 =
+        heights.iter().sum::<f32>() + gap * (effective_total.saturating_sub(1) as f32);
+    if all_height <= avail_h + 2.0 {
+        return effective_total.max(1);
+    }
+
+    // Reserve space for the page indicator row (`gap + ~15px` dots/label) and use a stable
+    // per-row stride derived from the average card height so page size never jitters across pages.
+    const PAGE_INDICATOR_RESERVE: f32 = 22.0;
+    let avg_card_h =
+        (heights.iter().sum::<f32>() / heights.len() as f32).max(if compact { 52.0 } else { 78.0 });
+    let usable_h = (avail_h - PAGE_INDICATOR_RESERVE).max(avg_card_h);
+    let fit = ((usable_h + gap) / (avg_card_h + gap)).floor() as usize;
+    fit.clamp(1, hard_cap)
+}
+
+#[derive(Clone, Copy)]
+struct AgentListLayout {
+    pal: Palette,
+    surface: SurfaceKind,
+    compact: bool,
+    viewport_height: f32,
+    now_ts: i64,
+    max_items: Option<usize>,
+}
+
+fn build_agent_list_column<'a, M: 'a>(
+    filtered: &[AgentReport],
+    bounds: Size,
+    layout: AgentListLayout,
+) -> Element<'a, M> {
+    let page_size = dynamic_agent_page_size(
+        filtered,
+        layout.compact,
+        bounds,
+        layout.surface,
+        layout.viewport_height,
+        layout.max_items,
+    );
+
+    let (anchored, rotating): (Vec<&AgentReport>, Vec<&AgentReport>) = filtered
+        .iter()
+        .partition(|a| a.pinned || a.status.needs_attention());
+
+    let anchor_slots = if rotating.is_empty() || page_size == 1 {
+        anchored.len().min(page_size)
+    } else {
+        anchored.len().min(page_size.saturating_sub(1))
+    };
+    let rotate_slots = page_size.saturating_sub(anchor_slots);
+
+    let (rot_start, rot_end, page_idx, total_pages) = if rotate_slots > 0 {
+        ambient_page_slice(
+            rotating.len(),
+            rotate_slots,
+            layout.now_ts,
+            AGENT_PAGE_INTERVAL_SECS,
+        )
+    } else {
+        (0, 0, 0, 1)
+    };
+
+    let mut visible: Vec<&AgentReport> = Vec::with_capacity(page_size);
+    visible.extend(anchored.iter().take(anchor_slots).copied());
+    if rotate_slots > 0 && rot_start < rot_end {
+        visible.extend(rotating[rot_start..rot_end].iter().copied());
+    }
+
+    let total_all = anchored.len() + rotating.len();
+    let hidden_count = total_all.saturating_sub(visible.len());
+    let effective_compact =
+        layout.compact || (layout.surface == SurfaceKind::Lock && visible.len() >= 4);
+
+    let mut list = Column::new()
+        .spacing(if effective_compact { 7 } else { 10 })
+        .width(Length::Fill);
+    for agent in visible {
+        list = list.push(render_agent_card(agent, layout.pal, effective_compact));
+    }
+
+    if total_pages > 1 {
+        list = list.push(render_page_indicator(
+            page_idx,
+            total_pages,
+            (hidden_count > 0).then(|| format!("+{hidden_count} cycling")),
+            layout.pal,
+        ));
+    } else if hidden_count > 0 {
+        list = list.push(
+            row![
+                space().width(Length::Fill),
+                text(format!("+{hidden_count} more"))
+                    .size(10.5)
+                    .font(FONT_MONO)
+                    .color(layout.pal.text_muted),
+            ]
+            .width(Length::Fill),
+        );
+    }
+
+    list.into()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_agent_list_slot<'a, M: 'a>(
     ctx: &ViewContext<'a>,
@@ -873,7 +1063,7 @@ fn render_agent_list_slot<'a, M: 'a>(
     only_active: bool,
     show_empty_hint: bool,
 ) -> Element<'a, M> {
-    let filtered: Vec<&AgentReport> = ctx
+    let filtered: Vec<AgentReport> = ctx
         .snapshot
         .agents
         .iter()
@@ -908,6 +1098,7 @@ fn render_agent_list_slot<'a, M: 'a>(
             }
             true
         })
+        .cloned()
         .collect();
 
     if filtered.is_empty() {
@@ -950,95 +1141,35 @@ fn render_agent_list_slot<'a, M: 'a>(
         };
     }
 
-    // Zero-scroll ambient micro-paging:
-    // Keep pinned / WaitingAttention / Failed agents permanently anchored on top while
-    // rotating remaining agents cleanly every 8s with honest page & overflow indicators.
-    let base_cap = match ctx.surface {
-        SurfaceKind::Lock => {
-            if compact {
-                if ctx.viewport_height >= 920.0 { 4 } else { 3 }
-            } else if ctx.viewport_height >= 960.0 {
-                5
-            } else if ctx.viewport_height >= 760.0 {
-                4
-            } else {
-                3
-            }
-        }
-        SurfaceKind::Panel => {
-            if ctx.viewport_height >= 700.0 {
-                5
-            } else if ctx.viewport_height >= 500.0 {
-                4
-            } else {
-                3
-            }
-        }
+    let layout = AgentListLayout {
+        pal,
+        surface: ctx.surface,
+        compact,
+        viewport_height: ctx.viewport_height,
+        now_ts: ctx.now.timestamp(),
+        max_items,
     };
-    let page_size = max_items
-        .map(|m| m.min(base_cap))
-        .unwrap_or(base_cap)
-        .max(1);
 
-    let (anchored, rotating): (Vec<&AgentReport>, Vec<&AgentReport>) = filtered
-        .into_iter()
-        .partition(|a| a.pinned || a.status.needs_attention());
-
-    let anchor_slots = if rotating.is_empty() || page_size == 1 {
-        anchored.len().min(page_size)
+    // On bounded zero-scroll Lock Screen Bento tiles, measure the container's real pixel height
+    // with `responsive()` so the list fills every row that fits (no hardcoded 3-row ceiling!).
+    // Inside scrollable Panels, avoid `Length::Fill` inside `Scroll` and compute capacity
+    // dynamically from `viewport_height`.
+    if layout.surface == SurfaceKind::Lock {
+        responsive(move |bounds: Size| build_agent_list_column(&filtered, bounds, layout))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
     } else {
-        anchored.len().min(page_size.saturating_sub(1))
-    };
-    let rotate_slots = page_size.saturating_sub(anchor_slots);
-
-    let (rot_start, rot_end, page_idx, total_pages) = if rotate_slots > 0 {
-        ambient_page_slice(rotating.len(), rotate_slots, ctx.now.timestamp(), 8)
-    } else {
-        (0, 0, 0, 1)
-    };
-
-    let mut visible: Vec<&AgentReport> = Vec::with_capacity(page_size);
-    visible.extend(anchored.iter().take(anchor_slots).copied());
-    if rotate_slots > 0 && rot_start < rot_end {
-        visible.extend(rotating[rot_start..rot_end].iter().copied());
+        build_agent_list_column(
+            &filtered,
+            Size::new(ctx.viewport_width, f32::INFINITY),
+            layout,
+        )
     }
-
-    let total_all = anchored.len() + rotating.len();
-    let hidden_count = total_all.saturating_sub(visible.len());
-    let effective_compact = compact || (ctx.surface == SurfaceKind::Lock && visible.len() >= 4);
-
-    let mut list = Column::new()
-        .spacing(if effective_compact { 7 } else { 10 })
-        .width(Length::Fill);
-    for agent in visible {
-        list = list.push(render_agent_card(agent, pal, effective_compact));
-    }
-
-    if total_pages > 1 {
-        list = list.push(render_page_indicator(
-            page_idx,
-            total_pages,
-            (hidden_count > 0).then(|| format!("+{hidden_count} cycling")),
-            pal,
-        ));
-    } else if hidden_count > 0 {
-        list = list.push(
-            row![
-                space().width(Length::Fill),
-                text(format!("+{hidden_count} more"))
-                    .size(10.5)
-                    .font(FONT_MONO)
-                    .color(pal.text_muted),
-            ]
-            .width(Length::Fill),
-        );
-    }
-
-    list.into()
 }
 
 fn render_agent_card<'a, M: 'a>(
-    agent: &'a AgentReport,
+    agent: &AgentReport,
     pal: Palette,
     compact: bool,
 ) -> Element<'a, M> {
@@ -1063,7 +1194,7 @@ fn render_agent_card<'a, M: 'a>(
         .align_y(Alignment::Center)
         .width(Length::Fill);
     header = header.push(status_dot(status_color, if compact { 6.0 } else { 7.5 }));
-    let title_text = text(agent.title.as_str())
+    let title_text = text(agent.title.clone())
         .size(if compact { 12 } else { 15 })
         .font(FONT_SEMIBOLD)
         .color(pal.text);
@@ -1073,7 +1204,7 @@ fn render_agent_card<'a, M: 'a>(
         header = header.push(title_text);
         header = header.push(badge(agent.status.label(), status_color));
         if let Some(src) = &agent.source {
-            header = header.push(chip(src.as_str(), pal));
+            header = header.push(chip(src.clone(), pal));
         }
         header = header.push(space().width(Length::Fill));
     }
@@ -1102,7 +1233,7 @@ fn render_agent_card<'a, M: 'a>(
 
     if let Some(step) = &agent.step {
         card_col = card_col.push(
-            text(step.as_str())
+            text(step.clone())
                 .size(if compact { 11 } else { 13 })
                 .color(pal.text_secondary),
         );
@@ -3629,5 +3760,83 @@ mod tests {
             "claude-session…"
         );
         assert_eq!(truncate_ellipsis("中文长会话标识符测试", 6), "中文长会话…");
+    }
+
+    #[test]
+    fn dynamic_agent_page_size_adapts_to_container_height_without_hardcoded_cap() {
+        let make_agent = |idx: usize| AgentReport {
+            id: format!("kimi-{idx}"),
+            title: format!("Kimi Code · proj-{idx}"),
+            source: Some("kimi-code".into()),
+            status: AgentStatus::Running,
+            progress: None,
+            step: Some("Running cargo test".into()),
+            tags: vec![],
+            ttl_secs: Some(300),
+            owner_pid: None,
+            pinned: false,
+            started_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+
+        // 4 agents fit directly inside a typical ~250px compact laptop Lock tile (no paging!).
+        let four: Vec<AgentReport> = (0..4).map(make_agent).collect();
+        assert_eq!(
+            dynamic_agent_page_size(
+                &four,
+                true,
+                Size::new(420.0, 250.0),
+                SurfaceKind::Lock,
+                820.0,
+                None
+            ),
+            4
+        );
+
+        // 8 agents scale dynamically with container height (no 3/4 hardcoded ceiling).
+        let eight: Vec<AgentReport> = (0..8).map(make_agent).collect();
+        let small = dynamic_agent_page_size(
+            &eight,
+            true,
+            Size::new(420.0, 200.0),
+            SurfaceKind::Lock,
+            820.0,
+            None,
+        );
+        let medium = dynamic_agent_page_size(
+            &eight,
+            true,
+            Size::new(420.0, 275.0),
+            SurfaceKind::Lock,
+            820.0,
+            None,
+        );
+        let tall = dynamic_agent_page_size(
+            &eight,
+            true,
+            Size::new(420.0, 520.0),
+            SurfaceKind::Lock,
+            1200.0,
+            None,
+        );
+        assert!(
+            small >= 2 && small < medium,
+            "small={small} medium={medium}"
+        );
+        assert!(medium >= 4, "medium tile must fit >= 4 rows, got {medium}");
+        assert!(tall >= 7, "tall tile must fit >= 7 rows, got {tall}");
+
+        // Explicit max_items cap is still respected.
+        assert_eq!(
+            dynamic_agent_page_size(
+                &eight,
+                true,
+                Size::new(420.0, 520.0),
+                SurfaceKind::Lock,
+                1200.0,
+                Some(5)
+            ),
+            5
+        );
     }
 }

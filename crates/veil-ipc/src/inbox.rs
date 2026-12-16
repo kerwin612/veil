@@ -196,10 +196,16 @@ pub fn drain_inbox_once(
             continue;
         }
 
-        for req in batch.requests.into_iter().take(MAX_REQUESTS_PER_BATCH) {
+        for mut req in batch.requests.into_iter().take(MAX_REQUESTS_PER_BATCH) {
             if !is_allowed_inbox_request(&req) {
                 warn!("rejected non-telemetry request from inbox drop-box");
                 continue;
+            }
+            // Drop-box batches commonly cross OS/VM PID namespaces (e.g. WSL2 Linux -> Windows).
+            // Clear `owner_pid` so `StateHub::sweep_expired()` uses TTL lifetime rather than
+            // probing a foreign Linux PID on the Windows host and pruning the card after 1s.
+            if let IpcRequest::UpsertAgent { ref mut agent } = req {
+                agent.owner_pid = None;
             }
             let _ = dispatch_request(req, hub, default_lock_mode);
             applied += 1;
@@ -400,7 +406,7 @@ mod tests {
                         step: Some("Running Bash".into()),
                         tags: vec!["kimi-code".into()],
                         ttl_secs: Some(300),
-                        owner_pid: None,
+                        owner_pid: Some(999_999),
                         pinned: false,
                         started_at: chrono::Utc::now(),
                         updated_at: chrono::Utc::now(),
@@ -468,6 +474,10 @@ mod tests {
         let snap = hub.snapshot();
         assert_eq!(snap.agents.len(), 1);
         assert_eq!(snap.agents[0].id, "kimi-1");
+        assert_eq!(
+            snap.agents[0].owner_pid, None,
+            "inbox drop-box must strip foreign/cross-VM owner_pid so TTL lifetime applies"
+        );
         assert!(snap.channels.contains_key("terminal"));
         assert!(!snap.status.locked);
 

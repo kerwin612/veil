@@ -1141,6 +1141,15 @@ fn deliver_wsl_inbox_batch_with(
     let filtered: Vec<IpcRequest> = requests
         .into_iter()
         .filter(is_allowed_inbox_request)
+        .map(|mut req| {
+            // Linux PIDs inside WSL2 live in a separate PID namespace from the Windows host;
+            // sending them to Windows `veil-gui` causes `StateHub::sweep_expired()` to prune the
+            // card within 1 second (or bind it to an unrelated Windows PID).
+            if let IpcRequest::UpsertAgent { ref mut agent } = req {
+                agent.owner_pid = None;
+            }
+            req
+        })
         .collect();
     if filtered.is_empty() {
         return true;
@@ -1421,7 +1430,19 @@ async fn run_hook_inner(
     let display_title = title
         .filter(|t| !t.trim().is_empty())
         .unwrap_or_else(|| default_display_title(&clean_source));
-    let effective_pid = effective_owner_pid(owner_pid);
+
+    #[cfg(target_os = "linux")]
+    let use_wsl_inbox = is_running_in_wsl() && !Path::new(&veil_ipc::endpoint_path(pipe)).exists();
+    #[cfg(not(target_os = "linux"))]
+    let use_wsl_inbox = false;
+
+    // Never attach a Linux `/proc` PID when targeting the Windows daemon over WSL2 Inbox — the
+    // Windows host cannot observe Linux VM PIDs and would prune the card on the very next 1s tick.
+    let effective_pid = if use_wsl_inbox {
+        None
+    } else {
+        effective_owner_pid(owner_pid)
+    };
 
     let requests = build_batch_requests(
         &clean_source,
@@ -1439,7 +1460,7 @@ async fn run_hook_inner(
     // If a local Linux daemon is running inside WSL (`install.sh --full` under WSLg), prefer its
     // socket instead, matching the CLI forwarding rule in `main()`.
     #[cfg(target_os = "linux")]
-    if is_running_in_wsl() && !Path::new(&veil_ipc::endpoint_path(pipe)).exists() {
+    if use_wsl_inbox {
         let _ = deliver_wsl_inbox_batch_with(requests, token, None, &wsl_bridge_cache_path());
         return;
     }
@@ -1872,7 +1893,7 @@ mod tests {
 
         let payload = json!({ "hook_event_name": "SessionStart", "session_id": "s1" });
         let ev = map_to_canonical(&payload, None).unwrap();
-        let reqs = build_batch_requests("claude-code", "Claude Code", &payload, &ev, None);
+        let reqs = build_batch_requests("claude-code", "Claude Code", &payload, &ev, Some(80_149));
 
         // 1. No daemon-runtime.json -> returns false, writes 0 inbox files, records backoff.
         assert!(!deliver_wsl_inbox_batch_with(
@@ -1914,6 +1935,13 @@ mod tests {
         let written: InboxBatch =
             serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
         assert_eq!(written.auth_token.as_deref(), Some("win-secret-token"));
+        assert!(
+            written.requests.iter().any(|r| matches!(
+                r,
+                IpcRequest::UpsertAgent { agent } if agent.owner_pid.is_none()
+            )),
+            "WSL2 inbox delivery must strip Linux owner_pid so Windows never prunes live cards"
+        );
         assert_eq!(
             win_path_to_wsl(r"C:\Users\dev\veil.exe"),
             Some(std::path::PathBuf::from("/mnt/c/Users/dev/veil.exe"))
