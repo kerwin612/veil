@@ -968,12 +968,32 @@ fn effective_owner_pid(owner_pid: Option<u32>) -> Option<u32> {
     }
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+pub const WSL_FORWARDED_ENV: &str = "VEIL_WSL_FORWARDED";
+
 #[cfg(any(target_os = "windows", test))]
-fn is_invoked_from_wsl_with<F>(start_pid: u32, env_wsl: bool, info_of: F) -> bool
+fn is_wsl_unc_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    let lower = s.to_ascii_lowercase();
+    lower.starts_with(r"\\wsl$\") || lower.starts_with(r"\\wsl.localhost\")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_invoked_from_wsl_with<F>(
+    start_pid: u32,
+    env_wsl: bool,
+    cwd_is_wsl: bool,
+    forwarded: bool,
+    allow_forwarded: bool,
+    info_of: F,
+) -> bool
 where
     F: Fn(u32) -> Option<(u32, String)>,
 {
-    if env_wsl {
+    if allow_forwarded && forwarded {
+        return false;
+    }
+    if env_wsl || cwd_is_wsl {
         return true;
     }
     let Some((mut pid, _)) = info_of(start_pid) else {
@@ -997,10 +1017,23 @@ where
 }
 
 #[cfg(target_os = "windows")]
-fn is_invoked_from_wsl() -> bool {
+pub fn is_invoked_from_wsl(allow_forwarded: bool) -> bool {
     let env_wsl =
         std::env::var_os("WSL_DISTRO_NAME").is_some() || std::env::var_os("WSL_INTEROP").is_some();
-    is_invoked_from_wsl_with(std::process::id(), env_wsl, process_info)
+    let cwd_is_wsl = std::env::current_dir()
+        .map(|p| is_wsl_unc_path(&p))
+        .unwrap_or(false);
+    let forwarded = std::env::var(WSL_FORWARDED_ENV)
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    is_invoked_from_wsl_with(
+        std::process::id(),
+        env_wsl,
+        cwd_is_wsl,
+        forwarded,
+        allow_forwarded,
+        process_info,
+    )
 }
 
 /// Returns `true` when running inside a Linux WSL2 distribution.
@@ -1159,6 +1192,10 @@ fn deliver_wsl_inbox_batch_with(
     cache.remove("daemonDownUntil");
     write_wsl_bridge_cache(cache_path, &cache);
 
+    let effective_token = token
+        .filter(|t| !t.is_empty())
+        .or_else(|| read_windows_config_auth_token(&config_dir));
+
     let inbox_dir = explicit_inbox.unwrap_or_else(|| config_dir.join(veil_ipc::INBOX_DIR_NAME));
     if std::fs::create_dir_all(&inbox_dir).is_err() {
         return false;
@@ -1166,7 +1203,7 @@ fn deliver_wsl_inbox_batch_with(
 
     let batch = InboxBatch {
         version: PROTOCOL_VERSION,
-        auth_token: token.filter(|t| !t.is_empty()),
+        auth_token: effective_token,
         requests: filtered,
     };
     let Ok(bytes) = serde_json::to_vec(&batch) else {
@@ -1189,6 +1226,19 @@ fn deliver_wsl_inbox_batch_with(
     true
 }
 
+/// Read `[ipc].auth_token` from the Windows daemon's `config.toml` when no explicit token was passed.
+#[cfg(any(target_os = "linux", test))]
+fn read_windows_config_auth_token(config_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(config_dir.join("config.toml")).ok()?;
+    let val: toml::Value = toml::from_str(&raw).ok()?;
+    val.get("ipc")?
+        .get("auth_token")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// Convert a Windows path (`C:\Users\...`) to its WSL `/mnt/c/Users/...` equivalent.
 #[cfg(any(target_os = "linux", test))]
 fn win_path_to_wsl(win_path: &str) -> Option<std::path::PathBuf> {
@@ -1204,6 +1254,39 @@ fn win_path_to_wsl(win_path: &str) -> Option<std::path::PathBuf> {
         return Some(std::path::PathBuf::from(format!("/mnt/{drive}/{rest}")));
     }
     None
+}
+
+#[cfg(target_os = "linux")]
+fn translate_wsl_forward_args(raw_args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    let mut out = Vec::with_capacity(raw_args.len());
+    let mut expect_path = false;
+    for arg in raw_args {
+        if expect_path {
+            expect_path = false;
+            if let Some(s) = arg.to_str()
+                && (s.starts_with('/') || s.starts_with("./") || s.starts_with("../"))
+                && let Ok(res) = std::process::Command::new("wslpath")
+                    .args(["-w", s])
+                    .output()
+                && res.status.success()
+            {
+                let converted = String::from_utf8_lossy(&res.stdout).trim().to_string();
+                if !converted.is_empty() {
+                    out.push(std::ffi::OsString::from(converted));
+                    continue;
+                }
+            }
+            out.push(arg);
+            continue;
+        }
+        if let Some(s) = arg.to_str()
+            && matches!(s, "--out" | "-o" | "--file")
+        {
+            expect_path = true;
+        }
+        out.push(arg);
+    }
+    out
 }
 
 /// Forward low-frequency interactive CLI commands (e.g. `veil status`, `veil panel push`,
@@ -1229,8 +1312,18 @@ pub fn try_forward_wsl_cli_command() -> Option<i32> {
     if !wsl_exe.is_file() {
         return None;
     }
+    let args = translate_wsl_forward_args(std::env::args_os().skip(1).collect());
+    let mut wslenv = std::env::var("WSLENV").unwrap_or_default();
+    if !wslenv.split(':').any(|part| part == WSL_FORWARDED_ENV) {
+        if !wslenv.is_empty() {
+            wslenv.push(':');
+        }
+        wslenv.push_str(WSL_FORWARDED_ENV);
+    }
     let status = std::process::Command::new(&wsl_exe)
-        .args(std::env::args_os().skip(1))
+        .args(args)
+        .env(WSL_FORWARDED_ENV, "1")
+        .env("WSLENV", wslenv)
         .status()
         .ok()?;
     Some(status.code().unwrap_or(1))
@@ -1247,10 +1340,10 @@ pub async fn run_hook(
     stdout_json: bool,
     payload_arg: Option<String>,
 ) {
-    // Hard-block invoking Windows `veil.exe hook` from WSL2 via Interop:
-    // spawning `veil.exe` on every tool call triggers WSL2 kernel-spin thread leaks (#16).
+    // Defense-in-depth: `main()` already blocks WSL2 Interop before Tokio starts,
+    // and we keep this check here too in case `run_hook` is called directly.
     #[cfg(target_os = "windows")]
-    if is_invoked_from_wsl() {
+    if is_invoked_from_wsl(false) {
         eprintln!(
             "[veil] Blocked: Windows veil.exe hook cannot be run from WSL2 (causes WSL2 Interop thread leaks). Install native Linux veil in WSL2 (`curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --cli-only`) so hooks write directly to the Windows daemon Inbox."
         );
@@ -1695,8 +1788,38 @@ mod tests {
                 _ => None,
             }
         };
-        assert!(is_invoked_from_wsl_with(100, false, wsl_chain));
-        assert!(is_invoked_from_wsl_with(100, true, |_| None));
+        assert!(is_invoked_from_wsl_with(
+            100, false, false, false, true, wsl_chain
+        ));
+        assert!(is_invoked_from_wsl_with(
+            100,
+            true,
+            false,
+            false,
+            true,
+            |_| None
+        ));
+        assert!(is_invoked_from_wsl_with(
+            100,
+            false,
+            true,
+            false,
+            true,
+            |_| None
+        ));
+        // Forwarded low-frequency CLI commands are allowed when allow_forwarded=true...
+        assert!(!is_invoked_from_wsl_with(
+            100, false, false, true, true, wsl_chain
+        ));
+        // ...but `veil.exe hook` (allow_forwarded=false) is ALWAYS blocked from WSL2.
+        assert!(is_invoked_from_wsl_with(
+            100, false, false, true, false, wsl_chain
+        ));
+        assert!(is_wsl_unc_path(Path::new(r"\\wsl$\Ubuntu\home\dev")));
+        assert!(is_wsl_unc_path(Path::new(
+            r"\\wsl.localhost\Ubuntu\home\dev"
+        )));
+        assert!(!is_wsl_unc_path(Path::new(r"C:\Users\dev")));
 
         let native_chain = |pid: u32| -> Option<(u32, String)> {
             match pid {
@@ -1706,7 +1829,14 @@ mod tests {
                 _ => None,
             }
         };
-        assert!(!is_invoked_from_wsl_with(100, false, native_chain));
+        assert!(!is_invoked_from_wsl_with(
+            100,
+            false,
+            false,
+            false,
+            true,
+            native_chain
+        ));
     }
 
     #[test]
@@ -1741,7 +1871,13 @@ mod tests {
                 .is_some()
         );
 
-        // 2. Fresh daemon-runtime.json -> writes 1 atomic .json file (0 .tmp) and clears backoff.
+        // 2. Fresh daemon-runtime.json + Windows config.toml auth_token -> writes 1 atomic .json
+        // file (0 .tmp) carrying the Windows auth_token, and clears backoff.
+        std::fs::write(
+            cfg_dir.join("config.toml"),
+            "[ipc]\nauth_token = \"win-secret-token\"\n",
+        )
+        .unwrap();
         veil_ipc::write_runtime_marker(&cfg_dir, "0.9.1", None).unwrap();
         assert!(deliver_wsl_inbox_batch_with(
             reqs,
@@ -1756,6 +1892,9 @@ mod tests {
             .collect();
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].extension().and_then(|s| s.to_str()), Some("json"));
+        let written: InboxBatch =
+            serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
+        assert_eq!(written.auth_token.as_deref(), Some("win-secret-token"));
         assert_eq!(
             win_path_to_wsl(r"C:\Users\dev\veil.exe"),
             Some(std::path::PathBuf::from("/mnt/c/Users/dev/veil.exe"))

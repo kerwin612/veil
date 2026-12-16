@@ -742,6 +742,30 @@ impl From<CliLogLevel> for LogLevel {
 fn main() -> Result<()> {
     let cli = Cli::parse();
 
+    // Hard-block invoking Windows `veil.exe` CLI subcommands directly from WSL2 via Interop
+    // (covers both `veil.exe hook` and legacy v0.9.0 JS hooks calling `veil.exe report/log/channel`).
+    // Single-hop interactive commands forwarded by native Linux `veil` carry `VEIL_WSL_FORWARDED=1`.
+    #[cfg(target_os = "windows")]
+    if let Some(cmd) = &cli.command {
+        let is_hook = matches!(cmd, Commands::Hook { .. });
+        let is_daemon = matches!(cmd, Commands::Daemon { .. });
+        if !is_daemon && hook::is_invoked_from_wsl(!is_hook) {
+            eprintln!(
+                "[veil] Blocked: invoking Windows veil.exe from WSL2 via Interop is disabled (causes WSL2 thread leaks; #16). Install native Linux veil inside WSL2 (`curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --cli-only`) and re-run `node ~/.local/share/veil/integrations/install.mjs --agent all`."
+            );
+            if let Commands::Hook {
+                stdout_json: true, ..
+            } = cmd
+            {
+                println!("{{}}");
+            }
+            if is_hook {
+                return Ok(());
+            }
+            std::process::exit(1);
+        }
+    }
+
     if let Some(Commands::Diag { test }) = &cli.command {
         return run_diag(test);
     }

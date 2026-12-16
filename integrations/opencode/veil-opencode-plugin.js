@@ -39,24 +39,24 @@ export const VeilTelemetryPlugin = async ({ directory }) => {
       if (type === "session.status") {
         const st = props.status?.type || props.status;
         if (st === "busy" || st === "running") {
-          await emitEvent({ event: "turn.started", session_id, cwd });
-        } else if (st === "idle") {
-          await emitEvent({ event: "session.idle", session_id, cwd, summary: "Turn complete · idle" });
+          emitEvent({ event: "turn.started", session_id, cwd });
         }
       } else if (type === "session.idle") {
-        await emitEvent({ event: "session.idle", session_id, cwd, summary: "Turn complete" });
+        emitEvent({ event: "session.idle", session_id, cwd, summary: "Turn complete" });
       } else if (type === "session.error") {
         const error = String(props.error?.message || "Session error").slice(0, 100);
-        await emitEvent({ event: "session.error", session_id, cwd, error });
+        emitEvent({ event: "session.error", session_id, cwd, error });
       } else if (type === "permission.updated" || type === "permission.asked") {
         const message = String(props.title || props.permission || "Tool permission required").slice(0, 84);
-        await emitEvent({ event: "permission.asked", session_id, cwd, message });
+        emitEvent({ event: "permission.asked", session_id, cwd, message });
       } else if (type === "permission.replied") {
-        await emitEvent({ event: "permission.replied", session_id, cwd, approved: props.approved !== false });
+        const resp = typeof props.response === "string" ? props.response.toLowerCase() : "";
+        const approved = resp ? resp !== "reject" && resp !== "denied" : props.approved !== false;
+        emitEvent({ event: "permission.replied", session_id, cwd, approved });
       }
     },
     "tool.execute.before": async (input) => {
-      await emitEvent({
+      emitEvent({
         event: "tool.execute.before",
         session_id: String(input?.sessionID || "default"),
         cwd,
@@ -64,7 +64,7 @@ export const VeilTelemetryPlugin = async ({ directory }) => {
       });
     },
     "tool.execute.after": async (input) => {
-      await emitEvent({
+      emitEvent({
         event: "tool.execute.after",
         session_id: String(input?.sessionID || "default"),
         cwd,

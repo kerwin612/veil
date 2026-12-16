@@ -11,12 +11,14 @@ REPO="kerwin612/veil"
 VERSION="latest"
 TARBALL_PATH=""
 CLI_ONLY=0
+FORCE_FULL=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version|-v) VERSION="$2"; shift 2 ;;
     --tarball) TARBALL_PATH="$2"; shift 2 ;;
     --cli-only) CLI_ONLY=1; shift ;;
+    --full) FORCE_FULL=1; CLI_ONLY=0; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -24,11 +26,18 @@ done
 IS_WSL=0
 if [[ -n "${WSL_DISTRO_NAME:-}" || -n "${WSL_INTEROP:-}" ]] || grep -qiE 'microsoft|wsl' /proc/sys/kernel/osrelease 2>/dev/null; then
   IS_WSL=1
-  CLI_ONLY=1
+  if [[ "$FORCE_FULL" -eq 0 ]]; then
+    CLI_ONLY=1
+  fi
 fi
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
+
+if [[ "$OS" == "Darwin" && "$CLI_ONLY" -eq 1 ]]; then
+  echo "[WARN] --cli-only is intended for Linux/WSL2; installing standard Veil.app bundle on macOS." >&2
+  CLI_ONLY=0
+fi
 
 case "$OS" in
   Darwin) PLATFORM="macos" ;;

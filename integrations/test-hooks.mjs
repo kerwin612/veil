@@ -159,7 +159,18 @@ async function main() {
       await hooks["tool.execute.before"]({ sessionID: "oc1", tool: "edit" });
       await hooks["tool.execute.after"]({ sessionID: "oc1", tool: "edit" });
       await hooks.event({ event: { type: "permission.asked", properties: { sessionID: "oc1", title: "Run rm?" } } });
+      await hooks.event({ event: { type: "permission.replied", properties: { sessionID: "oc1", response: "reject" } } });
+      await hooks.event({ event: { type: "session.status", properties: { sessionID: "oc1", status: { type: "idle" } } } });
       await hooks.event({ event: { type: "session.idle", properties: { sessionID: "oc1" } } });
+      // Wait for fire-and-forget serialized chain to finish writing all 6 events.
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        if (fs.existsSync(captureFile)) {
+          const cur = fs.readFileSync(captureFile, "utf8").trim().split(/\r?\n/).filter(Boolean);
+          if (cur.length >= 6) break;
+        }
+        await new Promise((r) => setTimeout(r, 30));
+      }
     } finally {
       if (prevVeilExe === undefined) delete process.env.VEIL_EXE;
       else process.env.VEIL_EXE = prevVeilExe;
@@ -169,7 +180,7 @@ async function main() {
       .trim()
       .split(/\r?\n/)
       .map((l) => JSON.parse(l));
-    assert.equal(lines.length, 5, "OpenCode must forward all 5 lifecycle events serially");
+    assert.equal(lines.length, 6, "OpenCode must forward 6 deduplicated lifecycle events serially");
     for (const argv of lines) {
       assert.equal(argv[0], "hook");
       assert.equal(argv[1], "--source");
@@ -177,6 +188,9 @@ async function main() {
       assert.equal(argv[3], "--payload");
       assert.ok(JSON.parse(argv[4]).event);
     }
+    const permReply = JSON.parse(lines[4][4]);
+    assert.equal(permReply.event, "permission.replied");
+    assert.equal(permReply.approved, false, "OpenCode permission.replied response='reject' must map to approved=false");
   } finally {
     fs.rmSync(ocTmp, { recursive: true, force: true });
   }
@@ -272,7 +286,40 @@ async function main() {
     assert.ok(cleanedToml.includes("[mcp_servers.github]"), "Trailing [mcp_servers.github] table must be preserved");
     assert.ok(cleanedToml.includes("[ui]"), "Trailing [ui] table must be preserved");
 
-    // 5c. WSL2 audit must remove legacy symlink pointing to Windows veil.exe.
+    // 5c. Codex config.toml with trailing [mcp_servers.foo] must receive top-level `notify` BEFORE `[mcp_servers.foo]`,
+    //     and an existing custom top-level `notify` must not be duplicated.
+    fs.writeFileSync(
+      path.join(tmpHome, ".codex", "config.toml"),
+      'model = "o3"\n\n[mcp_servers.github]\ncommand = "gh-mcp"\n',
+    );
+    const codexTableRes = await runNode([path.join(__dirname, "install.mjs"), "--agent", "codex-cli"], { env: baseEnv });
+    assert.equal(codexTableRes.code, 0, codexTableRes.stderr);
+    const codexTableCfg = fs.readFileSync(path.join(tmpHome, ".codex", "config.toml"), "utf8");
+    const notifyIdx = codexTableCfg.indexOf('notify = ["veil", "hook", "--source", "codex-cli"]');
+    const mcpIdx = codexTableCfg.indexOf("[mcp_servers.github]");
+    assert.ok(notifyIdx >= 0 && mcpIdx > notifyIdx, "Codex notify must be inserted at top-level before [mcp_servers.*]");
+
+    fs.writeFileSync(
+      path.join(tmpHome, ".codex", "config.toml"),
+      'model = "o3"\nnotify = ["my-custom-notifier"]\n',
+    );
+    const codexCustomRes = await runNode([path.join(__dirname, "install.mjs"), "--agent", "codex-cli"], { env: baseEnv });
+    assert.equal(codexCustomRes.code, 0, codexCustomRes.stderr);
+    const codexCustomCfg = fs.readFileSync(path.join(tmpHome, ".codex", "config.toml"), "utf8");
+    assert.equal((codexCustomCfg.match(/^\s*notify\s*=/gm) || []).length, 1, "Must not create duplicate top-level notify key");
+    assert.ok(codexCustomCfg.includes("my-custom-notifier"), "Existing custom notify must be preserved");
+
+    // 5d. Legacy `~/.veil/integrations/<agent>/*.mjs` copies must be neutralized to fail-open stubs.
+    const staleDir = path.join(tmpHome, ".veil", "integrations", "claude-code");
+    fs.mkdirSync(staleDir, { recursive: true });
+    const staleFile = path.join(staleDir, "veil-claude-hook.mjs");
+    fs.writeFileSync(staleFile, 'execFile("veil.exe", ["report"]);\n');
+    const sweepRes = await runNode([path.join(__dirname, "install.mjs"), "--agent", "claude-code"], { env: baseEnv });
+    assert.equal(sweepRes.code, 0, sweepRes.stderr);
+    const swept = fs.readFileSync(staleFile, "utf8");
+    assert.ok(swept.includes("Legacy JS hook retired"), "Stale ~/.veil/integrations/*.mjs must be neutralized");
+
+    // 5e. WSL2 audit must remove legacy symlink pointing to Windows veil.exe.
     if (process.platform !== "win32") {
       const binDir = path.join(tmpHome, ".local", "bin");
       fs.mkdirSync(binDir, { recursive: true });

@@ -120,5 +120,6 @@ cp -R ~/.local/share/veil/integrations/mcode/veil-telemetry ~/.minimax/plugins/
 All 11 events call Veil's native `veil hook --source mcode` reporter directly, so it needs no Node.js and no `http-gateway` port. `install.mjs` does not manage MiniMax Code — see [`mcode/README.md`](mcode/README.md) for requirements (Veil >= 0.8.1, `veil` on `PATH`), the full event mapping, and verification steps.
 
 ### Environment Variables (Optional)
+- `VEIL_CONFIG_DIR`: Override the Windows Veil config directory path inside WSL2 if your Windows user profile is not under `/mnt/c/Users` (e.g. custom WSL automount root or non-C: drive).
 - `VEIL_HTTP_URL`: Override Veil's loopback HTTP API address (default: `http://127.0.0.1:17420`).
-- `VEIL_AUTH_TOKEN`: Bearer token if you configured `ipc.auth_token` in Veil's `config.toml`.
+- `VEIL_AUTH_TOKEN`: Bearer token if you configured `ipc.auth_token` in Veil's `config.toml` (native WSL2 `veil hook` also reads `[ipc].auth_token` from the Windows `config.toml` automatically).

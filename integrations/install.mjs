@@ -565,19 +565,71 @@ function installCodexCli() {
   const line = `notify = ["veil", "hook", "--source", "codex-cli"]`;
   if (content.includes("veil-codex-notify.mjs")) {
     backupFile(cfgPath);
-    content = content.replace(/^notify\s*=.*veil-codex-notify\.mjs.*$/m, line);
+    content = content.replace(/^\s*notify\s*=.*veil-codex-notify\.mjs.*$/m, line);
     fs.writeFileSync(cfgPath, content, "utf8");
-  } else if (!content.includes("veil\", \"hook\", \"--source\", \"codex-cli")) {
-    backupFile(cfgPath);
-    content =
-      content.trimEnd().length > 0
-        ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${line}\n`
-        : `# Veil live session telemetry\n${line}\n`;
-    fs.writeFileSync(cfgPath, content, "utf8");
+    console.log(`[OK] Codex CLI native notify hook migrated -> ${cfgPath}`);
+  } else if (content.includes('"veil", "hook", "--source", "codex-cli"')) {
+    console.log(`[OK] Codex CLI native notify hook already up to date -> ${cfgPath}`);
+  } else {
+    // Check top-level section (before first `[table]` header) for an existing custom `notify`.
+    const firstTableIdx = content.search(/^\s*\[/m);
+    const head = firstTableIdx >= 0 ? content.slice(0, firstTableIdx) : content;
+    const tail = firstTableIdx >= 0 ? content.slice(firstTableIdx) : "";
+    if (/^\s*notify\s*=/m.test(head)) {
+      console.log(
+        `[WARN] Existing custom top-level \`notify\` found in ${cfgPath}; skipping to avoid duplicate TOML key. Set manually to: ${line}`,
+      );
+    } else {
+      backupFile(cfgPath);
+      const prefix = head.trimEnd().length > 0 ? `${head.trimEnd()}\n\n` : "";
+      const suffix = tail.length > 0 ? `\n${tail}` : "";
+      const next = `${prefix}# Veil live session telemetry\n${line}\n${suffix}`;
+      fs.writeFileSync(cfgPath, next, "utf8");
+      console.log(`[OK] Codex CLI native notify hook installed -> ${cfgPath}`);
+    }
   }
-  console.log(`[OK] Codex CLI native notify hook installed -> ${cfgPath}`);
   const skillDst = copySkill(path.join(HOME, ".codex", "skills", "veil"));
   if (skillDst) console.log(`[OK] Codex CLI full Veil Skill installed -> ${skillDst}`);
+}
+
+/**
+ * Overwrite any legacy `~/.veil/integrations/<agent>/*.mjs` copies left behind by v0.9.0 or earlier
+ * with the fail-open deprecation stub so no stale config can keep spawning `veil.exe` via Node.
+ */
+function neutralizeLegacyHomeHookScripts() {
+  if (!fs.existsSync(VEIL_INT_DIR)) return;
+  const stubSrc = path.join(__dirname, "shared", "veil-agent-hook.mjs");
+  if (!fs.existsSync(stubSrc)) return;
+  const stubContent = fs.readFileSync(stubSrc, "utf8");
+  let neutralized = 0;
+  function walk(dir) {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile() && ent.name.endsWith(".mjs")) {
+        try {
+          const cur = fs.readFileSync(full, "utf8");
+          if (cur !== stubContent) {
+            fs.writeFileSync(full, stubContent, "utf8");
+            neutralized++;
+          }
+        } catch {
+          // Ignore unreadable files
+        }
+      }
+    }
+  }
+  try {
+    walk(VEIL_INT_DIR);
+  } catch {
+    // Ignore
+  }
+  if (neutralized > 0) {
+    console.log(
+      `[OK] Replaced ${neutralized} legacy ~/.veil/integrations/*.mjs script(s) with fail-open deprecation stub`,
+    );
+  }
 }
 
 function findWslVeilExe() {
@@ -651,8 +703,18 @@ async function checkVeilHealth() {
   if (process.env.WSL_DISTRO_NAME) {
     // Check Windows daemon liveness via `daemon-runtime.json` without spawning `veil.exe`.
     try {
-      for (const user of fs.readdirSync("/mnt/c/Users")) {
-        const marker = `/mnt/c/Users/${user}/AppData/Roaming/veil-rs/veil/config/daemon-runtime.json`;
+      const candidateMarkers = [];
+      if (process.env.VEIL_CONFIG_DIR) {
+        candidateMarkers.push(path.join(process.env.VEIL_CONFIG_DIR, "daemon-runtime.json"));
+      }
+      if (fs.existsSync("/mnt/c/Users")) {
+        for (const user of fs.readdirSync("/mnt/c/Users")) {
+          candidateMarkers.push(
+            `/mnt/c/Users/${user}/AppData/Roaming/veil-rs/veil/config/daemon-runtime.json`,
+          );
+        }
+      }
+      for (const marker of candidateMarkers) {
         if (!fs.existsSync(marker)) continue;
         const parsed = JSON.parse(fs.readFileSync(marker, "utf8"));
         const updated = Number(parsed?.updated_at_ms || 0);
@@ -773,6 +835,7 @@ async function main() {
     process.exit(1);
   }
 
+  neutralizeLegacyHomeHookScripts();
   auditWslVeilBinary();
   await checkVeilHealth();
 }

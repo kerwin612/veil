@@ -1,6 +1,6 @@
 {
   "name": "veil-telemetry",
-  "version": "0.1.0",
+  "version": "0.9.1",
   "description": "Official Veil telemetry hook plugin for Claude Code — streams live session status, tool calls, permission approval alerts, and turn completions to Veil.",
   "author": {
     "name": "Veil Contributors"
