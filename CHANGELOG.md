@@ -4,6 +4,20 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-16
+
+### Fixed
+- **WSL2 Cross-OS `owner_pid` Namespace Regression (`crates/veil/src/hook.rs`, `crates/veil-ipc/src/inbox.rs`, #18)**:
+  - In `v0.9.1`, native Linux `veil hook` inside WSL2 resolved the Linux VM process PID via `/proc` and included `owner_pid: Some(linux_pid)` inside `AgentReport` before dropping it into the Windows daemon's `inbox/`. On the next 1-second `StateHub::sweep_expired()` tick, Windows `veil-gui.exe` probed that Linux PID on the Windows host, found no matching Windows process, and immediately pruned every WSL2 agent card (<1s).
+  - Fixed with defense-in-depth on both producer and consumer: `veil hook` skips `effective_owner_pid()` (and strips `owner_pid` inside `deliver_wsl_inbox_batch_with`) when targeting the Windows Inbox (while preserving local PID tracking under `install.sh --full` / WSLg), and `drain_inbox_once()` unconditionally clears `agent.owner_pid = None` so older WSL2 CLI binaries cannot inject foreign Linux PIDs either.
+
+### Improved
+- **Dynamic Lock Screen `AgentList` Row Capacity & CJK-Safe 1-Line Compact Steps (`crates/veil-ui/src/view.rs`, #18)**:
+  - Replaced hardcoded 3/4/5-row Lock Screen thresholds with container-measured dynamic sizing via `iced::widget::responsive()` (while keeping `SurfaceKind::Panel` free of `Length::Fill`-inside-`Scroll` and respecting explicit `max_items`).
+  - Compact-mode `step` text is now normalized and truncated to a guaranteed single display line (`Wrapping::None`) using CJK/wide-character display-column widths (2 cols for CJK/fullwidth/emoji, 1 col for ASCII), making compact card heights exact and preventing both CJK bottom clipping and page-count jitter as tool steps change. Non-compact height estimation also uses display-column widths.
+  - Softened ambient agent page rotation cadence from `8s` → `12s`.
+  - *Layout note for third-party Lock layouts*: `SlotAgentList` on `SurfaceKind::Lock` now fills its parent container (`Length::Fill`) via `responsive()`; place it inside bounded/proportional containers (such as `BentoGrid` or fixed/fill-portion tiles) rather than shrink-height columns above sibling widgets.
+
 ## [0.9.1] - 2026-12-16
 
 ### Fixed — Critical Windows 11 / WSL2 Stability (#16, #17)

@@ -866,43 +866,99 @@ fn render_page_indicator<'a, M: 'a>(
 /// Calm ambient pagination cadence (seconds per page) when agents exceed visible tile capacity.
 const AGENT_PAGE_INTERVAL_SECS: u64 = 12;
 
-/// Estimate the rendered logical height of a single agent card given the container's inner width.
-fn estimate_agent_card_height(agent: &AgentReport, compact: bool, container_width: f32) -> f32 {
+/// Approximate terminal/UI display column width of a character (CJK/fullwidth/emoji = 2, ASCII = 1).
+fn char_display_cols(ch: char) -> usize {
+    if ch.is_ascii() {
+        1
+    } else {
+        // CJK Unified Ideographs, punctuation, Kana, Hangul, Fullwidth forms, and wide symbols.
+        match ch as u32 {
+            0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE10..=0xFE19
+            | 0xFE30..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD => 2,
+            _ => 1,
+        }
+    }
+}
+
+fn str_display_cols(s: &str) -> usize {
+    s.chars().map(char_display_cols).sum()
+}
+
+/// Collapse whitespace/newlines into single spaces and truncate to at most `max_cols` display
+/// columns (counting CJK/wide characters as 2 columns), appending `…` when truncated.
+fn truncate_to_display_cols(s: &str, max_cols: usize) -> String {
+    let normalized = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if max_cols == 0 || normalized.is_empty() {
+        return String::new();
+    }
+    if str_display_cols(&normalized) <= max_cols {
+        return normalized;
+    }
+    let budget = max_cols.saturating_sub(1);
+    let mut used = 0usize;
+    let mut out = String::new();
+    for ch in normalized.chars() {
+        let w = char_display_cols(ch);
+        if used + w > budget {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+fn compact_step_max_cols(container_width: f32) -> usize {
     let usable_w = if container_width.is_finite() && container_width > 60.0 {
-        (container_width - if compact { 20.0 } else { 34.0 }).max(120.0)
+        (container_width - 20.0).max(120.0)
     } else {
         360.0
     };
-    let step_chars = agent
+    // 11px font: ~6.6px per ASCII column, ~13.2px per CJK 2-column glyph -> guaranteed single line.
+    ((usable_w / 6.6).floor() as usize).max(16)
+}
+
+/// Estimate the rendered logical height of a single agent card given the container's inner width.
+fn estimate_agent_card_height(agent: &AgentReport, compact: bool, container_width: f32) -> f32 {
+    let step_trimmed = agent
         .step
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().count())
-        .unwrap_or(0);
+        .filter(|s| !s.is_empty());
 
     if compact {
-        // padding(9)*2 + border(2) + 12px title line
+        // padding(9)*2 + border(2) + 12px title line.
+        // Compact `step` is always truncated to a single display line (`Wrapping::None`),
+        // so card height is deterministic and never jitters or overflows on CJK text.
         let mut h = 36.0;
-        if step_chars > 0 {
-            let chars_per_line = (usable_w / 6.2).max(16.0);
-            let lines = ((step_chars as f32) / chars_per_line)
-                .ceil()
-                .clamp(1.0, 2.0);
-            h += 4.0 + lines * 14.5;
+        if step_trimmed.is_some() {
+            h += 4.0 + 14.5;
         }
         if agent.progress.is_some() {
             h += 8.0;
         }
         h
     } else {
+        let usable_w = if container_width.is_finite() && container_width > 60.0 {
+            (container_width - 34.0).max(120.0)
+        } else {
+            360.0
+        };
         // padding(16)*2 + border(2) + 15px title/badges line
         let mut h = 56.0;
-        if step_chars > 0 {
-            let chars_per_line = (usable_w / 7.2).max(18.0);
-            let lines = ((step_chars as f32) / chars_per_line)
-                .ceil()
-                .clamp(1.0, 2.0);
+        if let Some(step) = step_trimmed {
+            let step_cols = str_display_cols(step);
+            let cols_per_line = (usable_w / 7.2).max(18.0);
+            let lines = ((step_cols as f32) / cols_per_line).ceil().clamp(1.0, 3.0);
             h += 8.0 + lines * 17.5;
         }
         if agent.progress.is_some() {
@@ -1025,7 +1081,12 @@ fn build_agent_list_column<'a, M: 'a>(
         .spacing(if effective_compact { 7 } else { 10 })
         .width(Length::Fill);
     for agent in visible {
-        list = list.push(render_agent_card(agent, layout.pal, effective_compact));
+        list = list.push(render_agent_card(
+            agent,
+            layout.pal,
+            effective_compact,
+            bounds.width,
+        ));
     }
 
     if total_pages > 1 {
@@ -1172,6 +1233,7 @@ fn render_agent_card<'a, M: 'a>(
     agent: &AgentReport,
     pal: Palette,
     compact: bool,
+    container_width: f32,
 ) -> Element<'a, M> {
     let radius = if compact { 9.0 } else { pal.radius };
     let status_color = match agent.status {
@@ -1231,12 +1293,23 @@ fn render_agent_card<'a, M: 'a>(
         .spacing(if compact { 4 } else { 8 })
         .push(header);
 
-    if let Some(step) = &agent.step {
-        card_col = card_col.push(
-            text(step.clone())
-                .size(if compact { 11 } else { 13 })
-                .color(pal.text_secondary),
-        );
+    if let Some(step) = agent
+        .step
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if compact {
+            let line = truncate_to_display_cols(step, compact_step_max_cols(container_width));
+            card_col = card_col.push(
+                text(line)
+                    .size(11)
+                    .wrapping(text::Wrapping::None)
+                    .color(pal.text_secondary),
+            );
+        } else {
+            card_col = card_col.push(text(step.to_string()).size(13).color(pal.text_secondary));
+        }
     }
 
     if let Some(pct) = agent.progress {
@@ -3838,5 +3911,21 @@ mod tests {
             ),
             5
         );
+
+        // Compact card height is deterministic across short ASCII vs long CJK prompts (zero jitter).
+        let mut cjk_agent = make_agent(0);
+        cjk_agent.step = Some(
+            "Prompt: 请帮我完整排查并修复 Windows 11 下 WSL2 跨系统进程号命名空间隔离导致卡片被清理的问题"
+                .into(),
+        );
+        assert_eq!(
+            estimate_agent_card_height(&make_agent(0), true, 320.0),
+            estimate_agent_card_height(&cjk_agent, true, 320.0),
+            "compact card height must stay fixed across ASCII and long CJK steps"
+        );
+        // Wide CJK truncation counts each CJK glyph as 2 display columns.
+        let truncated = truncate_to_display_cols("Prompt: 修复中文换行与裁剪问题测试", 16);
+        assert!(truncated.ends_with('…'));
+        assert!(str_display_cols(&truncated) <= 16);
     }
 }
