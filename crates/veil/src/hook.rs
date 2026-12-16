@@ -1257,32 +1257,49 @@ fn win_path_to_wsl(win_path: &str) -> Option<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+fn wslpath_to_windows(s: &str) -> Option<String> {
+    if !(s.starts_with('/') || s.starts_with("./") || s.starts_with("../")) {
+        return None;
+    }
+    let res = std::process::Command::new("wslpath")
+        .args(["-w", s])
+        .output()
+        .ok()?;
+    if !res.status.success() {
+        return None;
+    }
+    let converted = String::from_utf8_lossy(&res.stdout).trim().to_string();
+    (!converted.is_empty()).then_some(converted)
+}
+
+#[cfg(target_os = "linux")]
 fn translate_wsl_forward_args(raw_args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
+    const PATH_FLAGS: [&str; 3] = ["--out", "-o", "--file"];
     let mut out = Vec::with_capacity(raw_args.len());
     let mut expect_path = false;
     for arg in raw_args {
+        let Some(s) = arg.to_str() else {
+            expect_path = false;
+            out.push(arg);
+            continue;
+        };
         if expect_path {
             expect_path = false;
-            if let Some(s) = arg.to_str()
-                && (s.starts_with('/') || s.starts_with("./") || s.starts_with("../"))
-                && let Ok(res) = std::process::Command::new("wslpath")
-                    .args(["-w", s])
-                    .output()
-                && res.status.success()
-            {
-                let converted = String::from_utf8_lossy(&res.stdout).trim().to_string();
-                if !converted.is_empty() {
-                    out.push(std::ffi::OsString::from(converted));
-                    continue;
-                }
-            }
+            out.push(wslpath_to_windows(s).map_or(arg.clone(), Into::into));
+            continue;
+        }
+        if PATH_FLAGS.contains(&s) {
+            expect_path = true;
             out.push(arg);
             continue;
         }
-        if let Some(s) = arg.to_str()
-            && matches!(s, "--out" | "-o" | "--file")
+        // `--out=/tmp/x.png` / `--file=./card.json`
+        if let Some((flag, value)) = s.split_once('=')
+            && PATH_FLAGS.contains(&flag)
+            && let Some(converted) = wslpath_to_windows(value)
         {
-            expect_path = true;
+            out.push(format!("{flag}={converted}").into());
+            continue;
         }
         out.push(arg);
     }
@@ -1419,8 +1436,10 @@ async fn run_hook_inner(
 
     // Inside WSL2, native Linux `veil hook` drops a single atomic JSON batch into the Windows
     // daemon's `inbox/` directory with a stopped-daemon circuit breaker (zero interop spawns).
+    // If a local Linux daemon is running inside WSL (`install.sh --full` under WSLg), prefer its
+    // socket instead, matching the CLI forwarding rule in `main()`.
     #[cfg(target_os = "linux")]
-    if is_running_in_wsl() {
+    if is_running_in_wsl() && !Path::new(&veil_ipc::endpoint_path(pipe)).exists() {
         let _ = deliver_wsl_inbox_batch_with(requests, token, None, &wsl_bridge_cache_path());
         return;
     }

@@ -6,7 +6,8 @@
  * 1. All native plugin packages (`antigravity`, `claude-code`, `kimi-code`, `mcode`, `zcode`)
  *    invoke `veil hook --source <agent>` directly (zero Node.js, zero open port).
  * 2. All bundled `SKILL.md` copies stay byte-for-byte in sync and under 24,000 bytes.
- * 3. Legacy `.mjs` deprecation stubs exit 0 with `{}` on stdout and zero spawns.
+ * 3. Legacy `.mjs` compatibility shims forward once to native `veil hook --source <agent>` (stdin
+ *    passed through, Codex payload from argv), print `{}` for strict-JSON agents, and fail open.
  * 4. `integrations/install.mjs` wires native `veil hook` commands, migrates legacy `.mjs` entries,
  *    preserves non-Veil TOML sections (`[mcp_servers.*]`, `[ui]`, user `[[hooks]]`) during Kimi
  *    deduplication, and removes dangerous WSL2 `veil.exe` symlinks without touching native binaries.
@@ -57,7 +58,7 @@ async function main() {
   }
   console.log("[OK] Canonical SKILL.md synced across all 5 locations & <24 KB");
 
-  // 2. Legacy deprecation stubs: fail-open, `{}` on stdout, shared/kimi/zcode identical.
+  // 2. Legacy compatibility shims: fail-open, forward to native `veil hook`, shared/kimi/zcode identical.
   const sharedStub = fs.readFileSync(path.join(__dirname, "shared", "veil-agent-hook.mjs"), "utf8");
   assert.equal(
     fs.readFileSync(path.join(__dirname, "kimi-code", "hooks", "veil-agent-hook.mjs"), "utf8"),
@@ -67,18 +68,56 @@ async function main() {
     fs.readFileSync(path.join(__dirname, "zcode", "veil-telemetry", "hooks", "veil-agent-hook.mjs"), "utf8"),
     sharedStub,
   );
-  for (const rel of [
-    "shared/veil-agent-hook.mjs",
-    "claude-code/hooks/veil-claude-hook.mjs",
-    "gemini-cli/veil-gemini-hook.mjs",
-    "cursor/veil-cursor-hook.mjs",
-    "codex-cli/veil-codex-notify.mjs",
-  ]) {
-    const res = await runNode([path.join(__dirname, rel)], { stdin: '{"hook_event_name":"SessionStart"}' });
-    assert.equal(res.code, 0, `${rel} stub must exit 0`);
-    assert.equal(res.stdout.trim(), "{}", `${rel} stub must print {}`);
+  const shimCases = [
+    { rel: "shared/veil-agent-hook.mjs", args: ["--source", "qoder", "--title", "Qoder"], json: false,
+      expectArgv: ["hook", "--source", "qoder", "--title", "Qoder"], expectStdin: true },
+    { rel: "claude-code/hooks/veil-claude-hook.mjs", args: [], json: false,
+      expectArgv: ["hook", "--source", "claude-code"], expectStdin: true },
+    { rel: "gemini-cli/veil-gemini-hook.mjs", args: [], json: true,
+      expectArgv: ["hook", "--source", "gemini-cli"], expectStdin: true },
+    { rel: "cursor/veil-cursor-hook.mjs", args: [], json: true,
+      expectArgv: ["hook", "--source", "cursor"], expectStdin: true },
+    { rel: "codex-cli/veil-codex-notify.mjs", args: ['{"type":"agent-turn-complete"}'], json: false,
+      expectArgv: ["hook", "--source", "codex-cli", "--payload", '{"type":"agent-turn-complete"}'], expectStdin: false },
+  ];
+  const shimPayload = '{"hook_event_name":"SessionStart"}';
+  // 2a. `veil` missing from PATH: must still exit 0 and keep strict-JSON stdout contract.
+  for (const c of shimCases) {
+    const res = await runNode([path.join(__dirname, c.rel), ...c.args], {
+      stdin: shimPayload,
+      env: { ...process.env, VEIL_EXE: path.join(os.tmpdir(), "definitely-missing-veil-bin") },
+    });
+    assert.equal(res.code, 0, `${c.rel} must fail open when veil is missing`);
+    assert.equal(res.stdout.trim(), c.json ? "{}" : "", `${c.rel} stdout contract (veil missing)`);
   }
-  console.log("[OK] All 7 legacy .mjs deprecation stubs verified (fail-open, stdout={})");
+  // 2b. Forwarding contract against a fake `veil` that records argv + stdin.
+  if (process.platform !== "win32") {
+    const shimTmp = fs.mkdtempSync(path.join(os.tmpdir(), "veil-shim-test-"));
+    try {
+      const cap = path.join(shimTmp, "cap.json");
+      const fake = path.join(shimTmp, "fake-veil.sh");
+      fs.writeFileSync(
+        fake,
+        `#!/usr/bin/env bash\nnode -e 'const fs=require("fs");fs.writeFileSync(process.argv[1],JSON.stringify({argv:process.argv.slice(2),stdin:fs.readFileSync(0,"utf8")}))' "${cap}" "$@"\n`,
+        { mode: 0o755 },
+      );
+      for (const c of shimCases) {
+        fs.rmSync(cap, { force: true });
+        const res = await runNode([path.join(__dirname, c.rel), ...c.args], {
+          stdin: shimPayload,
+          env: { ...process.env, VEIL_EXE: fake },
+        });
+        assert.equal(res.code, 0, `${c.rel} shim must exit 0`);
+        assert.equal(res.stdout.trim(), c.json ? "{}" : "", `${c.rel} stdout contract`);
+        const got = JSON.parse(fs.readFileSync(cap, "utf8"));
+        assert.deepEqual(got.argv, c.expectArgv, `${c.rel} must forward to native veil hook`);
+        assert.equal(got.stdin, c.expectStdin ? shimPayload : "", `${c.rel} stdin passthrough`);
+      }
+    } finally {
+      fs.rmSync(shimTmp, { recursive: true, force: true });
+    }
+  }
+  console.log("[OK] All 7 legacy .mjs compatibility shims verified (forward to native veil hook, fail-open)");
 
   // 3. Native plugin manifests: Claude Code, Kimi Code, ZCode, MiniMax Code, Antigravity.
   const claudeHooks = JSON.parse(
@@ -309,15 +348,31 @@ async function main() {
     assert.equal((codexCustomCfg.match(/^\s*notify\s*=/gm) || []).length, 1, "Must not create duplicate top-level notify key");
     assert.ok(codexCustomCfg.includes("my-custom-notifier"), "Existing custom notify must be preserved");
 
-    // 5d. Legacy `~/.veil/integrations/<agent>/*.mjs` copies must be neutralized to fail-open stubs.
+    // 5d. Legacy `~/.veil/integrations/<agent>/*.mjs` copies must be upgraded to *their own* agent's
+    //     shim, even for agents NOT being installed in this run (no cross-agent silent breakage).
     const staleDir = path.join(tmpHome, ".veil", "integrations", "claude-code");
     fs.mkdirSync(staleDir, { recursive: true });
     const staleFile = path.join(staleDir, "veil-claude-hook.mjs");
     fs.writeFileSync(staleFile, 'execFile("veil.exe", ["report"]);\n');
+    const staleGeminiDir = path.join(tmpHome, ".veil", "integrations", "gemini-cli");
+    fs.mkdirSync(staleGeminiDir, { recursive: true });
+    const staleGemini = path.join(staleGeminiDir, "veil-gemini-hook.mjs");
+    fs.writeFileSync(staleGemini, 'execFile("veil.exe", ["report"]);\n');
+    const userOwned = path.join(staleGeminiDir, "my-own-helper.mjs");
+    fs.writeFileSync(userOwned, "// user file\n");
     const sweepRes = await runNode([path.join(__dirname, "install.mjs"), "--agent", "claude-code"], { env: baseEnv });
     assert.equal(sweepRes.code, 0, sweepRes.stderr);
-    const swept = fs.readFileSync(staleFile, "utf8");
-    assert.ok(swept.includes("Legacy JS hook retired"), "Stale ~/.veil/integrations/*.mjs must be neutralized");
+    assert.equal(
+      fs.readFileSync(staleFile, "utf8"),
+      fs.readFileSync(path.join(__dirname, "claude-code", "hooks", "veil-claude-hook.mjs"), "utf8"),
+      "Stale Claude copy must become the Claude shim",
+    );
+    assert.equal(
+      fs.readFileSync(staleGemini, "utf8"),
+      fs.readFileSync(path.join(__dirname, "gemini-cli", "veil-gemini-hook.mjs"), "utf8"),
+      "Stale Gemini copy must become the Gemini shim (not a generic stub) during a Claude-only install",
+    );
+    assert.equal(fs.readFileSync(userOwned, "utf8"), "// user file\n", "Unknown .mjs files must be left untouched");
 
     // 5e. WSL2 audit must remove legacy symlink pointing to Windows veil.exe.
     if (process.platform !== "win32") {

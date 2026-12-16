@@ -5,7 +5,8 @@ Copy and paste **one single prompt** into your AI coding agent (**Antigravity**,
 > **WSL2 Golden Rule (Veil ≥ 0.9.1):**
 > - Install the **Windows GUI + daemon** on Windows (`install.ps1`).
 > - Inside **WSL2**, install the **native Linux `veil` CLI** (`curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --cli-only`, or just `install.sh` which auto-detects WSL2 and defaults to `--cli-only`).
-> - **NEVER** symlink `~/.local/bin/veil` to `/mnt/c/.../veil.exe` or call Windows `veil.exe hook` from WSL2! Native Linux `veil hook` writes atomic JSON files directly into the Windows daemon's `inbox/` directory (zero WSL Interop process spawns, zero `wsl.exe` thread leaks). Windows `veil.exe hook` actively blocks WSL2 Interop invocations.
+> - **NEVER** symlink `~/.local/bin/veil` to `/mnt/c/.../veil.exe` or call Windows `veil.exe` from WSL2! Native Linux `veil hook` writes atomic JSON files directly into the Windows daemon's `inbox/` directory (zero WSL Interop process spawns, zero `wsl.exe` thread leaks). Windows `veil.exe` refuses direct WSL2 Interop invocations (only single-hop commands forwarded by native Linux `veil` are allowed, and never `hook`).
+> - Want the full Linux GUI inside WSLg instead? Pass `--full` to `install.sh`; hooks and CLI then talk to the local Linux daemon whenever its socket exists.
 
 Your agent will automatically:
 1. Download and install the latest **Veil** release from `kerwin612/veil` (on WSL2: native Linux `veil` CLI via `install.sh --cli-only`, while keeping the Windows GUI daemon running on the Windows host);

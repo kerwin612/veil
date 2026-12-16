@@ -593,30 +593,39 @@ function installCodexCli() {
 }
 
 /**
- * Overwrite any legacy `~/.veil/integrations/<agent>/*.mjs` copies left behind by v0.9.0 or earlier
- * with the fail-open deprecation stub so no stale config can keep spawning `veil.exe` via Node.
+ * Upgrade any legacy `~/.veil/integrations/<agent>/*.mjs` copies left behind by v0.9.0 or earlier
+ * to the matching v0.9.1 compatibility shim (which forwards to native `veil hook`). Each file is
+ * replaced with the shim for *its own* agent, so configs that were not migrated in this run keep
+ * working instead of going silent.
  */
-function neutralizeLegacyHomeHookScripts() {
+const LEGACY_SHIM_SOURCES = {
+  "veil-agent-hook.mjs": path.join("shared", "veil-agent-hook.mjs"),
+  "veil-claude-hook.mjs": path.join("claude-code", "hooks", "veil-claude-hook.mjs"),
+  "veil-gemini-hook.mjs": path.join("gemini-cli", "veil-gemini-hook.mjs"),
+  "veil-cursor-hook.mjs": path.join("cursor", "veil-cursor-hook.mjs"),
+  "veil-codex-notify.mjs": path.join("codex-cli", "veil-codex-notify.mjs"),
+};
+
+function upgradeLegacyHomeHookScripts() {
   if (!fs.existsSync(VEIL_INT_DIR)) return;
-  const stubSrc = path.join(__dirname, "shared", "veil-agent-hook.mjs");
-  if (!fs.existsSync(stubSrc)) return;
-  const stubContent = fs.readFileSync(stubSrc, "utf8");
-  let neutralized = 0;
+  let upgraded = 0;
   function walk(dir) {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
         walk(full);
-      } else if (ent.isFile() && ent.name.endsWith(".mjs")) {
-        try {
-          const cur = fs.readFileSync(full, "utf8");
-          if (cur !== stubContent) {
-            fs.writeFileSync(full, stubContent, "utf8");
-            neutralized++;
-          }
-        } catch {
-          // Ignore unreadable files
+        continue;
+      }
+      const rel = LEGACY_SHIM_SOURCES[ent.name];
+      if (!ent.isFile() || !rel) continue;
+      try {
+        const shim = fs.readFileSync(path.join(__dirname, rel), "utf8");
+        if (fs.readFileSync(full, "utf8") !== shim) {
+          fs.writeFileSync(full, shim, "utf8");
+          upgraded++;
         }
+      } catch {
+        // Ignore unreadable files
       }
     }
   }
@@ -625,9 +634,9 @@ function neutralizeLegacyHomeHookScripts() {
   } catch {
     // Ignore
   }
-  if (neutralized > 0) {
+  if (upgraded > 0) {
     console.log(
-      `[OK] Replaced ${neutralized} legacy ~/.veil/integrations/*.mjs script(s) with fail-open deprecation stub`,
+      `[OK] Upgraded ${upgraded} legacy ~/.veil/integrations/*.mjs script(s) to native \`veil hook\` compatibility shims`,
     );
   }
 }
@@ -835,7 +844,7 @@ async function main() {
     process.exit(1);
   }
 
-  neutralizeLegacyHomeHookScripts();
+  upgradeLegacyHomeHookScripts();
   auditWslVeilBinary();
   await checkVeilHealth();
 }
