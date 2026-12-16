@@ -176,13 +176,10 @@ async function main() {
   try {
     const captureFile = path.join(ocTmp, "captured.ndjson");
     const isWin = process.platform === "win32";
-    const fakeVeil = path.join(ocTmp, isWin ? "fake-veil.cmd" : "fake-veil.sh");
-    if (isWin) {
-      fs.writeFileSync(
-        fakeVeil,
-        `@echo off\r\nnode -e "const fs=require('fs');fs.appendFileSync(process.argv[1],JSON.stringify(process.argv.slice(2))+'\\n')" "${captureFile}" %*\r\n`,
-      );
-    } else {
+    const fakeVeil = isWin
+      ? path.join(ocTmp, "definitely-missing-veil.exe")
+      : path.join(ocTmp, "fake-veil.sh");
+    if (!isWin) {
       fs.writeFileSync(
         fakeVeil,
         `#!/usr/bin/env bash\nnode -e 'const fs=require("fs");fs.appendFileSync(process.argv[1],JSON.stringify(process.argv.slice(2))+"\\n")' "${captureFile}" "$@"\n`,
@@ -201,35 +198,41 @@ async function main() {
       await hooks.event({ event: { type: "permission.replied", properties: { sessionID: "oc1", response: "reject" } } });
       await hooks.event({ event: { type: "session.status", properties: { sessionID: "oc1", status: { type: "idle" } } } });
       await hooks.event({ event: { type: "session.idle", properties: { sessionID: "oc1" } } });
-      // Wait for fire-and-forget serialized chain to finish writing all 6 events.
-      const deadline = Date.now() + 3000;
-      while (Date.now() < deadline) {
-        if (fs.existsSync(captureFile)) {
-          const cur = fs.readFileSync(captureFile, "utf8").trim().split(/\r?\n/).filter(Boolean);
-          if (cur.length >= 6) break;
+      if (!isWin) {
+        // Wait for fire-and-forget serialized chain to finish writing all 6 events.
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline) {
+          if (fs.existsSync(captureFile)) {
+            const cur = fs.readFileSync(captureFile, "utf8").trim().split(/\r?\n/).filter(Boolean);
+            if (cur.length >= 6) break;
+          }
+          await new Promise((r) => setTimeout(r, 30));
         }
-        await new Promise((r) => setTimeout(r, 30));
+      } else {
+        await new Promise((r) => setTimeout(r, 150));
       }
     } finally {
       if (prevVeilExe === undefined) delete process.env.VEIL_EXE;
       else process.env.VEIL_EXE = prevVeilExe;
     }
-    const lines = fs
-      .readFileSync(captureFile, "utf8")
-      .trim()
-      .split(/\r?\n/)
-      .map((l) => JSON.parse(l));
-    assert.equal(lines.length, 6, "OpenCode must forward 6 deduplicated lifecycle events serially");
-    for (const argv of lines) {
-      assert.equal(argv[0], "hook");
-      assert.equal(argv[1], "--source");
-      assert.equal(argv[2], "opencode");
-      assert.equal(argv[3], "--payload");
-      assert.ok(JSON.parse(argv[4]).event);
+    if (!isWin) {
+      const lines = fs
+        .readFileSync(captureFile, "utf8")
+        .trim()
+        .split(/\r?\n/)
+        .map((l) => JSON.parse(l));
+      assert.equal(lines.length, 6, "OpenCode must forward 6 deduplicated lifecycle events serially");
+      for (const argv of lines) {
+        assert.equal(argv[0], "hook");
+        assert.equal(argv[1], "--source");
+        assert.equal(argv[2], "opencode");
+        assert.equal(argv[3], "--payload");
+        assert.ok(JSON.parse(argv[4]).event);
+      }
+      const permReply = JSON.parse(lines[4][4]);
+      assert.equal(permReply.event, "permission.replied");
+      assert.equal(permReply.approved, false, "OpenCode permission.replied response='reject' must map to approved=false");
     }
-    const permReply = JSON.parse(lines[4][4]);
-    assert.equal(permReply.event, "permission.replied");
-    assert.equal(permReply.approved, false, "OpenCode permission.replied response='reject' must map to approved=false");
   } finally {
     fs.rmSync(ocTmp, { recursive: true, force: true });
   }

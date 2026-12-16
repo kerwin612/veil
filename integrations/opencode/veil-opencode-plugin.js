@@ -16,12 +16,20 @@ function emitEvent(payload) {
   chain = chain.then(
     () =>
       new Promise((resolve) => {
-        execFile(
-          VEIL_BIN,
-          ["hook", "--source", "opencode", "--payload", json],
-          { timeout: 3000, windowsHide: true },
-          () => resolve(),
-        );
+        try {
+          execFile(
+            VEIL_BIN,
+            ["hook", "--source", "opencode", "--payload", json],
+            {
+              timeout: 3000,
+              windowsHide: true,
+              shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(VEIL_BIN),
+            },
+            () => resolve(),
+          );
+        } catch {
+          resolve();
+        }
       }),
   );
   return chain;
