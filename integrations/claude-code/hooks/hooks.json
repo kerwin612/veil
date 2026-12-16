@@ -1,13 +1,13 @@
 {
-  "description": "Stream live Claude Code session progress, tool executions, and permission prompts to Veil.",
+  "description": "Stream live Claude Code session progress, tool executions, and permission prompts to Veil via native `veil hook` (zero Node.js, zero open port).",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/veil-claude-hook.mjs\"",
-            "timeout": 3
+            "command": "veil hook --source claude-code",
+            "timeout": 5
           }
         ]
       }
@@ -17,8 +17,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/veil-claude-hook.mjs\"",
-            "timeout": 3
+            "command": "veil hook --source claude-code",
+            "timeout": 5
           }
         ]
       }
@@ -29,8 +29,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/veil-claude-hook.mjs\"",
-            "timeout": 3
+            "command": "veil hook --source claude-code",
+            "timeout": 5
           }
         ]
       }
@@ -41,8 +41,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/veil-claude-hook.mjs\"",
-            "timeout": 3
+            "command": "veil hook --source claude-code",
+            "timeout": 5
           }
         ]
       }
@@ -53,8 +53,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/veil-claude-hook.mjs\"",
-            "timeout": 3
+            "command": "veil hook --source claude-code",
+            "timeout": 5
           }
         ]
       }
@@ -64,8 +64,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/veil-claude-hook.mjs\"",
-            "timeout": 3
+            "command": "veil hook --source claude-code",
+            "timeout": 5
           }
         ]
       }
@@ -76,8 +76,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/veil-claude-hook.mjs\"",
-            "timeout": 3
+            "command": "veil hook --source claude-code",
+            "timeout": 5
           }
         ]
       }
@@ -87,8 +87,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/veil-claude-hook.mjs\"",
-            "timeout": 3
+            "command": "veil hook --source claude-code",
+            "timeout": 5
           }
         ]
       }
@@ -98,8 +98,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/veil-claude-hook.mjs\"",
-            "timeout": 3
+            "command": "veil hook --source claude-code",
+            "timeout": 5
           }
         ]
       }

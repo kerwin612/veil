@@ -1777,6 +1777,10 @@ impl StateHub {
     }
 
     pub fn set_ui_visible(&self, visible: bool) {
+        // Fast path: avoid acquiring a write lock on every high-frequency UI message when unchanged.
+        if self.inner.read().expect("hub lock").ui_visible == visible {
+            return;
+        }
         let rev = {
             let mut g = self.inner.write().expect("hub lock");
             if g.ui_visible == visible {

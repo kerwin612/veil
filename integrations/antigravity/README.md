@@ -11,8 +11,8 @@ Native **Antigravity Plugin** (`plugin.json` + root `hooks.json` + bundled `skil
 
 | Requirement | Notes |
 | :--- | :--- |
-| **Veil >= 0.9.0** | Native Antigravity camelCase / `toolCall` mapping, `PreInvocation` / `ask_question` / `Stop.terminationReason` handling, and `--stdout-json` flag in `veil hook`. |
-| **`veil` on `PATH`** | `install.ps1` / `install.sh` add it automatically on Windows, macOS, and Linux. On **WSL2**, `node integrations/install.mjs --agent antigravity` automatically creates `~/.local/bin/veil` symlinked to Windows `veil.exe` so bare `veil` resolves in `<1ms` without scanning `/mnt/*`. |
+| **Veil >= 0.9.1** | Native Antigravity camelCase / `toolCall` mapping, `PreInvocation` / `ask_question` / `Stop.terminationReason` handling, `--stdout-json`, and WSL2 atomic Inbox delivery in `veil hook`. |
+| **`veil` on `PATH`** | `install.ps1` / `install.sh` add it automatically on Windows, macOS, and Linux. On **WSL2**, install the **native Linux `veil` CLI** via `curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh \| bash -s -- --cli-only` (do **not** symlink `~/.local/bin/veil` to Windows `veil.exe` — native Linux `veil hook` drops atomic JSON files into the Windows daemon's `inbox/` with zero WSL Interop spawns). |
 
 ## Install
 
@@ -23,7 +23,7 @@ node integrations/install.mjs --agent antigravity
 # Pass --without-hooks (or --skill-only) to install only SKILL.md without lifecycle hooks.
 ```
 
-This copies `veil-telemetry/` into Antigravity's global discovery directory (`~/.gemini/config/plugins/veil-telemetry/`) — automatically picked up across **Antigravity CLI (`agy`)**, **Antigravity 2.0**, and **Antigravity IDE** — and on WSL2 wires `~/.local/bin/veil` → `veil.exe`.
+This copies `veil-telemetry/` into Antigravity's global discovery directory (`~/.gemini/config/plugins/veil-telemetry/`) — automatically picked up across **Antigravity CLI (`agy`)**, **Antigravity 2.0**, and **Antigravity IDE** — and on WSL2 removes any legacy `veil.exe` symlink and checks for the native Linux `veil` CLI.
 
 ### Option 2 — Manual Copy
 

@@ -66,18 +66,27 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn is_protected_inbox_channel(namespace: &str, key: &str) -> bool {
+    namespace.eq_ignore_ascii_case("veil")
+        || (namespace.eq_ignore_ascii_case("notice") && key.eq_ignore_ascii_case("owner"))
+}
+
 /// Only safe telemetry/bus mutations may enter via the file inbox drop-box.
+/// Protected kernel telemetry (`custom/veil/*`) and human-owned notice (`custom/notice/owner`)
+/// are rejected, matching `veil-plugin` least-privilege boundaries.
 pub fn is_allowed_inbox_request(req: &IpcRequest) -> bool {
-    matches!(
-        req,
+    match req {
         IpcRequest::UpsertAgent { .. }
-            | IpcRequest::RemoveAgent { .. }
-            | IpcRequest::UpsertWidget { .. }
-            | IpcRequest::RemoveWidget { .. }
-            | IpcRequest::PushLog { .. }
-            | IpcRequest::PublishChannel { .. }
-            | IpcRequest::RemoveChannel { .. }
-    )
+        | IpcRequest::RemoveAgent { .. }
+        | IpcRequest::UpsertWidget { .. }
+        | IpcRequest::RemoveWidget { .. }
+        | IpcRequest::PushLog { .. } => true,
+        IpcRequest::PublishChannel { entry } => {
+            !is_protected_inbox_channel(&entry.namespace, &entry.key)
+        }
+        IpcRequest::RemoveChannel { namespace, key } => !is_protected_inbox_channel(namespace, key),
+        _ => false,
+    }
 }
 
 /// Atomically write `<config_dir>/daemon-runtime.json` with a fresh `updated_at_ms` timestamp.
@@ -415,9 +424,33 @@ mod tests {
                         message: "hello".into(),
                     },
                 },
-                // Privileged requests MUST be ignored!
+                // Privileged requests & protected channels MUST be ignored!
                 IpcRequest::Lock { mode: None },
                 IpcRequest::Shutdown,
+                IpcRequest::PublishChannel {
+                    entry: ChannelEntry {
+                        namespace: "veil".into(),
+                        key: "hover".into(),
+                        value: serde_json::json!({"spoof": true}),
+                        ttl_secs: Some(60),
+                        updated_at: chrono::Utc::now(),
+                        persist: false,
+                    },
+                },
+                IpcRequest::PublishChannel {
+                    entry: ChannelEntry {
+                        namespace: "notice".into(),
+                        key: "owner".into(),
+                        value: serde_json::json!({"text": "spoofed owner notice"}),
+                        ttl_secs: Some(60),
+                        updated_at: chrono::Utc::now(),
+                        persist: false,
+                    },
+                },
+                IpcRequest::RemoveChannel {
+                    namespace: "notice".into(),
+                    key: "owner".into(),
+                },
             ],
         };
 

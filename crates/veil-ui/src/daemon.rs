@@ -4305,7 +4305,7 @@ impl VeilDaemon {
             self.last_physical_activity = Instant::now();
             self.lock_blacked_out = false;
             self.timed_wake_until = None;
-            self.last_attention_count = self.snapshot.status.attention_count;
+            self.last_attention_count = self.hub.status().attention_count;
             self.password_buf.clear();
             self.auth_gate.reset();
             self.secure_desktop_seen = false;
@@ -4508,7 +4508,7 @@ impl VeilDaemon {
         self.last_physical_activity = Instant::now();
         self.lock_blacked_out = false;
         self.timed_wake_until = None;
-        self.last_attention_count = self.snapshot.status.attention_count;
+        self.last_attention_count = self.hub.status().attention_count;
         self.password_buf.clear();
         self.auth_gate.reset();
         self.secure_desktop_seen = false;

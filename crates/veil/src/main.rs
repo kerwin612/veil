@@ -188,6 +188,12 @@ enum Commands {
         /// that strictly parse hook stdout as JSON).
         #[arg(long)]
         stdout_json: bool,
+        /// Optional JSON payload passed on the command line instead of stdin (e.g. Codex CLI `notify`).
+        #[arg(long = "payload", value_name = "JSON")]
+        payload_flag: Option<String>,
+        /// Optional trailing positional JSON payload (Codex CLI appends the event JSON as the last argument).
+        #[arg(value_name = "PAYLOAD")]
+        payload_positional: Option<String>,
     },
     /// Capture a GPU screenshot of `lock` or an unlocked `panel` (optionally by `--id`).
     Capture {
@@ -761,6 +767,14 @@ fn main() -> Result<()> {
             minimized,
         }) => launch_gui_daemon(&config_path, &cfg, lock, mode.map(Into::into), minimized),
         Some(cmd) => {
+            #[cfg(target_os = "linux")]
+            if !matches!(cmd, Commands::Hook { .. } | Commands::Diag { .. })
+                && hook::is_running_in_wsl()
+                && !Path::new(&veil_ipc::endpoint_path(&cfg.ipc.pipe_name)).exists()
+                && let Some(code) = hook::try_forward_wsl_cli_command()
+            {
+                std::process::exit(code);
+            }
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
@@ -1510,8 +1524,20 @@ async fn run_cli_command(
             event,
             owner_pid,
             stdout_json,
+            payload_flag,
+            payload_positional,
         } => {
-            hook::run_hook(&pipe, token, source, title, event, owner_pid, stdout_json).await;
+            hook::run_hook(
+                &pipe,
+                token,
+                source,
+                title,
+                event,
+                owner_pid,
+                stdout_json,
+                payload_flag.or(payload_positional),
+            )
+            .await;
         }
         Commands::Agent { action } => {
             let req = match action {

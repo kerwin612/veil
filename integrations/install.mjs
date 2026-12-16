@@ -107,38 +107,76 @@ function installSharedAgentsSkill() {
   if (dst) console.log(`[OK] Universal Agent Skill (~/.agents/skills) installed -> ${dst}`);
 }
 
-function installSharedHookScript(agentSlug) {
-  return copyScript(
-    path.join("shared", "veil-agent-hook.mjs"),
-    path.join(VEIL_INT_DIR, agentSlug),
-    "veil-agent-hook.mjs",
-  );
+function veilHookCmd(agentSlug, { stdoutJson = false } = {}) {
+  return stdoutJson
+    ? `veil hook --source ${agentSlug} --stdout-json`
+    : `veil hook --source ${agentSlug}`;
 }
 
-function wireClaudeStyleJsonHooks(settingsPath, agentSlug, displayTitle, extraRootFields = {}) {
-  const scriptPath = installSharedHookScript(agentSlug);
-  const cmd = `${quoteCmd(scriptPath)} --source ${agentSlug} --title "${displayTitle}"`;
+function wireClaudeStyleJsonHooks(settingsPath, agentSlug, _displayTitle, extraRootFields = {}) {
+  const cmd = veilHookCmd(agentSlug);
   const settings = readJsonOrDefault(settingsPath, { ...extraRootFields });
   Object.assign(settings, extraRootFields);
   settings.hooks = settings.hooks || {};
 
   const eventsWithMatcher = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"];
   const eventsNoMatcher = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
+  const markers = ["veil-agent-hook.mjs", `veil hook --source ${agentSlug}`];
 
   for (const ev of eventsWithMatcher) {
-    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], `veil-agent-hook.mjs`, () => ({
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], markers, () => ({
       matcher: "*",
-      hooks: [{ type: "command", command: cmd, timeout: 3 }],
+      hooks: [{ type: "command", command: cmd, timeout: 5 }],
     }));
   }
   for (const ev of eventsNoMatcher) {
-    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], `veil-agent-hook.mjs`, () => ({
-      hooks: [{ type: "command", command: cmd, timeout: 3 }],
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], markers, () => ({
+      hooks: [{ type: "command", command: cmd, timeout: 5 }],
     }));
   }
 
   writeJsonPretty(settingsPath, settings);
-  return scriptPath;
+}
+
+/**
+ * Split a TOML file into logical sections bounded by top-level table headers (`[foo]` or `[[bar]]`),
+ * preserving non-hook tables like `[mcp_servers.*]` or `[ui]` untouched when filtering `[[hooks]]`.
+ */
+function splitTomlSections(content) {
+  const lines = content.split(/\r?\n/);
+  const sections = [];
+  let current = [];
+  for (const line of lines) {
+    if (/^\s*\[/.test(line) && current.length > 0) {
+      sections.push(current.join("\n"));
+      current = [line];
+    } else {
+      current.push(line);
+    }
+  }
+  if (current.length > 0) {
+    sections.push(current.join("\n"));
+  }
+  return sections;
+}
+
+function isVeilKimiHookSection(section) {
+  return (
+    /^\s*\[\[hooks\]\]/m.test(section) &&
+    (section.includes("veil-agent-hook.mjs") || section.includes("veil hook --source kimi-code"))
+  );
+}
+
+function stripVeilKimiTomlHooks(content) {
+  const sections = splitTomlSections(content);
+  const kept = sections.filter((s) => !isVeilKimiHookSection(s));
+  const removed = kept.length !== sections.length;
+  const cleaned = kept
+    .join("\n")
+    .replace(/(?:\r?\n)*# Veil live session telemetry\s*(?=\r?\n|$)/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trimEnd();
+  return { removed, cleaned: cleaned ? `${cleaned}\n` : "" };
 }
 
 function installKimiCode(withHooks = true, forceHooks = false) {
@@ -154,7 +192,6 @@ function installKimiCode(withHooks = true, forceHooks = false) {
   if (hasKimiCode || !hasKimiLegacy) targetDirs.push(kimiCodeDir);
   if (hasKimiLegacy) targetDirs.push(kimiLegacyDir);
 
-  const scriptPath = installSharedHookScript("kimi-code");
   if (sharedSkill) console.log(`[OK] Kimi Code universal Skill installed -> ${sharedSkill}`);
   for (const dir of targetDirs) {
     const kimiSkill = copySkill(path.join(dir, "skills", "veil"));
@@ -176,22 +213,16 @@ function installKimiCode(withHooks = true, forceHooks = false) {
       })(),
   );
   if (withHooks && nativePluginInstalled && !forceHooks) {
-    // Also clean up any legacy duplicate Veil [[hooks]] blocks in config.toml so Kimi Code
-    // never fires both the native plugin and TOML hooks on the same event.
+    // Safely remove only Veil [[hooks]] sections from config.toml while preserving all other
+    // tables (`[mcp_servers.*]`, `[ui]`, user `[[hooks]]`, etc.).
     for (const dir of targetDirs) {
       const cfgPath = path.join(dir, "config.toml");
       if (!fs.existsSync(cfgPath)) continue;
       const content = fs.readFileSync(cfgPath, "utf8");
-      if (!content.includes("veil-agent-hook.mjs")) continue;
-      const blocks = content.split(/\r?\n(?=\[\[hooks\]\])/);
-      const filtered = blocks.filter((b) => !b.includes("veil-agent-hook.mjs"));
-      if (filtered.length !== blocks.length) {
+      const { removed, cleaned } = stripVeilKimiTomlHooks(content);
+      if (removed) {
         backupFile(cfgPath);
-        const cleaned = filtered
-          .join("\n")
-          .replace(/\n*# Veil live session telemetry\s*$/m, "")
-          .trimEnd();
-        fs.writeFileSync(cfgPath, cleaned ? `${cleaned}\n` : "", "utf8");
+        fs.writeFileSync(cfgPath, cleaned, "utf8");
         console.log(`[OK] Removed duplicate Veil TOML [[hooks]] from ${cfgPath} (native plugin active)`);
       }
     }
@@ -202,7 +233,7 @@ function installKimiCode(withHooks = true, forceHooks = false) {
   }
 
   if (withHooks) {
-    const normalized = scriptPath.replace(/\\/g, "/");
+    const cmd = veilHookCmd("kimi-code");
     const events = [
       "SessionStart",
       "UserPromptSubmit",
@@ -224,31 +255,21 @@ function installKimiCode(withHooks = true, forceHooks = false) {
     for (const dir of targetDirs) {
       const cfgPath = path.join(dir, "config.toml");
       ensureDir(path.dirname(cfgPath));
-      let content = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
-      const blocks = content.split(/\r?\n(?=\[\[hooks\]\])/);
-      const missing = events.filter(
-        (event) =>
-          !blocks.some(
-            (block) =>
-              block.includes("veil-agent-hook.mjs") &&
-              new RegExp(`event\\s*=\\s*"${event}"`).test(block),
-          ),
-      );
-      if (missing.length) {
+      const original = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
+      // Strip legacy JS or previous Veil hook entries cleanly, then append unified native `veil hook`.
+      const { cleaned } = stripVeilKimiTomlHooks(original);
+      const additions = events
+        .map((ev) => `[[hooks]]\nevent = "${ev}"\ncommand = "${cmd}"\ntimeout = 5\n`)
+        .join("\n");
+      const next =
+        cleaned.trimEnd().length > 0
+          ? `${cleaned.trimEnd()}\n\n# Veil live session telemetry\n${additions}`
+          : `# Veil live session telemetry\n${additions}`;
+      if (next !== original) {
         backupFile(cfgPath);
-        const additions = missing
-          .map(
-            (ev) =>
-              `[[hooks]]\nevent = "${ev}"\ncommand = "node \\"${normalized}\\" --source kimi-code --title \\"Kimi Code\\""\ntimeout = 3\n`,
-          )
-          .join("\n");
-        content =
-          content.trimEnd().length > 0
-            ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${additions}`
-            : `# Veil live session telemetry\n${additions}`;
-        fs.writeFileSync(cfgPath, content, "utf8");
+        fs.writeFileSync(cfgPath, next, "utf8");
       }
-      console.log(`[OK] Kimi Code [[hooks]] installed -> ${cfgPath}`);
+      console.log(`[OK] Kimi Code native [[hooks]] installed -> ${cfgPath}`);
     }
   } else {
     console.log(`[INFO] Kimi Code Skill + passive discovery installed; lifecycle hooks skipped by --without-hooks.`);
@@ -307,7 +328,6 @@ function installWorkBuddy() {
 
 function installZCode(withHooks = true, forceHooks = false) {
   const cfgPath = path.join(HOME, ".zcode", "cli", "config.json");
-  const scriptPath = installSharedHookScript("zcode");
   const skillDst = copySkill(path.join(HOME, ".zcode", "skills", "veil"));
   installSharedAgentsSkill();
   if (skillDst) console.log(`[OK] ZCode full Veil Skill installed -> ${skillDst}`);
@@ -350,7 +370,6 @@ function installZCode(withHooks = true, forceHooks = false) {
     "PostToolUseFailure",
     "Stop",
   ];
-  const normalizedScript = scriptPath.replace(/\\/g, "/");
   cfg.hooks = cfg.hooks && typeof cfg.hooks === "object" && !Array.isArray(cfg.hooks) ? cfg.hooks : {};
 
   // Clean up any legacy pre-0.3.2 Claude-shaped top-level event arrays under `cfg.hooks`
@@ -370,19 +389,23 @@ function installZCode(withHooks = true, forceHooks = false) {
     hooks: [
       {
         type: "process",
-        command: "node",
-        args: [normalizedScript, "--source", "zcode", "--title", "ZCode"],
-        timeoutMs: 3000,
+        command: "veil",
+        args: ["hook", "--source", "zcode"],
+        timeoutMs: 5000,
       },
     ],
   });
 
   for (const ev of zcodeEvents) {
-    cfg.hooks.events[ev] = upsertHookEntry(cfg.hooks.events[ev], "veil-agent-hook.mjs", makeEntry);
+    cfg.hooks.events[ev] = upsertHookEntry(
+      cfg.hooks.events[ev],
+      ["veil-agent-hook.mjs", '"--source","zcode"'],
+      makeEntry,
+    );
   }
 
   writeJsonPretty(cfgPath, cfg);
-  console.log(`[OK] ZCode hooks (hooks.enabled=true + 7 process events) installed -> ${cfgPath}`);
+  console.log(`[OK] ZCode native hooks (hooks.enabled=true + 7 process events) installed -> ${cfgPath}`);
 }
 
 function copyDirRecursive(srcDir, destDir) {
@@ -398,32 +421,30 @@ function copyDirRecursive(srcDir, destDir) {
   }
 }
 
-function ensureWslVeilSymlink() {
-  if (!process.env.WSL_DISTRO_NAME) return null;
-  const exe = findWslVeilExe();
-  if (!exe || exe === "veil.exe" || !fs.existsSync(exe)) return null;
-  const binDir = path.join(HOME, ".local", "bin");
-  ensureDir(binDir);
-  const linkPath = path.join(binDir, "veil");
+function auditWslVeilBinary() {
+  if (!process.env.WSL_DISTRO_NAME) return;
+  const linkPath = path.join(HOME, ".local", "bin", "veil");
   try {
     const stat = fs.lstatSync(linkPath);
-    if (!stat.isSymbolicLink()) {
-      // Never clobber a native Linux `veil` binary.
-      return null;
+    if (stat.isSymbolicLink()) {
+      const target = fs.readlinkSync(linkPath);
+      if (/\.exe$/i.test(target) || target.startsWith("/mnt/")) {
+        fs.unlinkSync(linkPath);
+        console.log(
+          `[WARN] Removed legacy WSL2 symlink ${linkPath} -> ${target} (spawning Windows veil.exe from WSL2 hooks is prohibited; causes Interop thread leaks).`,
+        );
+      }
     }
-    if (fs.readlinkSync(linkPath) === exe) {
-      return linkPath;
-    }
-    fs.unlinkSync(linkPath);
   } catch {
-    // Link does not exist yet.
+    // Does not exist yet
   }
-  try {
-    fs.symlinkSync(exe, linkPath);
-    console.log(`[OK] WSL2 veil CLI symlink ready -> ${linkPath} -> ${exe}`);
-    return linkPath;
-  } catch {
-    return null;
+  if (!fs.existsSync(linkPath)) {
+    console.log(
+      `[ACTION] Install the native Linux veil CLI inside WSL2 so hooks deliver via zero-interop Inbox:\n` +
+        `         curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --cli-only`,
+    );
+  } else {
+    console.log(`[OK] Native Linux veil CLI ready inside WSL2 -> ${linkPath}`);
   }
 }
 
@@ -443,100 +464,85 @@ function installAntigravity(withHooks = true) {
   copyDirRecursive(pluginSrc, pluginDst);
   // Keep bundled SKILL.md synchronized with the canonical copy.
   copySkill(path.join(pluginDst, "skills", "veil"));
-  ensureWslVeilSymlink();
   console.log(`[OK] Antigravity native plugin (veil-telemetry) installed -> ${pluginDst}`);
 }
 
-function quoteCmd(scriptPath) {
-  return `node "${scriptPath.replace(/\\/g, "/")}"`;
-}
-
-function upsertHookEntry(hookList, marker, entryFactory) {
+function upsertHookEntry(hookList, markers, entryFactory) {
   const arr = Array.isArray(hookList) ? hookList : [];
-  const exists = arr.some((item) => JSON.stringify(item).includes(marker));
-  if (!exists) {
-    arr.push(entryFactory());
-  }
-  return arr;
+  const markerList = Array.isArray(markers) ? markers : [markers];
+  const filtered = arr.filter((item) => {
+    const serialized = JSON.stringify(item);
+    return !markerList.some((m) => serialized.includes(m));
+  });
+  filtered.push(entryFactory());
+  return filtered;
 }
 
 function installClaudeCode() {
-  const scriptPath = copyScript(
-    path.join("claude-code", "hooks", "veil-claude-hook.mjs"),
-    path.join(VEIL_INT_DIR, "claude-code"),
-    "veil-claude-hook.mjs",
-  );
-  const cmd = quoteCmd(scriptPath);
+  const cmd = veilHookCmd("claude-code");
   const settingsPath = path.join(HOME, ".claude", "settings.json");
   const settings = readJsonOrDefault(settingsPath, {});
   settings.hooks = settings.hooks || {};
 
   const eventsWithMatcher = ["PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest"];
   const eventsNoMatcher = ["SessionStart", "UserPromptSubmit", "Notification", "Stop", "SessionEnd"];
+  const markers = ["veil-claude-hook.mjs", "veil hook --source claude-code"];
 
   for (const ev of eventsWithMatcher) {
-    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], "veil-claude-hook.mjs", () => ({
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], markers, () => ({
       matcher: "*",
-      hooks: [{ type: "command", command: cmd, timeout: 3 }],
+      hooks: [{ type: "command", command: cmd, timeout: 5 }],
     }));
   }
   for (const ev of eventsNoMatcher) {
-    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], "veil-claude-hook.mjs", () => ({
-      hooks: [{ type: "command", command: cmd, timeout: 3 }],
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], markers, () => ({
+      hooks: [{ type: "command", command: cmd, timeout: 5 }],
     }));
   }
 
   writeJsonPretty(settingsPath, settings);
   const skillDst = copySkill(path.join(HOME, ".claude", "skills", "veil"));
-  console.log(`[OK] Claude Code hooks installed -> ${settingsPath}`);
+  console.log(`[OK] Claude Code native hooks installed -> ${settingsPath}`);
   if (skillDst) console.log(`[OK] Claude Code full Veil Skill installed -> ${skillDst}`);
 }
 
 function installGeminiCli() {
-  const scriptPath = copyScript(
-    path.join("gemini-cli", "veil-gemini-hook.mjs"),
-    path.join(VEIL_INT_DIR, "gemini-cli"),
-    "veil-gemini-hook.mjs",
-  );
-  const cmd = quoteCmd(scriptPath);
+  const cmd = veilHookCmd("gemini-cli", { stdoutJson: true });
   const settingsPath = path.join(HOME, ".gemini", "settings.json");
   const settings = readJsonOrDefault(settingsPath, {});
   settings.hooks = settings.hooks || {};
+  const markers = ["veil-gemini-hook.mjs", "veil hook --source gemini-cli"];
 
   for (const ev of ["SessionStart", "BeforeAgent", "BeforeTool", "AfterTool", "Notification", "AfterAgent", "SessionEnd"]) {
-    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], "veil-gemini-hook.mjs", () => ({
+    settings.hooks[ev] = upsertHookEntry(settings.hooks[ev], markers, () => ({
       matcher: "*",
-      hooks: [{ name: "veil-telemetry", type: "command", command: cmd, timeout: 3000 }],
+      hooks: [{ name: "veil-telemetry", type: "command", command: cmd, timeout: 5000 }],
     }));
   }
 
   writeJsonPretty(settingsPath, settings);
   const skillDst = copySkill(path.join(HOME, ".gemini", "skills", "veil"));
-  console.log(`[OK] Gemini CLI hooks installed -> ${settingsPath}`);
+  console.log(`[OK] Gemini CLI native hooks installed -> ${settingsPath}`);
   if (skillDst) console.log(`[OK] Gemini CLI full Veil Skill installed -> ${skillDst}`);
 }
 
 function installCursor() {
-  const scriptPath = copyScript(
-    path.join("cursor", "veil-cursor-hook.mjs"),
-    path.join(VEIL_INT_DIR, "cursor"),
-    "veil-cursor-hook.mjs",
-  );
-  const cmd = quoteCmd(scriptPath);
+  const cmd = veilHookCmd("cursor", { stdoutJson: true });
   const hooksPath = path.join(HOME, ".cursor", "hooks.json");
   const cfg = readJsonOrDefault(hooksPath, { version: 1, hooks: {} });
   cfg.version = cfg.version || 1;
   cfg.hooks = cfg.hooks || {};
+  const markers = ["veil-cursor-hook.mjs", "veil hook --source cursor"];
 
   for (const ev of ["beforeSubmitPrompt", "preToolUse", "postToolUse", "beforeShellExecution", "stop"]) {
-    cfg.hooks[ev] = upsertHookEntry(cfg.hooks[ev], "veil-cursor-hook.mjs", () => ({
+    cfg.hooks[ev] = upsertHookEntry(cfg.hooks[ev], markers, () => ({
       command: cmd,
     }));
   }
 
   writeJsonPretty(hooksPath, cfg);
   const skillDst = copySkill(path.join(HOME, ".cursor", "skills", "veil"));
-  console.log(`[OK] Cursor Agent hooks installed -> ${hooksPath}`);
+  console.log(`[OK] Cursor Agent native hooks installed -> ${hooksPath}`);
   if (skillDst) console.log(`[OK] Cursor full Veil Skill installed -> ${skillDst}`);
 }
 
@@ -553,22 +559,23 @@ function installOpenCode() {
 }
 
 function installCodexCli() {
-  const scriptPath = copyScript(
-    path.join("codex-cli", "veil-codex-notify.mjs"),
-    path.join(VEIL_INT_DIR, "codex-cli"),
-    "veil-codex-notify.mjs",
-  );
-  const normalized = scriptPath.replace(/\\/g, "/");
   const cfgPath = path.join(HOME, ".codex", "config.toml");
   ensureDir(path.dirname(cfgPath));
   let content = fs.existsSync(cfgPath) ? fs.readFileSync(cfgPath, "utf8") : "";
-  if (!content.includes("veil-codex-notify.mjs")) {
+  const line = `notify = ["veil", "hook", "--source", "codex-cli"]`;
+  if (content.includes("veil-codex-notify.mjs")) {
     backupFile(cfgPath);
-    const line = `notify = ["node", "${normalized}"]\n`;
-    content = content.trimEnd().length > 0 ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${line}` : `# Veil live session telemetry\n${line}`;
+    content = content.replace(/^notify\s*=.*veil-codex-notify\.mjs.*$/m, line);
+    fs.writeFileSync(cfgPath, content, "utf8");
+  } else if (!content.includes("veil\", \"hook\", \"--source\", \"codex-cli")) {
+    backupFile(cfgPath);
+    content =
+      content.trimEnd().length > 0
+        ? `${content.trimEnd()}\n\n# Veil live session telemetry\n${line}\n`
+        : `# Veil live session telemetry\n${line}\n`;
     fs.writeFileSync(cfgPath, content, "utf8");
   }
-  console.log(`[OK] Codex CLI notify hook installed -> ${cfgPath}`);
+  console.log(`[OK] Codex CLI native notify hook installed -> ${cfgPath}`);
   const skillDst = copySkill(path.join(HOME, ".codex", "skills", "veil"));
   if (skillDst) console.log(`[OK] Codex CLI full Veil Skill installed -> ${skillDst}`);
 }
@@ -641,13 +648,31 @@ async function checkVeilHealth() {
   } catch {
     // `http-gateway` is opt-in since v0.8.0; fall back to local IPC (`veil status --json`).
   }
+  if (process.env.WSL_DISTRO_NAME) {
+    // Check Windows daemon liveness via `daemon-runtime.json` without spawning `veil.exe`.
+    try {
+      for (const user of fs.readdirSync("/mnt/c/Users")) {
+        const marker = `/mnt/c/Users/${user}/AppData/Roaming/veil-rs/veil/config/daemon-runtime.json`;
+        if (!fs.existsSync(marker)) continue;
+        const parsed = JSON.parse(fs.readFileSync(marker, "utf8"));
+        const updated = Number(parsed?.updated_at_ms || 0);
+        if (updated > 0 && Date.now() - updated <= 60_000) {
+          console.log(`[OK] Connected to live Windows Veil daemon via atomic Inbox (${path.dirname(marker)}/inbox)`);
+          return;
+        }
+      }
+    } catch {
+      // Ignore
+    }
+    console.log(`[INFO] Windows Veil daemon is not currently running — launch Veil on Windows and telemetry will flow via Inbox automatically.`);
+    return;
+  }
   const exe = findLocalVeilCli();
   const ok = await new Promise((resolve) => {
     execFile(exe, ["status", "--json"], { timeout: 1500, windowsHide: true }, (err) => resolve(!err));
   });
   if (ok) {
-    const mode = process.env.WSL_DISTRO_NAME ? "WSL Interop Named Pipe" : "local IPC";
-    console.log(`[OK] Connected to live Veil daemon via ${mode} (${exe})`);
+    console.log(`[OK] Connected to live Veil daemon via local IPC (${exe})`);
     return;
   }
   console.log(`[INFO] Veil daemon is not currently reachable via local IPC (${exe}) or ${url} — launch Veil and telemetry will stream automatically.`);
@@ -748,7 +773,7 @@ async function main() {
     process.exit(1);
   }
 
-  ensureWslVeilSymlink();
+  auditWslVeilBinary();
   await checkVeilHealth();
 }
 

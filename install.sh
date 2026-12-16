@@ -1,22 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Official one-line Veil installer for macOS (Apple Silicon & Intel) and Ubuntu Linux (x86_64).
+# Official one-line Veil installer for macOS (Apple Silicon & Intel) and Ubuntu Linux / WSL2 (x86_64).
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --version v0.4.0
+#   curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --version v0.9.1
+#   curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --cli-only   # WSL2 default
 
 REPO="kerwin612/veil"
 VERSION="latest"
 TARBALL_PATH=""
+CLI_ONLY=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version|-v) VERSION="$2"; shift 2 ;;
     --tarball) TARBALL_PATH="$2"; shift 2 ;;
+    --cli-only) CLI_ONLY=1; shift ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
+
+IS_WSL=0
+if [[ -n "${WSL_DISTRO_NAME:-}" || -n "${WSL_INTEROP:-}" ]] || grep -qiE 'microsoft|wsl' /proc/sys/kernel/osrelease 2>/dev/null; then
+  IS_WSL=1
+  CLI_ONLY=1
+fi
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -60,6 +69,9 @@ is_veil_running() {
 }
 
 ensure_not_locked() {
+  if [[ "$CLI_ONLY" -eq 1 ]]; then
+    return 0
+  fi
   if ! is_veil_running; then
     return 0
   fi
@@ -100,7 +112,9 @@ stop_existing_veil() {
   pkill -x veil 2>/dev/null || true
 }
 
-ensure_not_locked
+if [[ "$CLI_ONLY" -eq 0 ]]; then
+  ensure_not_locked
+fi
 
 if [[ -n "$TARBALL_PATH" ]]; then
   ARCHIVE="$TARBALL_PATH"
@@ -212,28 +226,55 @@ EOF
 else
   INSTALL_DIR="$HOME/.local/share/veil"
   BIN_DIR="$HOME/.local/bin"
-  APPS_DIR="$HOME/.local/share/applications"
-  mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APPS_DIR"
+  mkdir -p "$INSTALL_DIR" "$BIN_DIR"
 
-  echo "[3/4] Installing Veil -> $INSTALL_DIR ..."
-  stop_existing_veil
-  rm -rf "$INSTALL_DIR"/*
-  cp -R "$EXTRACT_DIR"/* "$INSTALL_DIR/"
-  chmod +x "$INSTALL_DIR/veil"
-  if [[ -f "$INSTALL_DIR/veil-gui" ]]; then
-    chmod +x "$INSTALL_DIR/veil-gui"
-  fi
-  ln -sf "$INSTALL_DIR/veil" "$BIN_DIR/veil"
+  if [[ "$CLI_ONLY" -eq 1 ]]; then
+    echo "[3/4] Installing native Linux veil CLI (--cli-only) -> $BIN_DIR/veil ..."
+    # Remove any legacy WSL2 symlink pointing to Windows veil.exe (causes Interop thread leaks).
+    if [[ -L "$BIN_DIR/veil" ]]; then
+      rm -f "$BIN_DIR/veil"
+    fi
+    install -m 0755 "$EXTRACT_DIR/veil" "$BIN_DIR/veil"
+    if [[ -d "$EXTRACT_DIR/integrations" ]]; then
+      rm -rf "$INSTALL_DIR/integrations"
+      cp -R "$EXTRACT_DIR/integrations" "$INSTALL_DIR/integrations"
+    fi
 
-  sed "s|^Exec=veil-gui|Exec=$INSTALL_DIR/veil-gui|; s|^Exec=veil$|Exec=$INSTALL_DIR/veil-gui|" "$INSTALL_DIR/veil.desktop" > "$APPS_DIR/veil.desktop"
+    echo "[4/4] Native Linux veil CLI installed successfully!"
+    echo "  CLI Binary  : $BIN_DIR/veil"
+    echo "  Integrations: $INSTALL_DIR/integrations"
+    if [[ "$IS_WSL" -eq 1 ]]; then
+      echo "  WSL2 Mode   : \`veil hook\` writes atomic batches directly to the Windows daemon Inbox"
+      echo "                (zero Windows veil.exe spawns, zero Interop thread leaks)."
+    fi
+    echo "  Agent Hooks : node \"$INSTALL_DIR/integrations/install.mjs\" --agent all"
+    if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
+      echo "  Note: add 'export PATH=\"\$HOME/.local/bin:\$PATH\"' to your ~/.bashrc or ~/.zshrc"
+    fi
+  else
+    APPS_DIR="$HOME/.local/share/applications"
+    mkdir -p "$APPS_DIR"
 
-  echo "[4/4] Veil installed successfully on Ubuntu Linux!"
-  echo "  Install Dir : $INSTALL_DIR"
-  echo "  CLI Symlink : $BIN_DIR/veil"
-  echo "  Desktop App : $APPS_DIR/veil.desktop"
-  echo "  Verify CLI  : veil doctor"
-  echo "  Agent Hooks : node \"$INSTALL_DIR/integrations/install.mjs\" --agent all"
-  if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
-    echo "  Note: add 'export PATH=\"\$HOME/.local/bin:\$PATH\"' to your ~/.bashrc or ~/.zshrc"
+    echo "[3/4] Installing Veil -> $INSTALL_DIR ..."
+    stop_existing_veil
+    rm -rf "$INSTALL_DIR"/*
+    cp -R "$EXTRACT_DIR"/* "$INSTALL_DIR/"
+    chmod +x "$INSTALL_DIR/veil"
+    if [[ -f "$INSTALL_DIR/veil-gui" ]]; then
+      chmod +x "$INSTALL_DIR/veil-gui"
+    fi
+    ln -sf "$INSTALL_DIR/veil" "$BIN_DIR/veil"
+
+    sed "s|^Exec=veil-gui|Exec=$INSTALL_DIR/veil-gui|; s|^Exec=veil$|Exec=$INSTALL_DIR/veil-gui|" "$INSTALL_DIR/veil.desktop" > "$APPS_DIR/veil.desktop"
+
+    echo "[4/4] Veil installed successfully on Ubuntu Linux!"
+    echo "  Install Dir : $INSTALL_DIR"
+    echo "  CLI Symlink : $BIN_DIR/veil"
+    echo "  Desktop App : $APPS_DIR/veil.desktop"
+    echo "  Verify CLI  : veil doctor"
+    echo "  Agent Hooks : node \"$INSTALL_DIR/integrations/install.mjs\" --agent all"
+    if [[ ":$PATH:" != *":$BIN_DIR:"* ]]; then
+      echo "  Note: add 'export PATH=\"\$HOME/.local/bin:\$PATH\"' to your ~/.bashrc or ~/.zshrc"
+    fi
   fi
 fi

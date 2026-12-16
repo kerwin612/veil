@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 use std::io::Read;
 use std::path::Path;
 use veil_ipc::send_request;
+#[cfg(any(target_os = "linux", test))]
+use veil_ipc::{InboxBatch, RUNTIME_MARKER_FILE, is_allowed_inbox_request};
+#[cfg(any(target_os = "linux", test))]
+use veil_protocol::PROTOCOL_VERSION;
 use veil_protocol::{AgentReport, AgentStatus, ChannelEntry, IpcRequest, LogEntry, LogLevel};
 
 /// Vendor-neutral canonical lifecycle event model.
@@ -173,6 +177,13 @@ fn summarize_tool(payload: &Value) -> (String, String) {
 
     let (name, input) = extract_tool_parts(payload);
 
+    // Cursor's `beforeShellExecution` / `afterShellExecution` places `command` at top level.
+    if input.is_none()
+        && let Some(cmd) = str_field(payload, &["command", "cmd"])
+    {
+        return ("Shell".into(), format!("Shell: {}", truncate(cmd, 72)));
+    }
+
     if let Some(obj) = input.and_then(Value::as_object) {
         for key in ["command", "cmd", "CommandLine", "commandLine"] {
             if let Some(s) = obj.get(key).and_then(Value::as_str)
@@ -234,9 +245,12 @@ pub fn map_to_canonical(payload: &Value, explicit_event: Option<&str>) -> Option
     })?;
 
     match raw_event {
-        "session.started" | "SessionStart" => Some(CanonicalEvent::SessionStarted),
-        "session.ended" | "SessionEnd" => Some(CanonicalEvent::SessionEnded),
-        "turn.started" | "UserPromptSubmit" | "beforeSubmitPrompt" | "BeforeAgent" => {
+        "session.started" | "SessionStart" | "session.created" => {
+            Some(CanonicalEvent::SessionStarted)
+        }
+        "session.ended" | "SessionEnd" | "session.deleted" => Some(CanonicalEvent::SessionEnded),
+        "turn.started" | "UserPromptSubmit" | "beforeSubmitPrompt" | "BeforeAgent"
+        | "TurnStarted" | "TaskStarted" => {
             let prompt = str_field(
                 payload,
                 &["prompt", "user_prompt", "lastUserInput", "message"],
@@ -266,7 +280,8 @@ pub fn map_to_canonical(payload: &Value, explicit_event: Option<&str>) -> Option
         | "BeforeTool"
         | "preToolUse"
         | "beforeShellExecution"
-        | "beforeMCPExecution" => {
+        | "beforeMCPExecution"
+        | "tool.execute.before" => {
             let (tool, detail) = summarize_tool(payload);
             // Interactive user-question tools pause the turn waiting for human input.
             if matches!(tool.as_str(), "ask_question" | "AskUserQuestion") {
@@ -286,7 +301,8 @@ pub fn map_to_canonical(payload: &Value, explicit_event: Option<&str>) -> Option
         | "AfterTool"
         | "postToolUse"
         | "afterShellExecution"
-        | "afterMCPExecution" => {
+        | "afterMCPExecution"
+        | "tool.execute.after" => {
             let (tool, detail) = summarize_tool(payload);
             let explicit_ok = payload.get("ok").and_then(Value::as_bool);
             let has_error = has_truthy_error(payload)
@@ -306,7 +322,7 @@ pub fn map_to_canonical(payload: &Value, explicit_event: Option<&str>) -> Option
                 ok: false,
             })
         }
-        "approval.requested" | "PermissionRequest" | "Notification" => {
+        "approval.requested" | "PermissionRequest" | "Notification" | "permission.asked" => {
             let (tool, detail) = summarize_tool(payload);
             let message = str_field(payload, &["message", "reason"]).map(|s| truncate(s, 84));
             Some(CanonicalEvent::ApprovalRequested {
@@ -315,7 +331,7 @@ pub fn map_to_canonical(payload: &Value, explicit_event: Option<&str>) -> Option
                 message,
             })
         }
-        "approval.resolved" | "PermissionResult" => {
+        "approval.resolved" | "PermissionResult" | "permission.replied" => {
             let approved = payload
                 .get("approved")
                 .and_then(Value::as_bool)
@@ -331,7 +347,12 @@ pub fn map_to_canonical(payload: &Value, explicit_event: Option<&str>) -> Option
             let tool = str_field(payload, &["tool_name", "toolName", "tool"]).map(str::to_string);
             Some(CanonicalEvent::ApprovalResolved { approved, tool })
         }
-        "turn.finished" | "Stop" | "AfterAgent" | "stop" => {
+        "turn.finished"
+        | "Stop"
+        | "AfterAgent"
+        | "stop"
+        | "agent-turn-complete"
+        | "session.idle" => {
             let term_reason = str_field(payload, &["terminationReason"]);
             let reason_failed = matches!(
                 term_reason,
@@ -350,7 +371,9 @@ pub fn map_to_canonical(payload: &Value, explicit_event: Option<&str>) -> Option
             let summary = str_field(
                 payload,
                 &[
+                    "last-assistant-message",
                     "last_assistant_message",
+                    "response_text",
                     "summary",
                     "message",
                     "error",
@@ -371,7 +394,7 @@ pub fn map_to_canonical(payload: &Value, explicit_event: Option<&str>) -> Option
             });
             Some(CanonicalEvent::TurnFinished { ok, summary })
         }
-        "StopFailure" | "Interrupt" => {
+        "StopFailure" | "Interrupt" | "session.error" => {
             let summary =
                 str_field(payload, &["error", "reason", "message"]).map(|s| truncate(s, 92));
             Some(CanonicalEvent::TurnFinished { ok: false, summary })
@@ -662,6 +685,8 @@ pub fn build_batch_requests(
             "sessionId",
             "conversationId",
             "conversation_id",
+            "thread-id",
+            "generation_id",
         ],
     )
     .unwrap_or("default");
@@ -943,6 +968,275 @@ fn effective_owner_pid(owner_pid: Option<u32>) -> Option<u32> {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn is_invoked_from_wsl_with<F>(start_pid: u32, env_wsl: bool, info_of: F) -> bool
+where
+    F: Fn(u32) -> Option<(u32, String)>,
+{
+    if env_wsl {
+        return true;
+    }
+    let Some((mut pid, _)) = info_of(start_pid) else {
+        return false;
+    };
+    let mut visited = Vec::with_capacity(4);
+    for _ in 0..4 {
+        if pid <= 1 || visited.contains(&pid) {
+            return false;
+        }
+        visited.push(pid);
+        let Some((next_parent, name)) = info_of(pid) else {
+            return false;
+        };
+        if is_wsl_interop_bridge(&name) {
+            return true;
+        }
+        pid = next_parent;
+    }
+    false
+}
+
+#[cfg(target_os = "windows")]
+fn is_invoked_from_wsl() -> bool {
+    let env_wsl =
+        std::env::var_os("WSL_DISTRO_NAME").is_some() || std::env::var_os("WSL_INTEROP").is_some();
+    is_invoked_from_wsl_with(std::process::id(), env_wsl, process_info)
+}
+
+/// Returns `true` when running inside a Linux WSL2 distribution.
+#[cfg(target_os = "linux")]
+pub fn is_running_in_wsl() -> bool {
+    if std::env::var_os("WSL_DISTRO_NAME").is_some() || std::env::var_os("WSL_INTEROP").is_some() {
+        return true;
+    }
+    std::fs::read_to_string("/proc/sys/kernel/osrelease")
+        .map(|s| {
+            let lower = s.to_ascii_lowercase();
+            lower.contains("microsoft") || lower.contains("wsl")
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(any(target_os = "linux", test))]
+const WSL_RUNTIME_FRESH_MS: u64 = 60_000;
+#[cfg(any(target_os = "linux", test))]
+const WSL_NEGATIVE_CACHE_MS: u64 = 15_000;
+#[cfg(any(target_os = "linux", test))]
+const WSL_DIR_CACHE_MS: u64 = 300_000;
+
+#[cfg(any(target_os = "linux", test))]
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "linux")]
+fn wsl_bridge_cache_path() -> std::path::PathBuf {
+    if let Some(p) = std::env::var_os("VEIL_BRIDGE_CACHE") {
+        return std::path::PathBuf::from(p);
+    }
+    std::env::temp_dir().join("veil-hook-bridge-wsl.json")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn read_wsl_bridge_cache(cache_path: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(cache_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn write_wsl_bridge_cache(cache_path: &Path, map: &serde_json::Map<String, Value>) {
+    if let Ok(raw) = serde_json::to_vec(map) {
+        let _ = std::fs::write(cache_path, raw);
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn discover_wsl_windows_config_dir(
+    cache: &mut serde_json::Map<String, Value>,
+    now_ms: u64,
+) -> Option<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("VEIL_CONFIG_DIR") {
+        return Some(std::path::PathBuf::from(dir));
+    }
+    if let Some(inbox) = std::env::var_os("VEIL_INBOX_DIR") {
+        return std::path::PathBuf::from(inbox)
+            .parent()
+            .map(Path::to_path_buf);
+    }
+    if let (Some(dir), Some(at)) = (
+        cache.get("configDir").and_then(Value::as_str),
+        cache.get("configDirAt").and_then(Value::as_u64),
+    ) && now_ms.saturating_sub(at) < WSL_DIR_CACHE_MS
+    {
+        return Some(std::path::PathBuf::from(dir));
+    }
+    let users_dir = Path::new("/mnt/c/Users");
+    let entries = std::fs::read_dir(users_dir).ok()?;
+    for entry in entries.flatten() {
+        let dir = entry
+            .path()
+            .join("AppData")
+            .join("Roaming")
+            .join("veil-rs")
+            .join("veil")
+            .join("config");
+        if dir.join(RUNTIME_MARKER_FILE).is_file()
+            || dir.join("daemon-exe.txt").is_file()
+            || dir.join("config.toml").is_file()
+        {
+            cache.insert("configDir".into(), json!(dir.to_string_lossy()));
+            cache.insert("configDirAt".into(), json!(now_ms));
+            return Some(dir);
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn deliver_wsl_inbox_batch_with(
+    requests: Vec<IpcRequest>,
+    token: Option<String>,
+    config_dir_override: Option<&Path>,
+    cache_path: &Path,
+) -> bool {
+    let filtered: Vec<IpcRequest> = requests
+        .into_iter()
+        .filter(is_allowed_inbox_request)
+        .collect();
+    if filtered.is_empty() {
+        return true;
+    }
+
+    let now_ms = now_epoch_ms();
+    let explicit_inbox = std::env::var_os("VEIL_INBOX_DIR").map(std::path::PathBuf::from);
+    let mut cache = read_wsl_bridge_cache(cache_path);
+
+    if explicit_inbox.is_none()
+        && config_dir_override.is_none()
+        && let Some(down_until) = cache.get("daemonDownUntil").and_then(Value::as_u64)
+        && now_ms < down_until
+    {
+        return false;
+    }
+
+    let config_dir = config_dir_override
+        .map(Path::to_path_buf)
+        .or_else(|| discover_wsl_windows_config_dir(&mut cache, now_ms));
+
+    let Some(config_dir) = config_dir else {
+        cache.insert(
+            "daemonDownUntil".into(),
+            json!(now_ms + WSL_NEGATIVE_CACHE_MS),
+        );
+        write_wsl_bridge_cache(cache_path, &cache);
+        return false;
+    };
+
+    let marker_path = config_dir.join(RUNTIME_MARKER_FILE);
+    let alive = std::fs::read_to_string(&marker_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("updated_at_ms").and_then(Value::as_u64))
+        .is_some_and(|updated| {
+            updated > 0 && now_ms.saturating_sub(updated) <= WSL_RUNTIME_FRESH_MS
+        });
+
+    if !alive {
+        cache.insert(
+            "daemonDownUntil".into(),
+            json!(now_ms + WSL_NEGATIVE_CACHE_MS),
+        );
+        write_wsl_bridge_cache(cache_path, &cache);
+        return false;
+    }
+
+    cache.remove("daemonDownUntil");
+    write_wsl_bridge_cache(cache_path, &cache);
+
+    let inbox_dir = explicit_inbox.unwrap_or_else(|| config_dir.join(veil_ipc::INBOX_DIR_NAME));
+    if std::fs::create_dir_all(&inbox_dir).is_err() {
+        return false;
+    }
+
+    let batch = InboxBatch {
+        version: PROTOCOL_VERSION,
+        auth_token: token.filter(|t| !t.is_empty()),
+        requests: filtered,
+    };
+    let Ok(bytes) = serde_json::to_vec(&batch) else {
+        return false;
+    };
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let stamp = format!("{now_ms}-{}-{nanos:09}", std::process::id());
+    let tmp_path = inbox_dir.join(format!("{stamp}.tmp"));
+    let final_path = inbox_dir.join(format!("{stamp}.json"));
+    if std::fs::write(&tmp_path, bytes).is_err() {
+        return false;
+    }
+    if std::fs::rename(&tmp_path, &final_path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return false;
+    }
+    true
+}
+
+/// Convert a Windows path (`C:\Users\...`) to its WSL `/mnt/c/Users/...` equivalent.
+#[cfg(any(target_os = "linux", test))]
+fn win_path_to_wsl(win_path: &str) -> Option<std::path::PathBuf> {
+    let trimmed = win_path.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        let drive = (bytes[0] as char).to_ascii_lowercase();
+        let rest = trimmed[3..].replace('\\', "/");
+        return Some(std::path::PathBuf::from(format!("/mnt/{drive}/{rest}")));
+    }
+    None
+}
+
+/// Forward low-frequency interactive CLI commands (e.g. `veil status`, `veil panel push`,
+/// `veil capture`) from native Linux `veil` inside WSL2 to the Windows `veil.exe` daemon CLI,
+/// waiting synchronously without kill-on-timeout. Never used for `veil hook`.
+#[cfg(target_os = "linux")]
+pub fn try_forward_wsl_cli_command() -> Option<i32> {
+    let mut cache = read_wsl_bridge_cache(&wsl_bridge_cache_path());
+    let config_dir = discover_wsl_windows_config_dir(&mut cache, now_epoch_ms())?;
+
+    let cli_win = std::fs::read_to_string(config_dir.join(RUNTIME_MARKER_FILE))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("cli_exe").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            std::fs::read_to_string(config_dir.join("daemon-exe.txt"))
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })?;
+
+    let wsl_exe = win_path_to_wsl(&cli_win)?;
+    if !wsl_exe.is_file() {
+        return None;
+    }
+    let status = std::process::Command::new(&wsl_exe)
+        .args(std::env::args_os().skip(1))
+        .status()
+        .ok()?;
+    Some(status.code().unwrap_or(1))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn run_hook(
     pipe: &str,
     token: Option<String>,
@@ -951,8 +1245,31 @@ pub async fn run_hook(
     explicit_event: Option<String>,
     owner_pid: Option<u32>,
     stdout_json: bool,
+    payload_arg: Option<String>,
 ) {
-    run_hook_inner(pipe, token, source, title, explicit_event, owner_pid).await;
+    // Hard-block invoking Windows `veil.exe hook` from WSL2 via Interop:
+    // spawning `veil.exe` on every tool call triggers WSL2 kernel-spin thread leaks (#16).
+    #[cfg(target_os = "windows")]
+    if is_invoked_from_wsl() {
+        eprintln!(
+            "[veil] Blocked: Windows veil.exe hook cannot be run from WSL2 (causes WSL2 Interop thread leaks). Install native Linux veil in WSL2 (`curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --cli-only`) so hooks write directly to the Windows daemon Inbox."
+        );
+        if stdout_json {
+            println!("{{}}");
+        }
+        return;
+    }
+
+    run_hook_inner(
+        pipe,
+        token,
+        source,
+        title,
+        explicit_event,
+        owner_pid,
+        payload_arg,
+    )
+    .await;
     if stdout_json {
         println!("{{}}");
     }
@@ -965,11 +1282,18 @@ async fn run_hook_inner(
     title: Option<String>,
     explicit_event: Option<String>,
     owner_pid: Option<u32>,
+    payload_arg: Option<String>,
 ) {
-    let mut raw = String::new();
-    if std::io::stdin().read_to_string(&mut raw).is_err() {
-        return;
-    }
+    let raw = match payload_arg {
+        Some(arg) => arg,
+        None => {
+            let mut buf = String::new();
+            if std::io::stdin().read_to_string(&mut buf).is_err() {
+                return;
+            }
+            buf
+        }
+    };
     let payload: Value = if raw.trim().is_empty() {
         json!({})
     } else {
@@ -997,6 +1321,14 @@ async fn run_hook_inner(
         effective_pid,
     );
     if requests.is_empty() {
+        return;
+    }
+
+    // Inside WSL2, native Linux `veil hook` drops a single atomic JSON batch into the Windows
+    // daemon's `inbox/` directory with a stopped-daemon circuit breaker (zero interop spawns).
+    #[cfg(target_os = "linux")]
+    if is_running_in_wsl() {
+        let _ = deliver_wsl_inbox_batch_with(requests, token, None, &wsl_bridge_cache_path());
         return;
     }
 
@@ -1298,5 +1630,137 @@ mod tests {
                 summary: Some("model quota exceeded".into()),
             })
         );
+    }
+
+    #[test]
+    fn maps_codex_cursor_opencode_and_kimi_events() {
+        let codex = json!({
+            "type": "agent-turn-complete",
+            "thread-id": "thr-999",
+            "cwd": "/home/dev/app",
+            "last-assistant-message": "All 12 tests green"
+        });
+        let ev = map_to_canonical(&codex, None).expect("codex");
+        assert_eq!(
+            ev,
+            CanonicalEvent::TurnFinished {
+                ok: true,
+                summary: Some("All 12 tests green".into()),
+            }
+        );
+        let batch = build_batch_requests("codex-cli", "Codex CLI", &codex, &ev, None);
+        assert!(matches!(
+            &batch[0],
+            IpcRequest::UpsertAgent { agent } if agent.id == "codex-cli-thr-999"
+        ));
+
+        let cursor_shell = json!({
+            "hook_event_name": "beforeShellExecution",
+            "conversation_id": "cur-1",
+            "command": "cargo check --workspace"
+        });
+        assert_eq!(
+            map_to_canonical(&cursor_shell, None),
+            Some(CanonicalEvent::ToolStarted {
+                tool: "Shell".into(),
+                detail: "Shell: cargo check --workspace".into(),
+            })
+        );
+
+        let oc = json!({ "event": "session.idle", "session_id": "oc-1" });
+        assert_eq!(
+            map_to_canonical(&oc, None),
+            Some(CanonicalEvent::TurnFinished {
+                ok: true,
+                summary: None
+            })
+        );
+
+        let kimi = json!({ "hook_event_name": "TurnStarted", "prompt": "Refactor API" });
+        assert_eq!(
+            map_to_canonical(&kimi, None),
+            Some(CanonicalEvent::TurnStarted {
+                prompt: Some("Refactor API".into())
+            })
+        );
+    }
+
+    #[test]
+    fn windows_hook_guard_detects_wsl_interop_ancestors_and_env() {
+        let wsl_chain = |pid: u32| -> Option<(u32, String)> {
+            match pid {
+                100 => Some((200, "veil.exe".into())),
+                200 => Some((300, r"C:\Windows\System32\wslrelay.exe".into())),
+                300 => Some((400, "wslhost.exe".into())),
+                _ => None,
+            }
+        };
+        assert!(is_invoked_from_wsl_with(100, false, wsl_chain));
+        assert!(is_invoked_from_wsl_with(100, true, |_| None));
+
+        let native_chain = |pid: u32| -> Option<(u32, String)> {
+            match pid {
+                100 => Some((200, "veil.exe".into())),
+                200 => Some((300, "cmd.exe".into())),
+                300 => Some((400, "claude.exe".into())),
+                _ => None,
+            }
+        };
+        assert!(!is_invoked_from_wsl_with(100, false, native_chain));
+    }
+
+    #[test]
+    fn wsl_inbox_delivery_writes_atomic_batch_and_trips_circuit_breaker_when_stopped() {
+        let dir = std::env::temp_dir().join(format!(
+            "veil-hook-wsl-test-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        let cache_file = dir.join("bridge-cache.json");
+        let cfg_dir = dir.join("cfg");
+        let inbox_dir = cfg_dir.join("inbox");
+        std::fs::create_dir_all(&inbox_dir).unwrap();
+
+        let payload = json!({ "hook_event_name": "SessionStart", "session_id": "s1" });
+        let ev = map_to_canonical(&payload, None).unwrap();
+        let reqs = build_batch_requests("claude-code", "Claude Code", &payload, &ev, None);
+
+        // 1. No daemon-runtime.json -> returns false, writes 0 inbox files, records backoff.
+        assert!(!deliver_wsl_inbox_batch_with(
+            reqs.clone(),
+            None,
+            Some(&cfg_dir),
+            &cache_file
+        ));
+        assert_eq!(std::fs::read_dir(&inbox_dir).unwrap().count(), 0);
+        let cache = read_wsl_bridge_cache(&cache_file);
+        assert!(
+            cache
+                .get("daemonDownUntil")
+                .and_then(Value::as_u64)
+                .is_some()
+        );
+
+        // 2. Fresh daemon-runtime.json -> writes 1 atomic .json file (0 .tmp) and clears backoff.
+        veil_ipc::write_runtime_marker(&cfg_dir, "0.9.1", None).unwrap();
+        assert!(deliver_wsl_inbox_batch_with(
+            reqs,
+            None,
+            Some(&cfg_dir),
+            &cache_file
+        ));
+        let files: Vec<_> = std::fs::read_dir(&inbox_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].extension().and_then(|s| s.to_str()), Some("json"));
+        assert_eq!(
+            win_path_to_wsl(r"C:\Users\dev\veil.exe"),
+            Some(std::path::PathBuf::from("/mnt/c/Users/dev/veil.exe"))
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -4,6 +4,26 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-16
+
+### Fixed — Critical Windows 11 / WSL2 Stability (#16, #17)
+- **Eliminated WSL2 Interop `veil.exe` Thread-Leak Freezes (`crates/veil/src/hook.rs`, `crates/veil-ipc/src/inbox.rs`, `integrations/`)**:
+  - In `v0.9.0`, JS agent hooks running inside WSL2 spawned parallel `veil.exe` processes via WSL Interop with `timeout: 1500` kill-on-timeout and no stopped-daemon backoff, which under WSL2 `2.4.13.0` could leak hundreds of spinning kernel threads inside `wsl.exe` and freeze the Windows host (#16).
+  - **File-based Atomic Inbox (`crates/veil-ipc/src/inbox.rs`, `crates/veil-ui/src/daemon.rs`)**: Added a zero-interop atomic file drop directory (`<config_dir>/inbox/*.json`, `.tmp` → rename) watched by the Windows daemon with strict payload validation (`512 KiB` cap, 32 items/batch, `custom/veil/*` and `custom/notice/owner` rejected, no privileged kernel actions) and `daemon-runtime.json` liveness metadata.
+  - **Windows `veil.exe hook` WSL2 Hard Guard (`crates/veil/src/hook.rs`)**: Windows `veil.exe hook` now detects invocation from WSL2 (via WSL environment variables or `wslrelay`/`wslhost`/`wsl` ancestor processes), refuses to execute interop hook calls, prints an upgrade hint to stderr (and `{}` when `--stdout-json` is set), and exits `0` fail-open.
+  - **Idle Resource & DWM Hardening (#17 + review fixes in `crates/veil-ui/src/daemon.rs`, `crates/veil-core/src/hub.rs`)**: Stopped refreshing/cloning full UI snapshots when zero Veil windows are visible, dropped unnecessary `wgpu`/DWM redraw loops when hidden, read fresh `hub.status().attention_count` on lock entry, and added a read-lock fast-path to `StateHub::set_ui_visible()`.
+
+### Changed — Unified Native `veil hook` Across All Agents & Native Linux CLI on WSL2
+- **All Coding Agents Converged on Native `veil hook` (`crates/veil/src/hook.rs`, `crates/veil/src/main.rs`, `integrations/`)**:
+  - Switched **all** supported agents (**Antigravity, Claude Code, Gemini CLI, Cursor, Codex CLI, MiniMax Code, Kimi Code, ZCode, WorkBuddy/CodeBuddy, Qoder, Qwen Code, Trae**) to invoke `veil hook --source <agent>` directly — zero Node.js runtime, zero duplicated JS transport scripts, no open HTTP port required.
+  - Added `--payload <JSON>` and trailing positional `[PAYLOAD]` support to `veil hook` (for Codex CLI `notify` and OpenCode), plus full event parity for Codex (`agent-turn-complete`, `thread-id`), Cursor (`beforeShellExecution` top-level `command`, `generation_id`), Kimi (`TurnStarted`/`TaskStarted`), and OpenCode (`session.*`, `tool.execute.*`, `permission.*`).
+  - Slimmed `integrations/opencode/veil-opencode-plugin.js` into a ~75-line serialized adapter calling `veil hook --source opencode --payload <json>`.
+  - Replaced all 7 legacy `.mjs` hook scripts with fail-open deprecation stubs (zero process spawns) and upgraded `integrations/install.mjs` to auto-migrate legacy entries cleanly (also fixing Kimi TOML cleanup to preserve trailing `[mcp_servers.*]` / `[ui]` tables).
+- **WSL2 Native Linux `veil` CLI (`install.sh`, `crates/veil/src/hook.rs`, `crates/veil/src/main.rs`, `integrations/install.mjs`)**:
+  - Added `--cli-only` to `install.sh` (automatically enabled when running inside WSL2) to install the native Linux `veil` binary into `~/.local/bin/veil` and remove any legacy symlink to Windows `veil.exe`.
+  - Native Linux `veil hook` inside WSL2 writes atomic `InboxBatch` JSON files directly into the Windows daemon's `inbox/` directory with a 15-second stopped-daemon circuit breaker (zero WSL Interop spawns).
+  - Low-frequency non-hook CLI commands (`veil status`, `veil panel push`, `veil capture`, etc.) inside WSL2 seamlessly forward once synchronously to Windows `veil.exe` without kill-on-timeout.
+
 ## [0.9.0] - 2026-12-14
 
 ### Added

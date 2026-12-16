@@ -69,6 +69,7 @@ curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | ba
 - **macOS 12+ (Apple Silicon `arm64` & Intel `x86_64`, verified on macOS 15 Sequoia & macOS 26 Tahoe)**: Downloads the SHA-256 verified release tarball, installs native `/Applications/Veil.app` (with bundled `plugins/` & `integrations/`), and creates `/usr/local/bin/veil` (or `~/.local/bin/veil`).
   - *Ghost Lock setup*: grant **Accessibility** & **Input Monitoring** to `Veil.app` in **System Settings → Privacy & Security** (Control Center has one-click Grant buttons) to enable **Virtual-Display Ghost Lock** (physical monitor veiled above Menu Bar & Dock, physical HID blocked, Remote Desktop & Computer-Use Agents run unobstructed on a resolution-matched Virtual Main Display). `Lock OS + Keep Agents Awake` and Panels work immediately with zero permissions.
 - **Ubuntu Linux 22.04 / 24.04+ (`x86_64`, X11 & Wayland)**: Installs into `~/.local/share/veil`, symlinks `~/.local/bin/veil`, and registers `~/.local/share/applications/veil.desktop`. **Zero input-grab hooks required.**
+- **WSL2 (Linux guests on Windows)**: Running `install.sh` inside WSL2 automatically defaults to `--cli-only`, installing the **native Linux `veil` CLI** into `~/.local/bin/veil` (and removing any legacy `veil.exe` symlink). Native Linux `veil hook` writes atomic JSON batches directly to the Windows daemon's `inbox/` directory with zero WSL Interop process spawns.
 - **Windows 10 (20H1 / build 19041+) & Windows 11 (`x86_64`)**: See Option B below (zero admin rights required).
 - Run `curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --uninstall` anytime to remove cleanly (user config in `~/.config/veil` or `~/Library/Application Support/io.veil-rs.veil` is preserved).
 
@@ -111,10 +112,10 @@ Veil/
 Paste **one prompt** directly into **Claude Code** (or see prompts for [Gemini CLI, Cursor, OpenCode, and Codex CLI](integrations/INSTALL_PROMPTS.md)):
 
 ```text
-Install Veil from the latest GitHub release of `kerwin612/veil` (using `install.ps1` on Windows or extracting the release zip into `~/.veil/app` if not already installed), run `node <veil-dir>/integrations/install.mjs --agent claude-code` to install the official Claude Code telemetry hooks, ensure Windows `veil.exe` is running in the background, and verify that `install.mjs` reports `[OK] Connected` (via HTTP loopback or WSL Interop) so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
+Install Veil from the latest GitHub release of `kerwin612/veil` (using `install.ps1` on Windows, or `install.sh` on macOS/Linux/WSL2 — on WSL2 it automatically installs the native Linux `veil` CLI via `--cli-only`; NEVER symlink `veil.exe` inside WSL2), run `node <veil-dir>/integrations/install.mjs --agent claude-code` to install the official native `veil hook` telemetry hooks, ensure Veil is running on the host OS, and verify that `install.mjs` reports `[OK] Connected` so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
 ```
 
-Your coding agent will automatically download Veil, wire its own official hook integration safely, and stream live tool calls, permission prompts (`WaitingAttention`), and turn completions (`Done`) directly onto your Veil Lock Screen and Panels — including seamlessly from **WSL2 NAT mode** via Windows Named Pipe Interop.
+Your coding agent will automatically download Veil, wire its own official native `veil hook` integration safely (zero Node.js, no open port), and stream live tool calls, permission prompts (`WaitingAttention`), and turn completions (`Done`) directly onto your Veil Lock Screen and Panels — including seamlessly from **WSL2** via native Linux `veil` + atomic file Inbox (zero WSL Interop spawns).
 
 ---
 

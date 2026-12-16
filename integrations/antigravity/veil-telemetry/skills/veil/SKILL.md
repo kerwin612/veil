@@ -9,7 +9,7 @@ description: Full AI-native playbook for Veil — broadcast live Agent Stage car
 
 All surface rendering, live telemetry, plugin authoring, and configuration capabilities are **openly available to AI Agents** via:
 1. **Loopback HTTP Gateway** (`http://127.0.0.1:17420`) — self-describing at `GET /api/v1/guide` (works from any language, script, or agent).
-2. **Veil CLI** (`veil.exe` on Windows, or WSL2 Interop via `daemon-exe.txt` in `%APPDATA%\veil-rs\veil\config\daemon-exe.txt`).
+2. **Veil CLI** (`veil` on Windows/macOS/Linux; inside **WSL2**, install native Linux `veil` via `install.sh --cli-only` — never symlink `veil.exe` for hooks).
 3. **Filesystem Plugins & Config** (`veil plugin dir`, `veil config path`).
 
 > **Windows PowerShell tip:** When publishing JSON via CLI from PowerShell 5.1, always prefer `POST http://127.0.0.1:17420/api/v1/...` or `veil channel publish <ns> <key> --file <utf8.json>` to avoid PowerShell argument quote stripping.
@@ -23,7 +23,7 @@ All surface rendering, live telemetry, plugin authoring, and configuration capab
 - `GET http://127.0.0.1:17420/api/v1/status` — daemon status envelope: `{"type":"status","status":{...}}`.
 - `GET http://127.0.0.1:17420/api/v1/snapshot` — full Bus snapshot envelope (nested `snapshot` object):
   ```json
-  {"type":"snapshot","snapshot":{"status":{"version":"0.8.9","locked":false,"active_agents":1},"agents":[{"id":"claude-1","status":"running"}],"widgets":[{"id":"cpu","label":"CPU","value":"12%"}],"logs":[{"source":"veil","level":"info","message":"..."}],"channels":[{"namespace":"stage","key":"claude","value":{}}],"layouts":[{"id":"builtin:lock-default","surface":"lock"}],"plugins":[{"id":"away-notice","state":"running","controls":[]}]}}
+  {"type":"snapshot","snapshot":{"status":{"version":"0.9.1","locked":false,"active_agents":1},"agents":[{"id":"claude-1","status":"running"}],"widgets":[{"id":"cpu","label":"CPU","value":"12%"}],"logs":[{"source":"veil","level":"info","message":"..."}],"channels":[{"namespace":"stage","key":"claude","value":{}}],"layouts":[{"id":"builtin:lock-default","surface":"lock"}],"plugins":[{"id":"away-notice","state":"running","controls":[]}]}}
   ```
 - `GET http://127.0.0.1:17420/api/v1/modules` (`veil module list`) · `GET /api/v1/panels` (`veil panel list`) — registered composable modules (`id`, `name`, `description`, `provider`) and unlocked **Panels** topology (Z-order `topmost|normal|bottom`, visibility `manual|always|on_activity`, per-module `ModuleScope`).
 - `GET http://127.0.0.1:17420/api/v1/layouts` · `GET /api/v1/plugins` — wrapped in `{"type":"layouts","layouts":[...],"active":{...}}` and `{"type":"plugins","plugins":[...]}`.
@@ -242,14 +242,12 @@ Add `entry` (a compiled `.exe`/binary, or script wrapper) and `permissions = ["b
 
 - **Locate, inspect & mutate config**: `veil config path` · `veil config show` · `veil config set <section.key> <value>` (schema-validated scalar update + automatic live reload) · `veil config reload` · `veil config export-theme obsidian|aurora|amber|daylight`
 - **Manage Lock Screen, Panels, layouts & modules**:
-  - `veil panel list|add|push|clear|show|hide|z-order|remove` — create and control multi-instance unlocked Panels (`add` persists to `config.toml`; `push` creates a runtime-only temporary countdown panel with automatic top-bar TTL & `×` dismiss button; `clear` dismisses all temporary panels without touching user panels). Supports orthogonal `base_z` (`topmost`|`normal`|`bottom`), `visibility` (`manual`|`always`|`on_activity`), declarative `promote_on` triggers, and per-module `ModuleScope` filters (`--scope-namespace`, `--scope-key`, `--scope-agent-id`, `--scope-agent-source`, `--scope-agent-tag`, `--scope-widget`).
-  - `veil layout list` · `veil layout use lock <layout_id> [--role primary|secondary|all]`
-  - `veil module list [--json]` — list every registered composable module ID (`builtin:*` & `<plugin>:<id>`). Unknown module IDs in `config.toml` emit a warning on reload instead of failing silently.
-  - `veil plugin list|enable|disable|restart|grant|revoke|dir` (also shows each plugin's declarative GUI `controls` and opt-in `optional_permissions` grants) · `veil awake on|off` · `veil doctor`
-- **Screen Care & Active Display Wake (all displays — LCD/IPS/Mini-LED/OLED)**:
-  - **Auto-wake**: Publishing `custom/notice/owner` automatically lights the lock screen / display when `display.wake_on_owner_notice = true` (default). Agent `WaitingAttention`/`Failed` events auto-wake when `display.wake_on_agent_attention = true`.
-  - **Explicit wake (CLI)**: `veil display wake [--duration <secs>] [--reason "..."]` (alias: `veil screen wake`). Resets the Screen Care blackout timer (or wakes for `--duration` seconds) and signals OS display wake for hardware-sleeping monitors. Strictly display-only — never unlocks.
-  - **Explicit wake (HTTP / Plugins)**: `POST http://127.0.0.1:17420/api/v1/display/wake` (alias: `/api/v1/screen/wake`, body optional: `{"duration_secs": 120, "reason": "..."}`). Requires the dedicated `display.wake` plugin permission (not bundled in `bus.publish`), is bounded to `5..=300`s, and enforces a 60s kernel cooldown (returns `429 Too Many Requests` / `rate_limited` if called too frequently — do not retry in a loop).
+  - `veil panel list|add|push|clear|show|hide|z-order|remove` (`add` persists to `config.toml`; `push` creates a runtime-only temporary countdown panel with `×` dismiss; `clear` dismisses all temporary panels). Supports `base_z`, `visibility`, `promote_on`, and `ModuleScope` (`--scope-namespace`, `--scope-key`, `--scope-agent-id`, `--scope-agent-source`, `--scope-agent-tag`, `--scope-widget`).
+  - `veil layout list` · `veil layout use lock <layout_id> [--role primary|secondary|all]` · `veil module list [--json]`
+  - `veil plugin list|enable|disable|restart|grant|revoke|dir` · `veil awake on|off` · `veil doctor`
+- **Screen Care & Active Display Wake**:
+  - **Auto-wake**: `custom/notice/owner` wakes when `display.wake_on_owner_notice = true`; `WaitingAttention`/`Failed` wakes when `display.wake_on_agent_attention = true`.
+  - **Explicit wake**: `veil display wake [--duration <secs>] [--reason "..."]` or `POST /api/v1/display/wake` (`display.wake` permission, `5..=300`s, 60s cooldown → `429` on spam). Strictly display-only — never unlocks.
 - **Key `config.toml` sections**:
   - `[general]`: `headline`, `lock_hotkey`, `panels_hotkey`, `idle_auto_lock_secs`, `keep_awake_always`, `keep_awake_display`, `open_manager_on_start`, `launch_at_startup`.
   - `[display]`: `theme` (`obsidian`|`aurora`|`amber`|`daylight`), `show_seconds`, `opacity` (`0.6..=1.0`), **Screen Care**: `screen_care_mode` (`always_on`|`soft_blackout`), `blackout_after_mins`, `pulse_interval_mins`, `pulse_duration_secs`, `wake_on_agent_attention`, `wake_on_owner_notice`, `oled_pixel_shift`.

@@ -5,15 +5,9 @@
         "hooks": [
           {
             "type": "process",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
-              "--source",
-              "zcode",
-              "--title",
-              "ZCode"
-            ],
-            "timeoutMs": 3000
+            "command": "veil",
+            "args": ["hook", "--source", "zcode"],
+            "timeoutMs": 5000
           }
         ]
       }
@@ -23,15 +17,9 @@
         "hooks": [
           {
             "type": "process",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
-              "--source",
-              "zcode",
-              "--title",
-              "ZCode"
-            ],
-            "timeoutMs": 3000
+            "command": "veil",
+            "args": ["hook", "--source", "zcode"],
+            "timeoutMs": 5000
           }
         ]
       }
@@ -41,15 +29,9 @@
         "hooks": [
           {
             "type": "process",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
-              "--source",
-              "zcode",
-              "--title",
-              "ZCode"
-            ],
-            "timeoutMs": 3000
+            "command": "veil",
+            "args": ["hook", "--source", "zcode"],
+            "timeoutMs": 5000
           }
         ]
       }
@@ -59,15 +41,9 @@
         "hooks": [
           {
             "type": "process",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
-              "--source",
-              "zcode",
-              "--title",
-              "ZCode"
-            ],
-            "timeoutMs": 3000
+            "command": "veil",
+            "args": ["hook", "--source", "zcode"],
+            "timeoutMs": 5000
           }
         ]
       }
@@ -77,15 +53,9 @@
         "hooks": [
           {
             "type": "process",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
-              "--source",
-              "zcode",
-              "--title",
-              "ZCode"
-            ],
-            "timeoutMs": 3000
+            "command": "veil",
+            "args": ["hook", "--source", "zcode"],
+            "timeoutMs": 5000
           }
         ]
       }
@@ -95,15 +65,9 @@
         "hooks": [
           {
             "type": "process",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
-              "--source",
-              "zcode",
-              "--title",
-              "ZCode"
-            ],
-            "timeoutMs": 3000
+            "command": "veil",
+            "args": ["hook", "--source", "zcode"],
+            "timeoutMs": 5000
           }
         ]
       }
@@ -113,15 +77,9 @@
         "hooks": [
           {
             "type": "process",
-            "command": "node",
-            "args": [
-              "${CLAUDE_PLUGIN_ROOT}/hooks/veil-agent-hook.mjs",
-              "--source",
-              "zcode",
-              "--title",
-              "ZCode"
-            ],
-            "timeoutMs": 3000
+            "command": "veil",
+            "args": ["hook", "--source", "zcode"],
+            "timeoutMs": 5000
           }
         ]
       }
