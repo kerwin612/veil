@@ -62,19 +62,39 @@ function Stop-RunningVeil {
         -Force -ErrorAction SilentlyContinue
 }
 
+function Join-UserPathEntry {
+    param([string]$CurrentPath, [string]$Dir)
+    $entries = @()
+    if ($CurrentPath) {
+        $entries = @($CurrentPath -split ';' | Where-Object { $_ -and $_.Trim() -ne "" })
+    }
+    $normalized = $Dir.TrimEnd('\')
+    $exists = @($entries | Where-Object { $_.TrimEnd('\').Equals($normalized, [System.StringComparison]::OrdinalIgnoreCase) })
+    if ($exists.Count -gt 0) {
+        return [pscustomobject]@{ Changed = $false; Path = ($entries -join ';') }
+    }
+    $next = (@($entries) + $normalized) -join ';'
+    return [pscustomobject]@{ Changed = $true; Path = $next }
+}
+
+function Remove-UserPathEntry {
+    param([string]$CurrentPath, [string]$Dir)
+    if (-not $CurrentPath) { return "" }
+    $normalized = $Dir.TrimEnd('\')
+    $filtered = @($CurrentPath -split ';' | Where-Object {
+        $_ -and $_.Trim() -ne "" -and -not $_.TrimEnd('\').Equals($normalized, [System.StringComparison]::OrdinalIgnoreCase)
+    })
+    return ($filtered -join ';')
+}
+
 function Add-ToUserPath {
     param([string]$Dir)
     $current = [Environment]::GetEnvironmentVariable("Path", "User")
-    $entries = @()
-    if ($current) {
-        $entries = $current -split ';' | Where-Object { $_ -and $_.Trim() -ne "" }
-    }
     $normalized = $Dir.TrimEnd('\')
-    $exists = $entries | Where-Object { $_.TrimEnd('\').Equals($normalized, [System.StringComparison]::OrdinalIgnoreCase) }
-    if (-not $exists) {
-        $next = (($entries + $normalized) -join ';')
-        [Environment]::SetEnvironmentVariable("Path", $next, "User")
-        if (-not ($env:Path -split ';' | Where-Object { $_.TrimEnd('\').Equals($normalized, [System.StringComparison]::OrdinalIgnoreCase) })) {
+    $res = Join-UserPathEntry -CurrentPath $current -Dir $Dir
+    if ($res.Changed) {
+        [Environment]::SetEnvironmentVariable("Path", $res.Path, "User")
+        if (-not @($env:Path -split ';' | Where-Object { $_.TrimEnd('\').Equals($normalized, [System.StringComparison]::OrdinalIgnoreCase) }).Count) {
             $env:Path = "$normalized;$env:Path"
         }
         Write-Host "[OK] Added $normalized to user PATH" -ForegroundColor Green
@@ -87,11 +107,8 @@ function Remove-FromUserPath {
     param([string]$Dir)
     $current = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $current) { return }
-    $normalized = $Dir.TrimEnd('\')
-    $filtered = $current -split ';' | Where-Object {
-        $_ -and $_.Trim() -ne "" -and -not $_.TrimEnd('\').Equals($normalized, [System.StringComparison]::OrdinalIgnoreCase)
-    }
-    [Environment]::SetEnvironmentVariable("Path", ($filtered -join ';'), "User")
+    $next = Remove-UserPathEntry -CurrentPath $current -Dir $Dir
+    [Environment]::SetEnvironmentVariable("Path", $next, "User")
 }
 
 function New-StartMenuShortcut {
@@ -135,7 +152,7 @@ Remove-Item -Path '$UninstallRegPath' -Recurse -Force -ErrorAction SilentlyConti
 `$cur = [Environment]::GetEnvironmentVariable('Path', 'User')
 if (`$cur) {
     `$norm = '$TargetDir'.TrimEnd('\')
-    `$kept = (`$cur -split ';' | Where-Object { `$_ -and `$_.Trim() -ne '' -and -not `$_.TrimEnd('\').Equals(`$norm, [System.StringComparison]::OrdinalIgnoreCase) }) -join ';'
+    `$kept = (@(`$cur -split ';' | Where-Object { `$_ -and `$_.Trim() -ne '' -and -not `$_.TrimEnd('\').Equals(`$norm, [System.StringComparison]::OrdinalIgnoreCase) })) -join ';'
     [Environment]::SetEnvironmentVariable('Path', `$kept, 'User')
 }
 Start-Process -FilePath 'cmd.exe' -ArgumentList '/c ping 127.0.0.1 -n 2 >nul & rmdir /s /q "$TargetDir"' -WindowStyle Hidden

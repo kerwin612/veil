@@ -46,3 +46,31 @@ jobs:
 
       - name: Verify Agent-side integrations
         run: node integrations/test-hooks.mjs
+
+      - name: Verify Windows install.ps1 PATH handling
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $tokens = $null; $errors = $null
+          $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PWD\install.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) { throw "install.ps1 parse errors: $($errors -join '; ')" }
+          foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in @('Join-UserPathEntry','Remove-UserPathEntry') }, $true)) {
+            Invoke-Expression $fn.Extent.Text
+          }
+          $veil = 'C:\Users\dev\AppData\Local\Veil'
+          $winApps = 'C:\Users\dev\AppData\Local\Microsoft\WindowsApps'
+          $cases = @(
+            @{ In = ''; Exp = $veil; Changed = $true },
+            @{ In = $winApps; Exp = "$winApps;$veil"; Changed = $true },
+            @{ In = "$winApps;C:\tools"; Exp = "$winApps;C:\tools;$veil"; Changed = $true },
+            @{ In = "$winApps;$veil\"; Exp = "$winApps;$veil\"; Changed = $false }
+          )
+          foreach ($c in $cases) {
+            $r = Join-UserPathEntry -CurrentPath $c.In -Dir $veil
+            if ($r.Changed -ne $c.Changed -or $r.Path -ne $c.Exp) {
+              throw "Join-UserPathEntry failed for '$($c.In)': got Changed=$($r.Changed) Path='$($r.Path)', expected Changed=$($c.Changed) Path='$($c.Exp)'"
+            }
+          }
+          if ((Remove-UserPathEntry -CurrentPath "$winApps;$veil" -Dir $veil) -ne $winApps) { throw 'Remove 2->1 failed' }
+          if ((Remove-UserPathEntry -CurrentPath $veil -Dir $veil) -ne '') { throw 'Remove 1->0 failed' }
+          Write-Host '[OK] install.ps1 PATH tests passed (0, 1, 2+, idempotent, remove)'
