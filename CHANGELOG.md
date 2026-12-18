@@ -4,6 +4,17 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-18
+
+### Improved
+- **Password Change Verification & Show/Hide Eye Toggles (`crates/veil-ui/src/design.rs`, `manager.rs`, `daemon.rs`)**:
+  - Changing an already-configured Veil lock password in Control Center (`Security`) now requires verifying the **current lock password** (Argon2id) first; first-time password setup continues to ask only for New + Confirm Password. Terminal `veil passwd` remains available as the local recovery path.
+  - Added crisp vector **eye / eye-off** visibility toggle buttons inside the trailing edge of all password inputs (Control Center Current / New / Confirm password fields and the Remote Desktop Unlock dialog). Visibility automatically resets to masked on save, close, or unlock.
+
+### Fixed
+- **Windows `install.ps1` Single-Entry User `PATH` Corruption (`install.ps1`, `.github/workflows/ci.yml`, #19)**:
+  - Forced explicit `@(...)` array coercion in `Join-UserPathEntry` / `Remove-UserPathEntry` (and generated `uninstall.ps1`) so PowerShell single-item pipeline unrolling never concatenates `...\Microsoft\WindowsApps` and `...\Veil` without a `;` separator on fresh Windows installations. Added Windows CI regression tests covering `0`, `1`, `2+` PATH entries, idempotency, and removal.
+
 ## [0.9.2] - 2026-12-16
 
 ### Fixed
