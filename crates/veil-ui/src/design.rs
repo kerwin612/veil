@@ -2,9 +2,10 @@
 //! Provides unified typography, theme-aware color tokens, vector emblem, and styled
 //! interactive controls (buttons with hover/press, recessed inputs, slim toggles, thin scrollbars).
 
+use iced::alignment::{Horizontal, Vertical};
 use iced::widget::canvas::{self, Canvas, Frame, Geometry, Path};
 use iced::widget::{
-    Row, button, container, row, scrollable, slider, space, text, text_input, toggler,
+    Row, button, container, row, scrollable, slider, space, stack, text, text_input, toggler,
 };
 use iced::{
     Alignment, Border, Color, Element, Font, Length, Padding, Point, Rectangle, Renderer, Shadow,
@@ -703,6 +704,159 @@ pub fn styled_input<'a, M: Clone + 'a>(
         .into()
 }
 
+fn password_visibility_button<'a, M: Clone + 'a>(
+    pal: Palette,
+    visible: bool,
+    on_toggle: M,
+) -> Element<'a, M> {
+    let icon_color = if visible { pal.accent } else { pal.text_muted };
+    let hover_bg = if pal.is_light {
+        Color::from_rgba(0.0, 0.0, 0.0, 0.06)
+    } else {
+        Color::from_rgba(1.0, 1.0, 1.0, 0.08)
+    };
+    let btn = button(
+        container(eye_icon(icon_color, 16.0, visible))
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .align_x(Horizontal::Center)
+            .align_y(Vertical::Center),
+    )
+    .padding(0)
+    .style(move |_theme, status| button::Style {
+        background: match status {
+            button::Status::Hovered | button::Status::Pressed => Some(hover_bg.into()),
+            _ => None,
+        },
+        text_color: icon_color,
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 6.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    })
+    .on_press(on_toggle);
+
+    container(btn)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Horizontal::Right)
+        .align_y(Vertical::Center)
+        .padding(Padding {
+            top: 0.0,
+            right: 7.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
+        .into()
+}
+
+fn input_box_style(pal: Palette, status: text_input::Status) -> text_input::Style {
+    let (bg, border_col, border_w) = match status {
+        text_input::Status::Active => (pal.input_bg, pal.border_subtle, 1.0),
+        text_input::Status::Hovered => (
+            if pal.is_light {
+                darken(pal.input_bg, 0.02)
+            } else {
+                lighten(pal.input_bg, 0.02)
+            },
+            pal.border,
+            1.0,
+        ),
+        text_input::Status::Focused { .. } => (
+            if pal.is_light {
+                pal.surface
+            } else {
+                lighten(pal.input_bg, 0.03)
+            },
+            with_alpha(pal.accent, 0.85),
+            1.5,
+        ),
+        text_input::Status::Disabled => (with_alpha(pal.input_bg, 0.5), pal.border_subtle, 1.0),
+    };
+    text_input::Style {
+        background: bg.into(),
+        border: Border {
+            color: border_col,
+            width: border_w,
+            radius: 9.0.into(),
+        },
+        icon: pal.text_muted,
+        placeholder: pal.text_muted,
+        value: pal.text,
+        selection: with_alpha(pal.accent, 0.32),
+    }
+}
+
+/// Recessed password input with an integrated trailing show/hide eye toggle button.
+pub fn styled_password_input<'a, M: Clone + 'a>(
+    placeholder: &str,
+    value: &str,
+    pal: Palette,
+    visible: bool,
+    on_input: impl Fn(String) -> M + 'a,
+    on_toggle_visible: M,
+) -> Element<'a, M> {
+    let field = text_input(placeholder, value)
+        .secure(!visible)
+        .padding(Padding {
+            top: 10.0,
+            right: 38.0,
+            bottom: 10.0,
+            left: 14.0,
+        })
+        .size(13)
+        .font(FONT_MONO)
+        .width(Length::Fill)
+        .style(move |_theme, status| input_box_style(pal, status))
+        .on_input(on_input);
+
+    stack![
+        field,
+        password_visibility_button(pal, visible, on_toggle_visible)
+    ]
+    .width(Length::Fill)
+    .into()
+}
+
+/// Recessed password input with explicit focus ID, Enter-to-submit, and trailing eye toggle.
+#[allow(clippy::too_many_arguments)]
+pub fn styled_submit_password_input<'a, M: Clone + 'a>(
+    id: iced::widget::Id,
+    placeholder: &str,
+    value: &str,
+    pal: Palette,
+    visible: bool,
+    on_input: impl Fn(String) -> M + 'a,
+    on_submit: M,
+    on_toggle_visible: M,
+) -> Element<'a, M> {
+    let field = text_input(placeholder, value)
+        .id(id)
+        .secure(!visible)
+        .padding(Padding {
+            top: 10.0,
+            right: 38.0,
+            bottom: 10.0,
+            left: 14.0,
+        })
+        .size(13)
+        .font(FONT_MONO)
+        .width(Length::Fill)
+        .style(move |_theme, status| input_box_style(pal, status))
+        .on_input(on_input)
+        .on_submit(on_submit);
+
+    stack![
+        field,
+        password_visibility_button(pal, visible, on_toggle_visible)
+    ]
+    .width(Length::Fill)
+    .into()
+}
+
 /// Custom recessed dark text input with explicit focus ID and Enter-to-submit support.
 pub fn styled_submit_input<'a, M: Clone + 'a>(
     id: iced::widget::Id,
@@ -1020,6 +1174,69 @@ impl<M> canvas::Program<M> for CloseIconProgram {
             &Path::line(Point::new(w - pad, pad), Point::new(pad, h - pad)),
             stroke,
         );
+        vec![frame.into_geometry()]
+    }
+}
+
+/// Crisp vector eye / eye-off icon for password visibility toggles.
+/// When `visible` is `true` (plaintext shown), draws a diagonal slash indicating "click to hide".
+pub fn eye_icon<'a, M: 'a>(color: Color, size: f32, visible: bool) -> Element<'a, M> {
+    Canvas::new(EyeIconProgram { color, visible })
+        .width(Length::Fixed(size))
+        .height(Length::Fixed(size))
+        .into()
+}
+
+struct EyeIconProgram {
+    color: Color,
+    visible: bool,
+}
+
+impl<M> canvas::Program<M> for EyeIconProgram {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: iced::mouse::Cursor,
+    ) -> Vec<Geometry> {
+        let mut frame = Frame::new(renderer, bounds.size());
+        let w = bounds.width;
+        let h = bounds.height;
+        let cx = w * 0.5;
+        let cy = h * 0.5;
+        let left = Point::new(w * 0.12, cy);
+        let right = Point::new(w * 0.88, cy);
+        let stroke = canvas::Stroke::default()
+            .with_color(self.color)
+            .with_width(1.5)
+            .with_line_cap(canvas::LineCap::Round)
+            .with_line_join(canvas::LineJoin::Round);
+
+        let outline = Path::new(|b| {
+            b.move_to(left);
+            b.quadratic_curve_to(Point::new(cx, h * 0.14), right);
+            b.quadratic_curve_to(Point::new(cx, h * 0.86), left);
+        });
+        frame.stroke(&outline, stroke);
+
+        let pupil = Path::circle(Point::new(cx, cy), (w.min(h) * 0.15).max(1.8));
+        if self.visible {
+            frame.stroke(&pupil, stroke);
+            frame.stroke(
+                &Path::line(
+                    Point::new(w * 0.20, h * 0.80),
+                    Point::new(w * 0.80, h * 0.20),
+                ),
+                stroke,
+            );
+        } else {
+            frame.fill(&pupil, self.color);
+        }
+
         vec![frame.into_geometry()]
     }
 }

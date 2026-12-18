@@ -5,7 +5,7 @@
 use crate::design::{
     ButtonTone, FONT_BOLD, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, FONT_UI, Palette, badge,
     card, card_shadow, chip, close_icon, hairline, hotkey_keycaps, lighten, mix, permission_chip,
-    setting_row, status_dot, styled_button, styled_input, styled_scrollable,
+    setting_row, status_dot, styled_button, styled_input, styled_password_input, styled_scrollable,
     styled_scrollable_with_id, styled_slider, styled_toggler, to_color, veil_logo, with_alpha,
 };
 use chrono::Local;
@@ -185,8 +185,12 @@ pub enum ManagerAction {
     ToggleKeepAwake(bool),
     ToggleWatchdogFallback(bool),
     ToggleSecureDesktopFallback(bool),
+    PasswordCurrentChanged(String),
     PasswordInputChanged(String),
     PasswordConfirmChanged(String),
+    ToggleShowCurrentPassword,
+    ToggleShowNewPassword,
+    ToggleShowConfirmPassword,
     SavePassword,
     LockHotkeyChanged(String),
     PanelsHotkeyChanged(String),
@@ -236,8 +240,12 @@ pub struct ManagerFormState {
     pub panel_title_input: String,
     pub panel_hotkey_input: String,
     pub expanded_panel_module_scope: Option<usize>,
+    pub password_current: String,
     pub password_input: String,
     pub password_confirm: String,
+    pub show_password_current: bool,
+    pub show_password_input: bool,
+    pub show_password_confirm: bool,
     pub lock_hotkey_input: String,
     pub panels_hotkey_input: String,
     pub headline_input: String,
@@ -278,8 +286,12 @@ impl ManagerFormState {
                 .and_then(|p| p.hotkey.clone())
                 .unwrap_or_default(),
             expanded_panel_module_scope: None,
+            password_current: String::new(),
             password_input: String::new(),
             password_confirm: String::new(),
+            show_password_current: false,
+            show_password_input: false,
+            show_password_confirm: false,
             lock_hotkey_input: cfg.general.lock_hotkey.clone(),
             panels_hotkey_input: cfg.general.panels_hotkey.clone(),
             headline_input: cfg.general.headline.clone(),
@@ -3447,8 +3459,9 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     let security_lock_os = caps.ghost_capture_exclusion;
     let pass_set = data.config.security.password_hash.is_some();
     let pass_card: Element<'a, ManagerAction> = if security_lock_os {
-        card(
-            column![
+        let mut pass_col = Column::new()
+            .spacing(12)
+            .push(
                 row![
                     text("UNLOCK PASSWORD · ARGON2ID")
                         .size(11)
@@ -3461,45 +3474,69 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                     ),
                 ]
                 .align_y(Alignment::Center),
-                space().height(6),
+            )
+            .push(space().height(6));
+
+        if pass_set {
+            pass_col = pass_col.push(styled_password_input(
+                "Enter current lock password",
+                &data.form.password_current,
+                pal,
+                data.form.show_password_current,
+                ManagerAction::PasswordCurrentChanged,
+                ManagerAction::ToggleShowCurrentPassword,
+            ));
+        }
+
+        pass_col = pass_col
+            .push(
                 row![
-                    styled_input(
+                    styled_password_input(
                         "Enter new lock password",
                         &data.form.password_input,
                         pal,
-                        true,
+                        data.form.show_password_input,
                         ManagerAction::PasswordInputChanged,
+                        ManagerAction::ToggleShowNewPassword,
                     ),
-                    styled_input(
-                        "Confirm password",
+                    styled_password_input(
+                        "Confirm new password",
                         &data.form.password_confirm,
                         pal,
-                        true,
+                        data.form.show_password_confirm,
                         ManagerAction::PasswordConfirmChanged,
+                        ManagerAction::ToggleShowConfirmPassword,
                     ),
                 ]
                 .spacing(12)
                 .width(Length::Fill),
+            )
+            .push(
                 row![
                     styled_button(
-                        "Save Password",
+                        if pass_set {
+                            "Update Password"
+                        } else {
+                            "Set Password"
+                        },
                         ButtonTone::Primary,
                         pal,
                         ManagerAction::SavePassword
                     ),
-                    text("Stored locally as an Argon2id salted hash. Plugins can never read it.")
-                        .size(12)
-                        .color(pal.text_muted)
-                        .width(Length::Fill),
+                    text(if pass_set {
+                        "Stored locally as an Argon2id hash. Forgot it? Reset via `veil passwd` in terminal."
+                    } else {
+                        "Stored locally as an Argon2id salted hash. Plugins can never read it."
+                    })
+                    .size(12)
+                    .color(pal.text_muted)
+                    .width(Length::Fill),
                 ]
                 .spacing(12)
                 .align_y(Alignment::Center),
-            ]
-            .spacing(12)
-            .into(),
-            pal,
-            18.0,
-        )
+            );
+
+        card(pass_col.into(), pal, 18.0)
     } else {
         card(
             column![

@@ -6,7 +6,8 @@
 
 use crate::design::{
     ButtonTone, FONT_BOLD, FONT_SEMIBOLD, Palette, badge, build_app_icon_rgba, close_icon,
-    hairline, status_dot, styled_button, styled_submit_input, to_color, veil_logo, with_alpha,
+    hairline, status_dot, styled_button, styled_submit_password_input, to_color, veil_logo,
+    with_alpha,
 };
 use crate::manager::{
     LockMonitorTarget, ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, ScopeField,
@@ -37,7 +38,7 @@ use tracing::{error, info, warn};
 use veil_core::{
     AuthGate, CaptureOutput, HubEvent, MonitorLockConfig, ScreenCareMode, StateHub,
     SurfaceModuleConfig, UnlockIntent, UnlockVerdict, VeilConfig, VeilTheme, WakeSource,
-    default_lock_modules, default_lock_secondary_modules, hash_password,
+    default_lock_modules, default_lock_secondary_modules, hash_password, verify_password,
 };
 use veil_platform::{
     AppWindowTheme, InputGateGuard, MonitorRect, PermissionKind, PhysicalKeyEvent, PlatformBackend,
@@ -88,6 +89,7 @@ enum Message {
     Manager(ManagerAction),
     SurfaceUi(SurfaceUiEvent),
     RemoteUnlockInputChanged(String),
+    ToggleRemoteUnlockShowPassword,
     SubmitRemoteUnlock,
     CloseRemoteUnlock,
     DragSurfaceWindow(window::Id),
@@ -183,6 +185,7 @@ struct VeilDaemon {
     feedback: String,
     feedback_is_error: bool,
     remote_unlock_input: String,
+    remote_unlock_show_password: bool,
     remote_unlock_feedback: String,
     remote_unlock_is_error: bool,
     remote_unlock_intent: UnlockIntent,
@@ -368,6 +371,7 @@ impl VeilDaemon {
             feedback: "Ready".into(),
             feedback_is_error: false,
             remote_unlock_input: String::new(),
+            remote_unlock_show_password: false,
             remote_unlock_feedback: String::new(),
             remote_unlock_is_error: false,
             remote_unlock_intent: UnlockIntent::UnlockOnly,
@@ -728,6 +732,10 @@ impl VeilDaemon {
             }
             Message::RemoteUnlockInputChanged(s) => {
                 self.remote_unlock_input = s;
+                Task::none()
+            }
+            Message::ToggleRemoteUnlockShowPassword => {
+                self.remote_unlock_show_password = !self.remote_unlock_show_password;
                 Task::none()
             }
             Message::SubmitRemoteUnlock => {
@@ -2231,6 +2239,10 @@ impl VeilDaemon {
                 let _ = self.config.save(&self.config_path);
                 Task::none()
             }
+            ManagerAction::PasswordCurrentChanged(s) => {
+                self.manager_form.password_current = s;
+                Task::none()
+            }
             ManagerAction::PasswordInputChanged(s) => {
                 self.manager_form.password_input = s;
                 Task::none()
@@ -2239,23 +2251,41 @@ impl VeilDaemon {
                 self.manager_form.password_confirm = s;
                 Task::none()
             }
+            ManagerAction::ToggleShowCurrentPassword => {
+                self.manager_form.show_password_current = !self.manager_form.show_password_current;
+                Task::none()
+            }
+            ManagerAction::ToggleShowNewPassword => {
+                self.manager_form.show_password_input = !self.manager_form.show_password_input;
+                Task::none()
+            }
+            ManagerAction::ToggleShowConfirmPassword => {
+                self.manager_form.show_password_confirm = !self.manager_form.show_password_confirm;
+                Task::none()
+            }
             ManagerAction::SavePassword => {
+                let current = self.manager_form.password_current.clone();
                 let p1 = self.manager_form.password_input.clone();
                 let p2 = self.manager_form.password_confirm.clone();
-                if p1.is_empty() {
-                    self.manager_form.notice = Some(("Password cannot be empty".into(), true));
-                    return Task::none();
-                }
-                if p1 != p2 {
-                    self.manager_form.notice = Some(("Passwords do not match".into(), true));
+                if let Err(msg) = validate_password_update(
+                    self.config.security.password_hash.as_deref(),
+                    &current,
+                    &p1,
+                    &p2,
+                ) {
+                    self.manager_form.notice = Some((msg.into(), true));
                     return Task::none();
                 }
                 match hash_password(&p1) {
                     Ok(hash) => {
                         self.config.security.password_hash = Some(hash);
                         let _ = self.config.save(&self.config_path);
+                        self.manager_form.password_current.clear();
                         self.manager_form.password_input.clear();
                         self.manager_form.password_confirm.clear();
+                        self.manager_form.show_password_current = false;
+                        self.manager_form.show_password_input = false;
+                        self.manager_form.show_password_confirm = false;
                         self.manager_form.notice = Some((
                             "Lock password saved (Argon2id hashed in config.toml)".into(),
                             false,
@@ -4610,6 +4640,7 @@ impl VeilDaemon {
         self.timed_wake_until = None;
         self.password_buf.clear();
         self.remote_unlock_input.clear();
+        self.remote_unlock_show_password = false;
         self.remote_unlock_feedback.clear();
         self.remote_unlock_is_error = false;
         self.remote_unlock_intent = UnlockIntent::UnlockOnly;
@@ -4680,6 +4711,7 @@ impl VeilDaemon {
         self.backend.activate_app();
         self.remote_unlock_intent = intent;
         self.remote_unlock_input.clear();
+        self.remote_unlock_show_password = false;
         self.remote_unlock_is_error = false;
         let prompt_msg = match intent {
             UnlockIntent::UnlockOnly => "Enter your password to unlock this workspace.",
@@ -4753,6 +4785,7 @@ impl VeilDaemon {
 
     fn close_remote_unlock_windows(&mut self) -> Task<Message> {
         self.remote_unlock_input.clear();
+        self.remote_unlock_show_password = false;
         self.remote_unlock_is_error = false;
         let ids: Vec<window::Id> = self
             .windows
@@ -4804,14 +4837,15 @@ impl VeilDaemon {
             pal.text_secondary
         };
 
-        let input = styled_submit_input(
+        let input = styled_submit_password_input(
             remote_unlock_input_id(),
             "Enter unlock password...",
             &self.remote_unlock_input,
             pal,
-            true,
+            self.remote_unlock_show_password,
             Message::RemoteUnlockInputChanged,
             Message::SubmitRemoteUnlock,
+            Message::ToggleRemoteUnlockShowPassword,
         );
 
         let actions = row![
@@ -5775,6 +5809,32 @@ fn select_physical_lock_monitors(
     physical
 }
 
+/// Validate a GUI password setup or change request:
+/// - If a password hash already exists, the current password must be provided and verified.
+/// - The new password must be non-empty and match the confirmation input.
+fn validate_password_update(
+    existing_hash: Option<&str>,
+    current: &str,
+    new_pass: &str,
+    confirm: &str,
+) -> Result<(), &'static str> {
+    if let Some(hash) = existing_hash {
+        if current.is_empty() {
+            return Err("Current password is required to change your lock password");
+        }
+        if !verify_password(current, hash) {
+            return Err("Current password is incorrect");
+        }
+    }
+    if new_pass.is_empty() {
+        return Err("New password cannot be empty");
+    }
+    if new_pass != confirm {
+        return Err("New passwords do not match");
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6095,5 +6155,28 @@ mod tests {
         assert_eq!(attached.len(), 1);
         assert_eq!(attached[0].name, "DISPLAY-1");
         assert!(attached[0].is_primary);
+    }
+
+    #[test]
+    fn validate_password_update_requires_current_password_when_already_configured() {
+        // First-time setup (no existing hash): no current password needed.
+        assert!(validate_password_update(None, "", "", "").is_err());
+        assert!(validate_password_update(None, "", "secret1", "secret2").is_err());
+        assert!(validate_password_update(None, "", "secret1", "secret1").is_ok());
+
+        // Existing password configured: must supply valid current password first.
+        let existing = hash_password("old-pass").expect("hash");
+        assert!(validate_password_update(Some(&existing), "", "new-pass", "new-pass").is_err());
+        assert!(
+            validate_password_update(Some(&existing), "wrong-pass", "new-pass", "new-pass")
+                .is_err()
+        );
+        assert!(
+            validate_password_update(Some(&existing), "old-pass", "new-pass", "mismatch").is_err()
+        );
+        assert!(validate_password_update(Some(&existing), "old-pass", "", "").is_err());
+        assert!(
+            validate_password_update(Some(&existing), "old-pass", "new-pass", "new-pass").is_ok()
+        );
     }
 }
