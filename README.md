@@ -5,180 +5,191 @@
 <h1 align="center">Veil</h1>
 
 <p align="center">
-  <strong>A pure-Rust Ghost Lock Screen, Multi-Instance Panel Runtime, and AI Agent Command Center for Windows, macOS, and Ubuntu Linux</strong><br/>
-  <em>Keep Claude Code, Codex CLI, Cursor, Gemini CLI, Kimi Code, ZCode, and Computer-Use Agents running uninterrupted behind a live GPU lock screen — while your Remote Desktop &amp; CUA stay 100% unobstructed on Windows (DWM Ghost) and macOS (Virtual-Display Ghost).</em>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <strong>Ghost Lock Screen &amp; AI-Programmable Live Desktop Stage for Windows, macOS, and Ubuntu Linux</strong><br/>
+  <em>Lock your physical screen while keeping Remote Desktop &amp; AI agents running unobstructed — and turn your Lock Screen and Desktop into an open, plugin-driven playground where humans and AI agents actually interact.</em>
 </p>
 
 <p align="center">
   <img src="assets/showcase/lock-demo.gif" alt="Veil Live Lock Screen Demo — AI Agents, Away Notice Board, Agent Live Stage, Busy Coder Pet, and Event-Driven Cat Paw Overlay" width="900" />
   <br/>
   <sub>
-    <strong>Live Lock Screen in action:</strong> AI Agent Fleet climbing in real time · Owner posts an Away Notice · Computer-Use Agent triggers <code>ATTENTION</code> · Busy Coder pixel pet reacts live · Zero-code <code>cat-paw:roamer</code> spatial overlay glides across cards, perches on the exterior border without covering content, and celebrates <code>50/50 TESTS PASSED</code>.
+    <strong>Live Lock Screen in action:</strong> AI agents streaming real-time progress · Human Away Notice Board · Instant <code>ATTENTION</code> alert · Pixel programmer pet reacting to live AI states · Roaming cat paw gliding across card borders to tap notices and celebrate <code>50/50 TESTS PASSED</code>.
   </sub>
 </p>
 
 ---
 
-## Visual Showcase — Two Core Primitives: Lock Screen & Multi-Instance Panels
+## What Is Veil?
 
-Veil runs two orthogonal native GPU (`iced 0.14` + `wgpu`) surface primitives from one microkernel and one live State Bus — a hardened **Lock Screen** and unlimited multi-instance **Panels** (each independently configuring Z-order `Topmost | Normal | Bottom`, visibility `Manual | Always | Auto on Activity`, declarative auto-promotion, and per-module `ModuleScope` routing):
+Veil starts by solving a daily pain point of the AI era — and then opens up an entire creative playground on top of it:
+
+- **🕵️ Ghost Lock Screen ("Physical Veil, Remote & AI Pass-Through")**
+  Step away from your desk or remote-control your office machine from home (Sunlogin / ToDesk / UU Remote / RDP) without broadcasting your screen to passersby. Veil veils your physical monitor(s) and locks physical keyboard & mouse behind an Argon2id password + dual-process watchdog — while your **Remote Desktop and Computer-Use Agents see straight through to your real desktop, 100% unobstructed** (Windows & macOS).
+- **💬 Shared Human + AI Away Notice Board**
+  Leave a large-print note on your Lock Screen via Control Center GUI (*"Out for lunch, back at 13:00"* — even waking a dimmed screen automatically), while your AI agents append their own live status notes in separate slots without ever overwriting yours.
+- **📌 Persistent Panels (Topmost, Normal, or Desktop-Bottom with Auto-Float)**
+  Pin as many floating or desktop-bottom boards as you want while you work. Keep a calm status/notice panel quietly **behind your normal windows** (`Bottom` layer) so it never gets in your way — the moment an AI needs approval or hits an error, it **automatically floats to Topmost** to catch your eye, then sinks back once resolved.
+- **⏱️ One-Shot Ephemeral Countdown Popups**
+  When a long autonomous task finishes or an agent needs your decision, it can push a temporary countdown popup (`veil panel push --ttl 60`) with a live header timer and a one-click `×` dismiss button. High-signal, zero clutter, never pollutes your saved config.
+- **🐾 Living Human–Agent Interaction**
+  Not a cold log viewer. The bundled pixel programmer pet (`busy-coder`) codes, panics with a red `!`, and celebrates based on your agents' **real** states (and reacts to your clicks); the roaming cat paw (`cat-paw:roamer`) patrols card borders and darts to tap new notices and alerts with ripples and bubbles; agents can push live sparklines, terminal streams, and custom interactive cards right onto your screen.
+- **🧩 Deeply Plugin-Driven & Infinitely Customizable — Even by Your AI**
+  Zero-code TOML themes, N-monitor independent layouts, composable modules, 60fps spatial overlays, and multi-language plugins (Rust, Python, Node, Go). Better yet, Veil ships a complete **`SKILL.md` playbook** so you can simply tell Claude, Codex, Antigravity, or Cursor *"build me a live GPU + deploy ticker panel"* and watch your AI build, render, screenshot-verify, and install it on the spot.
+
+---
+
+## Visual Showcase
 
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="assets/showcase/lock-modular.png" alt="Modular Lock Screen with Cat Paw Roamer and Busy Coder" width="100%" />
+      <img src="assets/showcase/lock-modular.png" alt="Modular Lock Screen with Away Notice Board, Busy Coder, and Cat Paw Roamer" width="100%" />
       <br/>
-      <strong>Lock Surface — Modular Bento + Spatial Overlays</strong><br/>
-      <sub>Mix built-in &amp; plugin modules (<code>builtin:agents</code>, <code>away-notice:banner</code>, <code>builtin:stage</code>, <code>busy-coder:stage</code>) with 60fps <code>[[overlays]]</code> perched cleanly on card borders.</sub>
+      <strong>Ghost Lock Screen — Modular Bento + Living Companions</strong><br/>
+      <sub>Mix AI agent cards, Away Notice Board, Live Stage spotlights, and pixel pets — with a 60fps cat paw perched cleanly on card borders without covering text.</sub>
     </td>
     <td width="50%" align="center" valign="top">
       <img src="assets/showcase/lock-cyber-stage.png" alt="Cyber Stage Full-Screen Lock Preset" width="100%" />
       <br/>
-      <strong>Lock Surface — <code>cyber-stage:lock</code> Preset</strong><br/>
-      <sub>Zero-code declarative cyberpunk command center with glowing neon sparklines, <code>LIVE AGENT CONSOLE</code>, Agent Live Stage, and scrolling marquee ticker.</sub>
+      <strong>Full-Screen Custom Presets (<code>cyber-stage:lock</code>)</strong><br/>
+      <sub>Zero-code declarative cyberpunk command center with glowing neon sparklines, live agent console, stage spotlights, and a scrolling marquee ticker.</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center" valign="top">
-      <img src="assets/showcase/panel-scoped-agents.png" alt="Scoped Topmost Panel (CLAUDE LIVE)" width="320" />
+      <img src="assets/showcase/panel-scoped-agents.png" alt="Scoped Topmost Floating Panel" width="320" />
       <br/>
-      <strong>Panel (Topmost Layer) — Scoped Agent &amp; Pixel Pet</strong><br/>
-      <sub>Multi-instance floating Panel with per-module <code>ModuleScope</code> filtering (<code>claude-*,cua-*</code> agents + <code>gpu-*</code> widgets), live opacity, free drag/resize edit mode, and 8 FPS pixel pet.</sub>
+      <strong>Persistent Topmost Panel — Scoped to Specific Agents</strong><br/>
+      <sub>Dedicated floating HUD filtered to just your chosen agents and metrics, with adjustable glass opacity, click-through mode, free drag/resize, and live pixel pet.</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <img src="assets/showcase/panel-notice-board.png" alt="Bottom-Layer Ambient Panel (NOTICE & FLEET)" width="320" />
+      <img src="assets/showcase/panel-notice-board.png" alt="Desktop-Bottom Ambient Panel with Auto-Promote" width="320" />
       <br/>
-      <strong>Panel (Bottom Layer) — Ambient Board with Auto-Promote</strong><br/>
-      <sub>Pinned quietly behind normal windows (<code>HWND_BOTTOM</code>, zero Explorer hacks) — and automatically floats to <code>Topmost</code> when an Agent needs attention, then sinks back once resolved.</sub>
+      <strong>Desktop-Bottom Ambient Panel — Auto-Floats on Alerts</strong><br/>
+      <sub>Stays quietly behind your active windows while you work, then floats to the front without stealing focus whenever an agent needs approval or fails.</sub>
     </td>
   </tr>
 </table>
 
-Veil started as a Ghost-Overlay lock screen that keeps CLI, GUI, and Computer-Use AI agents running uninterrupted while hiding your desktop — and evolved into a clean **Microkernel + 2-Primitive Runtime (`Lock Screen` + Multi-Instance `Panels`)** with composable scoped modules (`ModuleScope`), full-screen spatial overlays (`[[overlays]]`), open live card geometry (`GET /api/v1/geometry`), opt-in capability grants (`optional_permissions`), a unified plugin SDK (`veil-sdk`), and official push integrations for Claude Code, Gemini CLI, Cursor, OpenCode, and Codex CLI.
+---
+
+## Open Atomic Primitives — What Can You (and Your AI) Build?
+
+Veil isn't a closed set of hardcoded widgets. Every feature you see above is built on **open, composable atomic capabilities** that plugins, scripts, CLI tools, and AI agents can freely combine and chain together:
+
+| Atomic Capability | What It Unlocks | Example Ideas |
+| :--- | :--- | :--- |
+| **Shared Live State Bus** (`std/*` + any `custom/<ns>/<key>`) | Any plugin, script, or AI can publish & subscribe to arbitrary typed channels with TTLs and optional persistence. | Stock/crypto PnL ticker, CI pipeline status, Pomodoro timer, smart-home sensors, cross-plugin event choreography. |
+| **Zero-Code Declarative Surfaces** (`[[layouts]]`, `[[modules]]`) | Define entire full-screen presets or reusable Bento modules in pure TOML — hot-reloaded live, independent per monitor (`1..N`). | Portrait side-monitor AI cockpit, minimalist clock + notice board on monitor 2, custom studio dashboard. |
+| **Zero-Code Native GUI Controls** (`[[controls]]`) | Any plugin can declare text fields, toggles, and number inputs in `plugin.toml` — Veil renders a native Control Center form automatically. | `away-notice` gives humans a full GUI notice editor with **zero lines of compiled code**. |
+| **Dynamic Agent-Authored UI Cards** (`custom/stage/*` JSON AST) | AI agents can compose live cards on the fly using `Sparkline`, `ProgressBar`, `Carousel`, `TerminalFeed`, `Ticker`, `Badge`, and flex layouts. | Benchmark latency charts, test-suite pass/fail spotlights, multi-step deployment progress cards. |
+| **GPU `PixelCanvas` + `ActionButton`** (Executable Plugins) | Any language (Rust `veil-sdk`, Python, Node, Go) over stdin/stdout NDJSON can stream 8–60fps pixel art and receive user click events (`ui_action`). | Interactive desk pets (`busy-coder`), mini-games on your panel, clickable quick-action buttons. |
+| **Spatial Overlays + Live Card Geometry** (`[[overlays]]` + `veil geometry`) | Veil exposes the real-time bounding boxes of every rendered card so 60fps overlays can patrol borders, perch on alerts, emit ripples & speech bubbles, or follow your cursor. | Mascots that react when tests pass, pets that dart over to tap an `ATTENTION` card, cursor companions invisible to RDP. |
+| **Persistent & Ephemeral Panels** (`veil panel add \| push \| z-order`) | Orchestrate long-lived Topmost/Bottom panels (with `promote_on` rules and `ModuleScope` filtering) OR push 45–90s one-shot countdown popups (`veil panel push`). | Auto-floating approval monitor, temporary build-complete toast with live countdown & `×` dismiss. |
+| **Display Wake & Visual Self-Verification** (`veil display wake`, `veil capture`) | Rate-limited screen wake (never unlocks) + synchronous GPU framebuffer screenshot capture (`--no-clipboard`). | **Closed-loop AI UI creation**: your AI edits a layout/plugin, captures a live screenshot, visually inspects its own result, and iterates! |
+
+### Cross-Plugin & Human–Agent Linkages in Action
+Because every primitive talks through the same Bus, capabilities compose naturally with zero glue code:
+- **Human → Screen**: You type a message in *Control Center → Away Notice Board* → `custom/notice/owner` updates → Display auto-wakes → `cat-paw:roamer` darts over to tap the new notice with a ripple.
+- **AI → Human (Unlocked)**: A 20-minute Claude Code refactor finishes or hits a permission prompt → native `veil hook` updates `std/agents` + `custom/stage` → your Desktop-Bottom panel auto-floats to Topmost (or the agent pushes a 60s countdown popup via `veil panel push`) → `busy-coder` jumps with a red `!` → you click `×` or approve, and everything settles back down.
+- **AI → Custom Plugin**: You tell your AI agent *"create a Python plugin that shows my GitHub PR reviews and lets me click a refresh button"* → guided by `SKILL.md`, the agent writes `plugin.toml` + script, reloads Veil, runs `veil capture panel` to verify the rendering, and hands you a working native plugin.
+
+> **Safe by Design:** Openness never compromises security. Plugins and HTTP clients run with least-privilege permissions (`bus.publish`, `bus.subscribe`, `layout.provide`, `display.wake`, plus explicit user-granted `panel.control` / `panel.manage`). Privileged kernel operations (`unlock`, `lock`, `shutdown`, password management, raw keystrokes, `custom/notice/owner` overwrite) are strictly enforced and blocked by the kernel.
 
 ---
 
-## Installation & Quick Start
+## 30-Second Quick Start
 
-### Option A — One-Line macOS & Ubuntu Linux Install (Recommended)
+### 1. Install Veil
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash
-```
-
-- **macOS 12+ (Apple Silicon `arm64` & Intel `x86_64`, verified on macOS 15 Sequoia & macOS 26 Tahoe)**: Downloads the SHA-256 verified release tarball, installs native `/Applications/Veil.app` (with bundled `plugins/` & `integrations/`), and creates `/usr/local/bin/veil` (or `~/.local/bin/veil`).
-  - *Ghost Lock setup*: grant **Accessibility** & **Input Monitoring** to `Veil.app` in **System Settings → Privacy & Security** (Control Center has one-click Grant buttons) to enable **Virtual-Display Ghost Lock** (physical monitor veiled above Menu Bar & Dock, physical HID blocked, Remote Desktop & Computer-Use Agents run unobstructed on a resolution-matched Virtual Main Display). `Lock OS + Keep Agents Awake` and Panels work immediately with zero permissions.
-- **Ubuntu Linux 22.04 / 24.04+ (`x86_64`, X11 & Wayland)**: Installs into `~/.local/share/veil`, symlinks `~/.local/bin/veil`, and registers `~/.local/share/applications/veil.desktop`. **Zero input-grab hooks required.**
-- **WSL2 (Linux guests on Windows)**: Running `install.sh` inside WSL2 automatically defaults to `--cli-only`, installing the **native Linux `veil` CLI** into `~/.local/bin/veil` (and removing any legacy `veil.exe` symlink). Native Linux `veil hook` writes atomic JSON batches directly to the Windows daemon's `inbox/` directory with zero WSL Interop process spawns. Pass `--full` instead to run the full Linux GUI under WSLg.
-- **Windows 10 (20H1 / build 19041+) & Windows 11 (`x86_64`)**: See Option B below (zero admin rights required).
-- Run `curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash -s -- --uninstall` anytime to remove cleanly (user config in `~/.config/veil` or `~/Library/Application Support/io.veil-rs.veil` is preserved).
-
-### Option B — One-Line Windows Install (Recommended, Zero Admin)
-
+**Windows 10 (20H1+) & Windows 11 (`x86_64`, zero admin):**
 ```powershell
 irm https://raw.githubusercontent.com/kerwin612/veil/main/install.ps1 | iex
 ```
 
-Downloads the latest verified GitHub Release (`SHA256SUMS.txt` checked), installs into `%LOCALAPPDATA%\Veil`, adds `veil` to your user `PATH`, registers in Windows Installed Apps (zero admin), and creates a Start Menu shortcut. Run `.\install.ps1 -Uninstall` anytime to remove cleanly (user config & third-party plugins in `%APPDATA%\veil-rs\veil` are preserved).
+**macOS 12+ (`arm64` & `x86_64`), Ubuntu Linux 22.04/24.04+ (`x86_64`), & WSL2:**
+```bash
+curl -fsSL https://raw.githubusercontent.com/kerwin612/veil/main/install.sh | bash
+```
+- **WSL2 Note**: Running `install.sh` inside WSL2 automatically defaults to `--cli-only`, installing the **native Linux `veil` CLI** into `~/.local/bin/veil` (and removing any legacy `veil.exe` symlink). Native Linux `veil hook` writes atomic JSON batches directly to the Windows daemon's `inbox/` with zero WSL Interop spawns. Pass `--full` if you want the full Linux GUI under WSLg.
+- **Offline / Proxy / Portable**: Download archives directly from [GitHub Releases](https://github.com/kerwin612/veil/releases), or pass `-ZipPath` to `install.ps1` / `--tarball` to `install.sh`.
 
-> **Offline / Proxy / Restricted CDN install:** If you downloaded the release archive manually, pass `-ZipPath` to `install.ps1` (Windows) or `--archive ./veil-....tar.gz` to `install.sh` (macOS / Ubuntu).
+### 2. Connect Your AI Coding Agents (1-Line Self-Install)
 
-### Option C — Portable Bundles (Zero-Install)
+Veil natively integrates with **12+ AI coding agents** — **Antigravity (`agy` / IDE), Claude Code, Codex CLI, Cursor, Gemini CLI, OpenCode, MiniMax Code (`mcode`), Kimi Code, ZCode, WorkBuddy / CodeBuddy, Qoder, Qwen Code, and Trae** — all using native `veil hook --source <agent>` (**zero Node.js runtime, no open HTTP port, fail-open**, plus full WSL2 atomic Inbox support).
 
-Download the archive for your OS from [GitHub Releases](https://github.com/kerwin612/veil/releases):
-- `veil-vX.Y.Z-windows-x86_64.zip` — extract and launch `veil.exe`
-- `veil-vX.Y.Z-macos-arm64.tar.gz` / `veil-vX.Y.Z-macos-x86_64.tar.gz` — drag `Veil.app` into `/Applications`
-- `veil-vX.Y.Z-linux-x86_64.tar.gz` — extract and run `./veil`
-
-Every official plugin lives in its own self-contained `plugins/<id>/` folder (same format as community plugins — drag in to install, delete to remove):
+Just paste **one prompt** into your coding agent (see [all agent prompts in `INSTALL_PROMPTS.md`](integrations/INSTALL_PROMPTS.md)):
 
 ```text
-Veil/
-├── veil.exe                        # Microkernel runtime + Control Center + Lock & Panels GPU engine
-├── plugins/                        # Self-contained official plugins (standard plugin.toml + isolated .exe)
-│   ├── agent-radar/                # Native Windows + WSL2 process scanner
-│   ├── http-gateway/               # Isolated loopback HTTP/1.1 bridge (127.0.0.1:17420)
-│   ├── system-metrics/             # Host CPU / RAM / Disk telemetry
-│   ├── busy-coder/                 # 8 FPS GPU PixelCanvas programmer pet
-│   ├── away-notice/                # Zero-code Away Notice Board + Control Center GUI form
-│   ├── cat-paw/                    # Zero-code spatial Lock overlays (`cursor` + `roamer`)
-│   ├── cyber-stage/                # Zero-code cyberpunk Lock Screen preset
-│   └── minimal-hud/                # Pure declarative TOML layouts
-└── integrations/                   # Official Agent-side push hooks (Claude Code, Codex, Gemini, Cursor, OpenCode)
+Install Veil from the latest GitHub release of `kerwin612/veil` (using `install.ps1` on Windows, or `install.sh` on macOS/Linux/WSL2 — on WSL2 it automatically installs the native Linux `veil` CLI via `--cli-only`; NEVER symlink `veil.exe` inside WSL2), run `node <veil-dir>/integrations/install.mjs --agent all` to auto-configure native `veil hook` live telemetry AND the complete `veil` Skill for every supported coding agent on this machine, ensure Veil is running on the host OS, and verify `[OK] Connected`.
 ```
 
-### Option D — 1-Line Setup Inside Your AI Coding Agent (Windows, macOS & Linux/WSL2)
-
-Paste **one prompt** directly into **Claude Code** (or see prompts for [Gemini CLI, Cursor, OpenCode, and Codex CLI](integrations/INSTALL_PROMPTS.md)):
-
-```text
-Install Veil from the latest GitHub release of `kerwin612/veil` (using `install.ps1` on Windows, or `install.sh` on macOS/Linux/WSL2 — on WSL2 it automatically installs the native Linux `veil` CLI via `--cli-only`; NEVER symlink `veil.exe` inside WSL2), run `node <veil-dir>/integrations/install.mjs --agent claude-code` to install the official native `veil hook` telemetry hooks, ensure Veil is running on the host OS, and verify that `install.mjs` reports `[OK] Connected` so my Claude Code sessions stream live status (running / waiting for approval / done) to Veil.
+Or run manually from your terminal:
+```bash
+node integrations/install.mjs --agent all
 ```
-
-Your coding agent will automatically download Veil, wire its own official native `veil hook` integration safely (zero Node.js, no open port), and stream live tool calls, permission prompts (`WaitingAttention`), and turn completions (`Done`) directly onto your Veil Lock Screen and Panels — including seamlessly from **WSL2** via native Linux `veil` + atomic file Inbox (zero WSL Interop spawns).
 
 ---
 
-## Core Capabilities
+## Platform Support at a Glance
 
-### 1. Native Cross-Platform Capability Matrix
+Veil speaks directly to each OS's native windowing, power, tray, and input subsystems — staying honest about what each OS allows:
 
-Veil speaks directly to each OS's native windowing, power, tray, and input subsystems — never faking capabilities that a display server intentionally forbids:
-
-| Capability | Windows (Win32 + DWM — **Flagship**) | macOS (Virtual-Display Ghost Lock + AppKit + IOKit) | Ubuntu X11 (`x11rb` + D-Bus — **Zero-Permission**) | Ubuntu Wayland (`ksni` + systemd — **Zero-Permission**) |
-| :--- | :--- | :--- | :--- | :--- |
-| **OS Privacy Permissions Required** | None (zero admin) | Accessibility + Input Monitoring for Ghost Lock (none for Panels / `Lock OS + Keep Awake`) | **None** | **None** |
-| **Ghost Lock (Remote Desktop / Agent Unobstructed)** | **Full** (`WDA_EXCLUDEFROMCAPTURE` + `WH_KEYBOARD_LL`/`WH_MOUSE_LL` `INJECTED` split + Argon2id + Dual Watchdog + `Ctrl+Alt+Del` Escalation) | **Full via Virtual-Display Isolation** (resolution-matched `CGVirtualDisplay` Main Display for Remote Desktop & Agents; physical monitor veiled above Menu Bar & Dock; `kCGAnnotatedSessionEventTap` `pid==0` vs `pid!=0` split; Dual Watchdog -> `SACLockScreenImmediate`) | **Not supported by X11/PipeWire** | **Not supported by Wayland** |
-| **Full-Screen Surface** | **Ghost / Strict Lock Screen** (password-protected) | **Virtual-Display Ghost Lock** (password-protected; remote always unobstructed) + **`Lock OS + Keep Agents Awake`** | **Ambient Status Display** (instant `Esc` or HUD exit) | **Ambient Status Display** (native compositor fullscreen; instant `Esc` or HUD exit) |
-| **One-Click Native OS Lock + Keep Agents Awake** | Built-in (`LockWorkStation` + Keep-Awake) | **`Lock OS + Keep Agents Awake`** (`IOPMAssertion` CPU/network awake + `SACLockScreenImmediate`) | **`Lock OS + Keep Agents Awake`** (`systemd-inhibit` + `loginctl lock-session`) | **`Lock OS + Keep Agents Awake`** (`systemd-inhibit` + `loginctl lock-session`) |
-| **Background Coding Agents (Claude Code, Codex, Kimi, ZCode, Gemini, OpenCode)** | Full uninterrupted while locked | Full uninterrupted while OS-locked or in Ambient Display | Full uninterrupted while OS-locked or in Ambient Display | Full uninterrupted while OS-locked or in Ambient Display |
-| **Multi-Instance Panels (Z-Order, Auto-Promote, Scoping)** | Full (`Topmost`/`Normal`/`Bottom`, click-through, capture exclusion) | Full (`NSWindowLevel`, `ignoresMouseEvents`, all Spaces) | Full (EWMH `_NET_WM_STATE`, XShape `SK::INPUT`) | Standard compositor windows |
-| **Menu Bar / System Tray** | Win32 Tray (`tray-icon`) | Native macOS Menu Bar (main-thread `NSStatusItem`) | Pure-Rust D-Bus `StatusNotifierItem` (`ksni`, zero GTK) | Pure-Rust D-Bus `StatusNotifierItem` (`ksni`, zero GTK) |
-| **Keep-Awake & Display Wake** | `SetThreadExecutionState` | `IOPMAssertion` (`IOKit`) | `systemd-inhibit` + `ScreenSaver` D-Bus | `systemd-inhibit` + `ScreenSaver` D-Bus |
-| **Theme-Synced Titlebar** | DWM Dark Mode + Caption RGB | `NSAppearance` + Transparent Titlebar | `_GTK_THEME_VARIANT` | Native compositor chrome |
-| **Launch at Login** | `HKCU\...\Run` | `~/Library/LaunchAgents/io.veil-rs.veil.plist` | `~/.config/autostart/veil.desktop` | `~/.config/autostart/veil.desktop` |
-
-> **How Ghost Lock works across OSes & version notes:**
-> - **Windows 10 (20H1+) / Windows 11**: Uses native DWM `WDA_EXCLUDEFROMCAPTURE` + `WH_KEYBOARD_LL`/`WH_MOUSE_LL` `INJECTED` splitting on the same display — zero flicker, zero admin.
-> - **macOS 12+ (Apple Silicon & Intel, verified through macOS 26 Tahoe)**: Because modern macOS ScreenCaptureKit ignores `NSWindowSharingNone`, Veil uses a resolution-matched **Virtual Main Display** (`CGVirtualDisplay`) for Remote Desktop (Sunlogin/AweSun, ToDesk, UU Remote) & Computer-Use Agents while covering physical monitor(s) above Menu Bar & Dock (`CGShieldingWindowLevel`) and splitting physical HID (`pid == 0`) from remote/agent events (`pid != 0`). *(Note: `CGVirtualDisplay` is an undocumented CoreGraphics API also used by BetterDisplay & DeskPad; `Lock OS + Keep Agents Awake` uses only standard IOKit + macOS Lock as a zero-permission fallback.)*
-> - **Ubuntu 22.04 / 24.04+ (X11 & Wayland)**: Focuses on zero-permission Multi-Instance Panels, frictionless `Esc`-to-exit Ambient Status Display, and one-click `Lock OS + Keep Agents Awake` (`systemd-inhibit` + `loginctl lock-session`).
-
-### 2. Two Orthogonal Composable Primitives (`Lock Screen` & Multi-Instance `Panels`)
-Both primitives share the **exact same Bus, native GPU (`iced 0.14` + `wgpu`) renderer, themes, floating hover scrollbars, and plugins**:
-
-- **`Lock Screen` (Ghost Overlay Privacy Shield)**
-  - Visual invisibility to screen capture (`WDA_EXCLUDEFROMCAPTURE`) so Computer-Use agents keep seeing your real desktop behind the veil.
-  - Click-through + non-activating (`WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`) paired with `WH_KEYBOARD_LL` / `WH_MOUSE_LL` **`INJECTED` flag splitting**: physical human input is blocked/captured for Argon2id password unlock while agent-simulated input passes straight through.
-  - **Dual-Process Watchdog**: killing either process via Task Manager or crashing triggers an OS-level hard lock (`LockWorkStation()`) in `< 1 ms`. Optional `Ctrl+Alt+Del` Secure Desktop escalation included.
-- **Multi-Instance `Panels` (Unlocked Programmable Windows)**
-  - Create as many independent Panel instances as you want (`Panel 1` for Claude Code, `Panel 2` for Codex CLI, `Panel 3` as a large-print Notice Board, etc.) — each with its own **Base Z-Order** (`Topmost`, `Normal`, `Bottom`), **Visibility Lifecycle** (`Manual`, `Always On`, `Auto on Activity`), **Declarative Auto-Promote** (float a `Bottom` panel to `Topmost` without stealing focus when `Attention`/`Failed`/`Spotlight` triggers fire, then sink back after `demote_after_secs`), optional **Dedicated Global Hotkey** (alongside the global `Toggle All Panels` shortcut and dynamic per-panel system tray toggles), live glass opacity, click-through toggle, capture exclusion, and **Free Drag & Resize Edit Mode + Pin Lock**.
-- **Composable Modules & Fine-Grained `ModuleScope` Routing**: Reorder (`↑`/`↓`), duplicate (`+ Dup`), and scope any built-in or plugin `[[modules]]` independently per Lock monitor or Panel by `namespace`, `key_filter` (`claude-*`, `owner`, `a*,b*`), `agent_source`, `agent_id_prefix`, `agent_tag`, or `widget_id_prefix` with instant hot-reload.
-
-### 3. Two Clearly Separated Extension Ecosystems
-
-| Ecosystem | Location | Runs Inside | Purpose |
+| Feature | Windows 10 / 11 (Flagship) | macOS 12+ (Apple Silicon & Intel) | Ubuntu Linux (X11 & Wayland) |
 | :--- | :--- | :--- | :--- |
-| **Veil Plugins** | [`plugins/`](plugins/) + [`crates/veil-sdk/`](crates/veil-sdk/README.md) | Supervised by Veil's microkernel (`stdin/stdout` JSON-RPC) | Render GPU `PixelCanvas` animations, custom layouts (`[[layouts]]`), composable modules (`[[modules]]`), hardware telemetry, or passive process discovery. Any language works (see [`examples/python-plugin/`](examples/python-plugin/README.md)). |
-| **Agent Integrations** | [`integrations/`](integrations/README.md) | Inside **Antigravity (`agy` / IDE), Claude Code, Gemini CLI, Cursor, OpenCode, Codex CLI, MiniMax Code (`mcode`), Kimi Code, ZCode, WorkBuddy / CodeBuddy, Qoder, Qwen Code, Trae** | Native agent hooks/plugins & Skills that **push** exact tool executions, approval prompts (`WaitingAttention`), and turn completions (`Done`) to Veil's local IPC (`veil hook`) or opt-in loopback HTTP API. |
-
-### 4. Official Bundled Veil Plugins (100% Dogfooding, Zero Kernel Bloat)
-- **[`plugins/http-gateway/`](plugins/http-gateway/README.md)** — Least-privilege loopback HTTP/1.1 bridge (`127.0.0.1:17420`, `bus.publish` + `display.wake` by default; `panel.control` & `panel.manage` declared as opt-in `optional_permissions` that stay off until explicitly user-granted in Control Center or `veil plugin grant`). Can be enabled or disabled in one click.
-- **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — Passive Windows + WSL2 AI coding agent & local Ollama discovery (`veil-sdk`) covering **Antigravity (`agy` / IDE)**, Claude Code, Codex CLI, Gemini CLI, **MiniMax Code (`mcode`)**, Cursor, OpenCode, **Kimi Code (CLI & Desktop)**, **ZCode**, **WorkBuddy / CodeBuddy**, **Qoder**, **Qwen Code**, **Trae**, **Tongyi Lingma**, **Baidu Comate**, Windsurf, Kiro, and Aider — automatically yielding to richer Agent-side push integrations to prevent duplicate cards.
-- **[`plugins/system-metrics/`](plugins/system-metrics/README.md)** — Host CPU, Memory, and per-volume Disk space monitoring (`std/widgets` & `custom/system-metrics`).
-- **[`plugins/busy-coder/`](plugins/busy-coder/README.md)** — 8 FPS GPU pixel-art programmer/hacker pet built on `veil-sdk` (`PixelCanvas` + `ActionButton` + `[[modules]]`), reacting live to real AI Agent states and user clicks.
-- **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — Zero-code declarative TOML layout plugin (`layout.provide`).
-- **[`plugins/away-notice/`](plugins/away-notice/README.md)** — Zero-code declarative large-print Away Notice Board (`away-notice:banner` module + `away-notice:lock` layout) with a built-in Control Center GUI form (`Plugins → Away Notice Board → Configure` or `Surfaces → Input`) for human `custom/notice/owner` posts plus non-clobbering AI Agent notes on `custom/notice/<agent>`.
-- **[`plugins/cat-paw/`](plugins/cat-paw/README.md)** — Zero-code Spatial Lock Screen Overlay showcase (`[[overlays]]`): ships both `cat-paw:cursor` (`pointer_sprite`, 60fps mouse/RDP/CUA companion cursor) and `cat-paw:roamer` (`spatial_actor`, zero-mouse event-driven & Bus-directed companion that patrols cards, darts to tap notices/attention alerts with ripples & bubbles, and serves as a reference template for custom mascot plugins) — 100% invisible to Remote Desktop & Computer-Use Agents.
+| **Ghost Lock (Remote Desktop & CUA Unobstructed)** | **Full native** (zero admin, same display, instant) | **Full via Virtual-Display Isolation** (grant Accessibility + Input Monitoring; physical screen veiled above Menu Bar & Dock, remote runs on resolution-matched Virtual Display) | **Ambient Status Display** (`Esc` to exit; X11/Wayland do not support capture-excluded locks) |
+| **Multi-Instance Panels (Topmost / Normal / Bottom, Auto-Promote, One-Shot Popups)** | **Full** | **Full** | **Full** (X11) / Standard windows (Wayland) |
+| **Keep-Awake & Active Display Wake** | **Full** | **Full** | **Full** |
+| **12+ Coding Agent Hooks + `SKILL.md` + Plugins** | **Full** (+ WSL2 atomic Inbox) | **Full** | **Full** |
+| **Privacy Permissions Required** | **None** | Accessibility + Input Monitoring for Ghost Lock (none for Panels) | **None** |
 
 ---
 
-## Build & Package from Source
+## Bundled Official Plugins (100% Dogfooding)
+
+Every official feature ships as a standard, self-contained folder under `plugins/<id>/` using the exact same plugin format available to the community — drag in to install, delete to remove:
+
+- **[`plugins/away-notice/`](plugins/away-notice/README.md)** — Zero-code Away Notice Board + native Control Center GUI editor (`custom/notice/owner` + non-clobbering agent notes).
+- **[`plugins/busy-coder/`](plugins/busy-coder/README.md)** — 8 FPS GPU pixel-art programmer pet (`veil-sdk` `PixelCanvas` + `ActionButton`) reacting live to your AI agents and clicks.
+- **[`plugins/cat-paw/`](plugins/cat-paw/README.md)** — Zero-code 60fps Spatial Overlays (`cat-paw:cursor` pointer companion + `cat-paw:roamer` event-driven mascot patrolling card borders).
+- **[`plugins/cyber-stage/`](plugins/cyber-stage/README.md)** — Zero-code cyberpunk Lock Screen preset with neon waveforms, live console, and scrolling ticker.
+- **[`plugins/agent-radar/`](plugins/agent-radar/README.md)** — Passive Windows + WSL2 process scanner for 18+ coding agents & local Ollama (auto-yields to push hooks).
+- **[`plugins/system-metrics/`](plugins/system-metrics/README.md)** — Host CPU, RAM, and per-volume Disk telemetry widgets & history waveforms.
+- **[`plugins/minimal-hud/`](plugins/minimal-hud/README.md)** — Pure declarative TOML layout reference.
+- **[`plugins/http-gateway/`](plugins/http-gateway/README.md)** — Opt-in least-privilege loopback HTTP/1.1 bridge (`127.0.0.1:17420`, self-describing `GET /api/v1/guide`).
+
+---
+
+## For Builders: CLI, API & Build from Source
 
 ```bash
-# 1. Build daemon + all official bundled plugins (Windows / macOS / Ubuntu Linux)
+# Push a one-shot 60s countdown popup to your desktop (one-click × dismiss, never touches config.toml)
+veil panel push build-done --title "Release v0.9.3 Ready" --z-order topmost --visibility always --click-through false --ttl 60 --module builtin:stage
+
+# Push a live spotlight + sparkline card to Lock Screen & Panels
+veil stage push claude --title "50/50 TESTS PASSED" --tone success --sparkline "24,42,65,84,100" --spotlight --ttl 300
+
+# Create a persistent desktop-bottom panel that auto-floats on Attention/Failed
+veil panel add ops-board --title "OPS & FLEET" --z-order bottom --visibility always --promote attention,failed --module away-notice:banner --module builtin:agents
+
+# Publish arbitrary custom data, inspect live card geometry, or capture a GPU screenshot
+veil channel publish trading pnl '"+$420.50"'
+veil geometry
+veil capture lock --no-clipboard --out preview.png
+```
+
+<details>
+<summary><strong>Build &amp; Package from Source (Rust 1.85+)</strong></summary>
+
+```bash
+# 1. Build CLI, GUI daemon, and all bundled plugins
 cargo build --release --workspace
 
-# 2. Optional: package native release bundles (same artifacts as GitHub Releases)
+# 2. Optional: package native release bundles
 # Windows (PowerShell):  .\scripts\package-windows.ps1 -SkipBuild
 # macOS (Bash):          ./scripts/package-macos.sh --skip-build
 # Ubuntu Linux (Bash):   ./scripts/package-linux.sh --skip-build
@@ -188,44 +199,16 @@ cargo build --release --workspace
 ./target/release/veil doctor --verify-watchdog
 ```
 
-> **Ubuntu build prerequisites:** `sudo apt-get install -y libxdo-dev libxkbcommon-dev` (no GTK / AppIndicator packages required — Veil's tray uses pure-Rust D-Bus `ksni`).
+> **Ubuntu build prerequisites:** `sudo apt-get install -y libxdo-dev libxkbcommon-dev` (zero GTK/AppIndicator dependencies — tray uses pure-Rust D-Bus `ksni`).
 
-Produces:
-- `target/release/veil.exe` (microkernel daemon, Watchdog, Control Center, GPU renderer, and CLI)
-- `target/release/veil-plugin-http-gateway.exe` (least-privilege loopback HTTP telemetry bridge)
-- `target/release/veil-plugin-agent-radar.exe`
-- `target/release/veil-plugin-system-metrics.exe`
-- `target/release/veil-plugin-busy-coder.exe`
-
----
-
-## Reporting Telemetry (CLI & Loopback HTTP API)
-
-```powershell
-# Standard semantic channels (`std/agents`, `std/widgets`, `std/logs`)
-veil report --id "claude-1" --title "Claude Code" --source cli --status running --progress 65 --step "Running tests..."
-veil widget set --id "gpu" --label "GPU VRAM" --value "14.2 / 24 GB" --progress 59.2 --tone info
-veil log --source "claude-1" --level success "All tests passed"
-
-# Generic custom Bus channel (`custom/<namespace>/<key>`)
-veil channel publish trading pnl '"+$420.50"'
-# Multi-instance Panels with per-module ModuleScope routing
-veil panel add claude-live --title "Claude Live" --z-order topmost --visibility on_activity --promote attention,spotlight --module builtin:stage --scope-key "claude-*"
-veil panel z-order claude-live topmost --duration 30
-veil panel list
-```
-
-Loopback HTTP API (`127.0.0.1:17420`, served by the isolated `plugins/http-gateway/` plugin):
-- `GET /api/v1/health` · `GET /api/v1/guide` · `GET /api/v1/status` · `GET /api/v1/snapshot` · `GET /api/v1/layouts` · `GET /api/v1/modules` · `GET /api/v1/overlays` · `GET /api/v1/geometry` · `GET /api/v1/panels` · `GET /api/v1/plugins`
-- `POST /api/v1/agents` · `POST /api/v1/widgets` · `POST /api/v1/logs` · `POST /api/v1/channels` · `POST /api/v1/stage` · `POST /api/v1/display/wake` · `POST /api/v1/rpc` (privileged kernel RPCs like `unlock`/`shutdown`/`lock` are rejected with `403 Forbidden`)
-- Opt-in Panel orchestration (requires explicit user grant on `http-gateway`): `POST /api/v1/panels` (`panel.manage`) · `PATCH /api/v1/panels/:id` (`panel.control`) · `DELETE /api/v1/panels/:id` (`panel.manage`)
+</details>
 
 ---
 
 ## Documentation & Community
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Microkernel, Lock + Multi-Instance Panels GPU engine, and security model
-- [PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md) — Complete guide to writing Veil plugins (Rust `veil-sdk` & Python/Node/Go wire protocol)
-- [integrations/README.md](integrations/README.md) & [integrations/INSTALL_PROMPTS.md](integrations/INSTALL_PROMPTS.md) — Official Claude Code, Gemini CLI, Cursor, OpenCode & Codex CLI integrations
-- [CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASING.md](RELEASING.md) · [CHANGELOG.md](CHANGELOG.md) · [SECURITY.md](SECURITY.md)
+- **[integrations/README.md](integrations/README.md)** & **[integrations/INSTALL_PROMPTS.md](integrations/INSTALL_PROMPTS.md)** — Official agent hooks & 1-line self-install prompts
+- **[PLUGIN_DEVELOPMENT.md](PLUGIN_DEVELOPMENT.md)** — Complete guide to authoring zero-code TOML & executable plugins (Rust `veil-sdk`, Python, Node, Go) + [Python example](examples/python-plugin/README.md)
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** — Microkernel runtime, GPU surface engine, and security model
+- **[CHANGELOG.md](CHANGELOG.md)** · **[CONTRIBUTING.md](CONTRIBUTING.md)** · **[RELEASING.md](RELEASING.md)** · **[SECURITY.md](SECURITY.md)**
 - Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE).
