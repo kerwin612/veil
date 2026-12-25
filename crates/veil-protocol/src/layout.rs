@@ -158,6 +158,23 @@ pub enum LayoutAlign {
     End,
 }
 
+/// Vertical sizing behavior for `LayoutNode::SlotAgentList`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentListFit {
+    /// Automatically fill and dynamically measure height when placed inside a bounded
+    /// Lock-surface container (`Fill` / `FillPortion` / `Fixed`), and size to intrinsic
+    /// content (`Length::Shrink`) when inside a `Shrink` container or scrollable Panel.
+    #[default]
+    Auto,
+    /// Always size to intrinsic card content (`Length::Shrink`), never expanding to fill
+    /// remaining vertical space.
+    Content,
+    /// Always fill available vertical space (`Length::Fill`) and compute rows dynamically
+    /// from the measured container bounds (unless inside a scrollable Panel).
+    Fill,
+}
+
 /// Complete declarative GPU layout document rendered natively by Veil's Surface Engine.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LayoutDocument {
@@ -313,6 +330,8 @@ pub enum LayoutNode {
         only_active: bool,
         #[serde(default = "default_true")]
         show_empty_hint: bool,
+        #[serde(default)]
+        fit: AgentListFit,
     },
     /// Live `std/widgets` metric cards.
     SlotWidgetGrid {

@@ -19,9 +19,9 @@ use iced::{
 use std::collections::HashMap;
 use veil_core::{Rgba, VeilConfig, VeilTheme};
 use veil_protocol::{
-    AgentReport, AgentStatus, ColorSpec, DashboardSnapshot, LayoutAlign, LayoutDocument,
-    LayoutLength, LayoutNode, LockMode, LogEntry, LogLevel, PixelFrame, SurfaceKind, WidgetItem,
-    WidgetTone, matches_pattern,
+    AgentListFit, AgentReport, AgentStatus, ColorSpec, DashboardSnapshot, LayoutAlign,
+    LayoutDocument, LayoutLength, LayoutNode, LockMode, LogEntry, LogLevel, PixelFrame,
+    SurfaceKind, WidgetItem, WidgetTone, matches_pattern,
 };
 
 /// Interactive UI events emitted by declarative `LayoutNode::ActionButton`, `PixelCanvas`, or Ambient Display HUD.
@@ -132,7 +132,7 @@ pub fn render_surface<'a>(
         None => with_alpha(pal.canvas, alpha),
     };
 
-    let mut content = render_node(ctx, pal, &document.root);
+    let mut content = render_node(ctx, pal, &document.root, RenderFlow::root());
 
     // Kernel Security Guarantee: primary Lock screen ALWAYS renders a safety Unlock HUD.
     if ctx.surface == SurfaceKind::Lock && ctx.is_primary && !document.contains_unlock_hud() {
@@ -163,10 +163,64 @@ pub fn render_surface<'a>(
         .into()
 }
 
+/// Propagated ancestor layout constraints used by dynamic slots (such as `SlotAgentList`)
+/// to decide whether they may claim `Length::Fill` vertically or must size to intrinsic content.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenderFlow {
+    /// True when the ancestor vertical chain from the viewport root (or an enclosing `Fixed`
+    /// ancestor) provides a bounded height rather than `LayoutLength::Shrink`.
+    height_bounded: bool,
+    /// True when inside an actual iced `scrollable` container (Panel `Scroll`), where children
+    /// must never request `Length::Fill` vertically.
+    in_scroll: bool,
+}
+
+impl RenderFlow {
+    const fn root() -> Self {
+        Self {
+            height_bounded: true,
+            in_scroll: false,
+        }
+    }
+
+    const fn shrink() -> Self {
+        Self {
+            height_bounded: false,
+            in_scroll: false,
+        }
+    }
+
+    fn with_height(self, height: LayoutLength) -> Self {
+        Self {
+            height_bounded: child_height_bounded(self.height_bounded, height),
+            in_scroll: self.in_scroll,
+        }
+    }
+}
+
+fn child_height_bounded(parent_bounded: bool, node_height: LayoutLength) -> bool {
+    match node_height {
+        LayoutLength::Shrink => false,
+        LayoutLength::Fixed(_) => true,
+        LayoutLength::Fill | LayoutLength::FillPortion(_) => parent_bounded,
+    }
+}
+
+fn should_fill_agent_list(surface: SurfaceKind, flow: RenderFlow, fit: AgentListFit) -> bool {
+    match fit {
+        AgentListFit::Auto => {
+            surface == SurfaceKind::Lock && flow.height_bounded && !flow.in_scroll
+        }
+        AgentListFit::Content => false,
+        AgentListFit::Fill => !flow.in_scroll,
+    }
+}
+
 fn render_node<'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
     node: &LayoutNode,
+    flow: RenderFlow,
 ) -> Element<'a, SurfaceUiEvent> {
     match node {
         LayoutNode::Column {
@@ -177,6 +231,7 @@ fn render_node<'a>(
             align,
             children,
         } => {
+            let child_flow = flow.with_height(*height);
             let mut col = Column::new()
                 .spacing(*spacing)
                 .padding(Padding::from([padding[0], padding[1]]))
@@ -184,7 +239,7 @@ fn render_node<'a>(
                 .height(resolve_length(*height))
                 .align_x(resolve_align(*align));
             for child in children {
-                col = col.push(render_node(ctx, pal, child));
+                col = col.push(render_node(ctx, pal, child, child_flow));
             }
             col.into()
         }
@@ -196,6 +251,7 @@ fn render_node<'a>(
             align,
             children,
         } => {
+            let child_flow = flow.with_height(*height);
             let mut r = Row::new()
                 .spacing(*spacing)
                 .padding(Padding::from([padding[0], padding[1]]))
@@ -203,7 +259,7 @@ fn render_node<'a>(
                 .height(resolve_length(*height))
                 .align_y(resolve_align(*align));
             for child in children {
-                r = r.push(render_node(ctx, pal, child));
+                r = r.push(render_node(ctx, pal, child, child_flow));
             }
             r.into()
         }
@@ -226,6 +282,7 @@ fn render_node<'a>(
                 .map(|s| resolve_color(s, ctx.theme))
                 .unwrap_or(pal.border_subtle);
             let rad = radius.unwrap_or(pal.radius);
+            let child_flow = flow.with_height(*height);
 
             let inner: Element<'a, SurfaceUiEvent> = if let Some(t) = title {
                 let heading = interpolate_template(t, ctx);
@@ -235,12 +292,12 @@ fn render_node<'a>(
                         .font(FONT_SEMIBOLD)
                         .color(pal.text_muted),
                     space().height(10),
-                    render_node(ctx, pal, child),
+                    render_node(ctx, pal, child, child_flow),
                 ]
                 .width(Length::Fill)
                 .into()
             } else {
-                render_node(ctx, pal, child)
+                render_node(ctx, pal, child, child_flow)
             };
 
             let card_elem: Element<'a, SurfaceUiEvent> = container(inner)
@@ -271,7 +328,7 @@ fn render_node<'a>(
             card_elem
         }
         LayoutNode::Anchor { id, kind, child } => {
-            let rendered = render_node(ctx, pal, child);
+            let rendered = render_node(ctx, pal, child, flow);
             // Only the kernel-rendered `SlotUnlockHud` may declare `kind = "reserved"` or
             // `id = "builtin:unlock_hud"`; plugin-authored Anchor nodes are downgraded safely.
             let safe_kind = if kind.eq_ignore_ascii_case("reserved") {
@@ -293,13 +350,18 @@ fn render_node<'a>(
         } => {
             if ctx.surface == SurfaceKind::Lock {
                 // Lock Screen is a non-interactive ambient showcase surface: never draw scrollbars.
-                container(render_node(ctx, pal, child))
+                let child_flow = flow.with_height(*height);
+                container(render_node(ctx, pal, child, child_flow))
                     .width(resolve_length(*width))
                     .height(resolve_length(*height))
                     .into()
             } else {
+                let scroll_flow = RenderFlow {
+                    height_bounded: false,
+                    in_scroll: true,
+                };
                 container(styled_scrollable(
-                    container(render_node(ctx, pal, child))
+                    container(render_node(ctx, pal, child, scroll_flow))
                         .padding(Padding {
                             top: 0.0,
                             right: 2.0,
@@ -428,6 +490,7 @@ fn render_node<'a>(
             filter_tag,
             only_active,
             show_empty_hint,
+            fit,
         } => render_agent_list_slot(
             ctx,
             pal,
@@ -438,6 +501,8 @@ fn render_node<'a>(
             filter_tag.as_deref(),
             *only_active,
             *show_empty_hint,
+            *fit,
+            flow,
         ),
         LayoutNode::SlotWidgetGrid {
             max_items,
@@ -533,7 +598,7 @@ fn render_node<'a>(
             spacing,
             max_columns,
             children,
-        } => render_bento_grid(ctx, pal, *spacing, *max_columns, children),
+        } => render_bento_grid(ctx, pal, *spacing, *max_columns, children, flow),
         LayoutNode::Carousel {
             interval_secs,
             show_indicator,
@@ -548,6 +613,7 @@ fn render_node<'a>(
             *width,
             *height,
             children,
+            flow,
         ),
         LayoutNode::Sparkline {
             namespace,
@@ -1137,7 +1203,10 @@ fn render_agent_list_slot<'a, M: 'a>(
     filter_tag: Option<&str>,
     only_active: bool,
     show_empty_hint: bool,
+    fit: AgentListFit,
+    flow: RenderFlow,
 ) -> Element<'a, M> {
+    let use_fill = should_fill_agent_list(ctx.surface, flow, fit);
     let filtered: Vec<AgentReport> = ctx
         .snapshot
         .agents
@@ -1209,10 +1278,10 @@ fn render_agent_list_slot<'a, M: 'a>(
             },
             ..Default::default()
         });
-        return if compact {
-            empty_box.into()
-        } else {
+        return if !compact && use_fill {
             empty_box.height(Length::Fill).center_y(Length::Fill).into()
+        } else {
+            empty_box.into()
         };
     }
 
@@ -1225,11 +1294,11 @@ fn render_agent_list_slot<'a, M: 'a>(
         max_items,
     };
 
-    // On bounded zero-scroll Lock Screen Bento tiles, measure the container's real pixel height
-    // with `responsive()` so the list fills every row that fits (no hardcoded 3-row ceiling!).
-    // Inside scrollable Panels, avoid `Length::Fill` inside `Scroll` and compute capacity
-    // dynamically from `viewport_height`.
-    if layout.surface == SurfaceKind::Lock {
+    // On bounded zero-scroll Lock Screen tiles (or explicit `fit = "fill"`), measure the
+    // container's real pixel height with `responsive()` so the list fills every row that fits.
+    // Inside `Shrink` containers (e.g. `busy-coder:lock`, third-party rows) or scrollable Panels,
+    // size to intrinsic card content (`Length::Shrink`) so siblings are never pushed or squashed.
+    if use_fill {
         responsive(move |bounds: Size| build_agent_list_column(&filtered, bounds, layout))
             .width(Length::Fill)
             .height(Length::Fill)
@@ -2408,6 +2477,7 @@ fn render_bento_grid<'a>(
     spacing: f32,
     max_columns: Option<usize>,
     children: &[LayoutNode],
+    flow: RenderFlow,
 ) -> Element<'a, SurfaceUiEvent> {
     if children.is_empty() {
         return space().width(Length::Fill).height(Length::Fill).into();
@@ -2434,7 +2504,7 @@ fn render_bento_grid<'a>(
         if indices.len() <= 2 {
             for idx in indices {
                 col = col.push(
-                    container(render_node(ctx, pal, &children[idx]))
+                    container(render_node(ctx, pal, &children[idx], flow))
                         .width(Length::Fill)
                         .height(Length::FillPortion(1)),
                 );
@@ -2442,7 +2512,7 @@ fn render_bento_grid<'a>(
         } else {
             // Keep top tile anchored and auto-fold overflow tail tiles into a local Smart-Stack Carousel.
             col = col.push(
-                container(render_node(ctx, pal, &children[indices[0]]))
+                container(render_node(ctx, pal, &children[indices[0]], flow))
                     .width(Length::Fill)
                     .height(Length::FillPortion(1)),
             );
@@ -2457,6 +2527,7 @@ fn render_bento_grid<'a>(
                     LayoutLength::Fill,
                     LayoutLength::Fill,
                     &tail_nodes,
+                    flow,
                 ))
                 .width(Length::Fill)
                 .height(Length::FillPortion(1)),
@@ -2469,6 +2540,7 @@ fn render_bento_grid<'a>(
     grid_row.into()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_carousel<'a>(
     ctx: &ViewContext<'a>,
     pal: Palette,
@@ -2477,6 +2549,7 @@ fn render_carousel<'a>(
     width: LayoutLength,
     height: LayoutLength,
     children: &[LayoutNode],
+    flow: RenderFlow,
 ) -> Element<'a, SurfaceUiEvent> {
     if children.is_empty() {
         return space()
@@ -2487,7 +2560,8 @@ fn render_carousel<'a>(
     let (start, _, page_idx, total_pages) =
         ambient_page_slice(children.len(), 1, ctx.now.timestamp(), interval_secs.max(2));
     let active = &children[start];
-    let body = render_node(ctx, pal, active);
+    let child_flow = flow.with_height(height);
+    let body = render_node(ctx, pal, active, child_flow);
 
     if show_indicator && total_pages > 1 {
         column![
@@ -3503,7 +3577,7 @@ fn render_stage_slot<'a>(
     }
 
     if let Some(custom) = &item.custom_node {
-        card_col = card_col.push(render_node(ctx, pal, custom));
+        card_col = card_col.push(render_node(ctx, pal, custom, RenderFlow::shrink()));
     }
 
     let stage_card = container(card_col)
@@ -3962,5 +4036,185 @@ mod tests {
         );
         assert_eq!(truncate_to_display_cols("a\n  b\tc", 40), "a b c");
         assert_eq!(str_display_cols("中文ab"), 6);
+    }
+
+    #[test]
+    fn agent_list_fit_respects_ancestor_height_bounds() {
+        // Pure transition rules
+        assert!(child_height_bounded(true, LayoutLength::Fill));
+        assert!(child_height_bounded(true, LayoutLength::FillPortion(2)));
+        assert!(child_height_bounded(true, LayoutLength::Fixed(260.0)));
+        assert!(!child_height_bounded(true, LayoutLength::Shrink));
+        // Fill inside Shrink remains unbounded; Fixed inside Shrink establishes a new bound.
+        assert!(!child_height_bounded(false, LayoutLength::Fill));
+        assert!(!child_height_bounded(false, LayoutLength::FillPortion(1)));
+        assert!(child_height_bounded(false, LayoutLength::Fixed(240.0)));
+
+        let bounded = RenderFlow::root();
+        let shrink = RenderFlow::shrink();
+        let scrolled = RenderFlow {
+            height_bounded: false,
+            in_scroll: true,
+        };
+
+        assert!(should_fill_agent_list(
+            SurfaceKind::Lock,
+            bounded,
+            AgentListFit::Auto
+        ));
+        assert!(!should_fill_agent_list(
+            SurfaceKind::Lock,
+            shrink,
+            AgentListFit::Auto
+        ));
+        assert!(!should_fill_agent_list(
+            SurfaceKind::Panel,
+            bounded,
+            AgentListFit::Auto
+        ));
+        assert!(!should_fill_agent_list(
+            SurfaceKind::Lock,
+            bounded,
+            AgentListFit::Content
+        ));
+        assert!(should_fill_agent_list(
+            SurfaceKind::Lock,
+            shrink,
+            AgentListFit::Fill
+        ));
+        assert!(!should_fill_agent_list(
+            SurfaceKind::Panel,
+            scrolled,
+            AgentListFit::Fill
+        ));
+
+        fn collect_agent_list_fills(
+            node: &LayoutNode,
+            surface: SurfaceKind,
+            flow: RenderFlow,
+            out: &mut Vec<bool>,
+        ) {
+            match node {
+                LayoutNode::Column {
+                    height, children, ..
+                }
+                | LayoutNode::Row {
+                    height, children, ..
+                } => {
+                    let next = flow.with_height(*height);
+                    for c in children {
+                        collect_agent_list_fills(c, surface, next, out);
+                    }
+                }
+                LayoutNode::Card { height, child, .. } => {
+                    collect_agent_list_fills(child, surface, flow.with_height(*height), out);
+                }
+                LayoutNode::Anchor { child, .. } => {
+                    collect_agent_list_fills(child, surface, flow, out);
+                }
+                LayoutNode::Scroll { height, child, .. } => {
+                    let next = if surface == SurfaceKind::Lock {
+                        flow.with_height(*height)
+                    } else {
+                        RenderFlow {
+                            height_bounded: false,
+                            in_scroll: true,
+                        }
+                    };
+                    collect_agent_list_fills(child, surface, next, out);
+                }
+                LayoutNode::BentoGrid { children, .. } => {
+                    for c in children {
+                        collect_agent_list_fills(c, surface, flow, out);
+                    }
+                }
+                LayoutNode::Carousel {
+                    height, children, ..
+                } => {
+                    let next = flow.with_height(*height);
+                    for c in children {
+                        collect_agent_list_fills(c, surface, next, out);
+                    }
+                }
+                LayoutNode::SlotAgentList { fit, .. } => {
+                    out.push(should_fill_agent_list(surface, flow, *fit));
+                }
+                _ => {}
+            }
+        }
+
+        let eval_toml = |src: &str, surface: SurfaceKind| -> Vec<bool> {
+            let doc: LayoutDocument = toml::from_str(src).expect("valid layout TOML");
+            let mut out = Vec::new();
+            collect_agent_list_fills(&doc.root, surface, RenderFlow::root(), &mut out);
+            out
+        };
+
+        // Bundled busy-coder:lock wraps slot_agent_list inside scroll -> column(shrink).
+        let busy_coder = include_str!("../../../plugins/busy-coder/layouts/lock.toml");
+        assert_eq!(eval_toml(busy_coder, SurfaceKind::Lock), vec![false]);
+
+        // Bundled cyber-stage:lock wraps slot_agent_list inside bento_grid -> column(fill).
+        let cyber_stage = include_str!("../../../plugins/cyber-stage/layouts/lock.toml");
+        assert_eq!(eval_toml(cyber_stage, SurfaceKind::Lock), vec![true]);
+
+        // Bundled minimal-hud:lock wraps slot_agent_list inside row(fixed 260) -> card(fill) -> scroll(fill).
+        let minimal_hud = include_str!("../../../plugins/minimal-hud/lock-layout.toml");
+        assert_eq!(eval_toml(minimal_hud, SurfaceKind::Lock), vec![true]);
+
+        // Issue #20 minimal repro: column(shrink) -> row(shrink) -> column(fill) -> must shrink to content.
+        let issue_20_min = r#"
+background = "bg_primary"
+
+[root]
+type = "column"
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[[root.children]]
+type = "row"
+width = { kind = "fill" }
+height = { kind = "shrink" }
+
+[[root.children.children]]
+type = "column"
+width = { kind = "fill_portion", value = 1 }
+height = { kind = "shrink" }
+
+[[root.children.children.children]]
+type = "slot_agent_list"
+compact = false
+max_items = 4
+
+[[root.children]]
+type = "text"
+content = "NEXT ROW"
+"#;
+        assert_eq!(eval_toml(issue_20_min, SurfaceKind::Lock), vec![false]);
+
+        // Explicit `fit = "content"` overrides bounded fill parent; `fit = "fill"` overrides shrink parent.
+        let explicit_fits = r#"
+[root]
+type = "column"
+width = { kind = "fill" }
+height = { kind = "fill" }
+
+[[root.children]]
+type = "slot_agent_list"
+fit = "content"
+
+[[root.children]]
+type = "column"
+width = { kind = "fill" }
+height = { kind = "shrink" }
+
+[[root.children.children]]
+type = "slot_agent_list"
+fit = "fill"
+"#;
+        assert_eq!(
+            eval_toml(explicit_fits, SurfaceKind::Lock),
+            vec![false, true]
+        );
     }
 }

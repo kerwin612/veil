@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub use layout::{
-    ActorEventRule, AnchorAlign, AnchorRect, ColorSpec, LayoutAlign, LayoutDocument, LayoutLength,
-    LayoutNode, LayoutRegistration, ModuleRegistration, ModuleScope, ModuleSummaryDto, MonitorRole,
-    OverlayRegistration, OverlaySpec, OverlaySummaryDto, PixelFrame, SpatialActorCommand,
-    SurfaceGeometryDto, SurfaceKind, matches_pattern,
+    ActorEventRule, AgentListFit, AnchorAlign, AnchorRect, ColorSpec, LayoutAlign, LayoutDocument,
+    LayoutLength, LayoutNode, LayoutRegistration, ModuleRegistration, ModuleScope,
+    ModuleSummaryDto, MonitorRole, OverlayRegistration, OverlaySpec, OverlaySummaryDto, PixelFrame,
+    SpatialActorCommand, SurfaceGeometryDto, SurfaceKind, matches_pattern,
 };
 pub use panel::{
     PanelAnchor, PanelControlPatch, PanelModuleSpec, PanelPromoteTrigger, PanelRuntimeDto,

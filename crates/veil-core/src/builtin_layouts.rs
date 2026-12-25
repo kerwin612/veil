@@ -36,6 +36,7 @@ pub fn builtin_modules() -> Vec<ModuleRegistration> {
                 filter_tag: None,
                 only_active: false,
                 show_empty_hint: false,
+                fit: Default::default(),
             },
         },
         ModuleRegistration {
@@ -469,6 +470,7 @@ fn build_lock_tile(
                 filter_tag: None,
                 only_active: false,
                 show_empty_hint: true,
+                fit: Default::default(),
             },
         ),
         BUILTIN_MOD_WIDGETS => (
@@ -659,6 +661,7 @@ fn build_compact_module_stack(
                 filter_tag: None,
                 only_active: false,
                 show_empty_hint: false,
+                fit: Default::default(),
             }),
             BUILTIN_MOD_WIDGETS => Some(LayoutNode::SlotWidgetGrid {
                 max_items: Some(max_items),
