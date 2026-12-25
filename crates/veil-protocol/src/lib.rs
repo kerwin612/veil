@@ -431,6 +431,13 @@ pub enum IpcRequest {
         watermark: bool,
         #[serde(default = "default_true_ipc")]
         copy_to_clipboard: bool,
+        /// Whether to persist the captured PNG to disk (`false` for `--no-save`).
+        #[serde(default = "default_true_ipc")]
+        save: bool,
+        /// Optional explicit destination path (`--out <path>`); when `None` and `save == true`,
+        /// writes to the default `Pictures/Veil` directory.
+        #[serde(default)]
+        out_path: Option<String>,
     },
     /// Execute multiple IPC requests in a single round trip (capped at 32; no nested batches).
     Batch {

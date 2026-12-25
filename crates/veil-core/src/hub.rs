@@ -103,6 +103,8 @@ pub enum HubEvent {
         card_style: bool,
         watermark: bool,
         copy_to_clipboard: bool,
+        save: bool,
+        out_path: Option<String>,
     },
     DisplayWakeRequested {
         source: WakeSource,

@@ -182,6 +182,10 @@ if [[ "$PLATFORM" == "macos" ]]; then
     mkdir -p "$HOME/Applications"
     APP_DST="$HOME/Applications/Veil.app"
   fi
+  WAS_UPGRADE=0
+  if [[ -d "$APP_DST" ]]; then
+    WAS_UPGRADE=1
+  fi
   echo "[3/4] Installing Veil.app -> $APP_DST ..."
   stop_existing_veil
   rm -rf "$APP_DST"
@@ -191,6 +195,17 @@ if [[ "$PLATFORM" == "macos" ]]; then
   # Ensure a coherent bundle signature exists for Veil.app
   if command -v codesign >/dev/null 2>&1; then
     codesign --verify --deep --strict "$APP_DST" >/dev/null 2>&1 || codesign --force --deep --sign - "$APP_DST" >/dev/null 2>&1 || true
+  fi
+  # Ad-hoc signed builds bind TCC grants to a per-build CDHash; clear stale entries on upgrade
+  # so System Settings does not show a misleading ghost "ON" toggle for the deleted binary.
+  # (Skipped automatically if future releases are signed with a stable Developer ID requirement.)
+  TCC_RESET_ON_UPGRADE=0
+  if [[ "$WAS_UPGRADE" -eq 1 ]] && command -v tccutil >/dev/null 2>&1; then
+    if codesign -d -r- "$APP_DST" 2>&1 | grep -q 'cdhash'; then
+      tccutil reset Accessibility io.veil-rs.veil >/dev/null 2>&1 || true
+      tccutil reset ListenEvent io.veil-rs.veil >/dev/null 2>&1 || true
+      TCC_RESET_ON_UPGRADE=1
+    fi
   fi
   # Refresh Launchpad/Finder icon cache
   touch "$APP_DST"
@@ -227,8 +242,16 @@ EOF
   echo "[4/4] Veil installed successfully on macOS!"
   echo "  App Bundle  : $APP_DST"
   echo "  CLI Wrapper : $BIN_LINK"
-  echo "  Permissions : Panels & 'Lock OS + Keep Awake' work immediately (zero permissions)."
+  echo "  Permissions : Panels & Keep-Awake work immediately (zero permissions)."
   echo "                Ghost Lock requires Accessibility + Input Monitoring (guided on first use)."
+  if [[ "$TCC_RESET_ON_UPGRADE" -eq 1 ]]; then
+    echo ""
+    echo "  [!] macOS Upgrade Notice: ad-hoc signed builds change code signature on upgrade,"
+    echo "      so stale Accessibility & Input Monitoring entries were cleared."
+    echo "      Re-grant Veil in System Settings -> Privacy & Security (Accessibility & Input Monitoring)."
+    echo "      Until re-granted, Ghost Lock is paused (idle auto-lock falls back to native OS Lock)."
+    echo ""
+  fi
   echo "  Launch App  : open \"$APP_DST\"   (or simply run: veil)"
   echo "  Verify CLI  : veil doctor"
   echo "  Agent Hooks : node \"$APP_DST/Contents/Resources/integrations/install.mjs\" --agent all"

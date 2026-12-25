@@ -132,6 +132,8 @@ struct PendingCapture {
     card_style: bool,
     watermark: bool,
     copy_to_clipboard: bool,
+    save: bool,
+    out_path: Option<PathBuf>,
     close_after: bool,
     expected_revision: u64,
     rendered_at: String,
@@ -207,6 +209,20 @@ struct VeilDaemon {
     ghost_virtual_monitors: Vec<String>,
     /// Physical monitor that was OS-primary before the virtual display took over the main slot.
     ghost_primary_physical: Option<String>,
+    /// Virtual display names currently tearing down asynchronously after unlock (e.g. macOS
+    /// `CGVirtualDisplay` release) so `effective_monitors()` / `veil status` never lists them as
+    /// `role=primary`.
+    tearing_down_virtual_monitors: Vec<String>,
+    /// Physical primary monitor remembered while virtual displays finish tearing down.
+    tearing_down_primary_physical: Option<String>,
+    /// Upper bound on post-unlock virtual display teardown tracking.
+    tearing_down_virtual_until: Option<Instant>,
+    /// Set once per idle episode when idle auto-lock fell back to native OS lock due to missing
+    /// OS permissions (e.g. macOS TCC cdhash reset after upgrade), preventing 1Hz retry spam.
+    idle_perm_fallback_triggered: bool,
+    /// Ensures the post-fallback Control Center reminder pops up at most once until permissions
+    /// are restored.
+    perm_return_prompt_shown: bool,
     key_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<PhysicalKeyEvent>>>>,
     key_tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -390,6 +406,11 @@ impl VeilDaemon {
             virtual_display: None,
             ghost_virtual_monitors: Vec::new(),
             ghost_primary_physical: None,
+            tearing_down_virtual_monitors: Vec::new(),
+            tearing_down_primary_physical: None,
+            tearing_down_virtual_until: None,
+            idle_perm_fallback_triggered: false,
+            perm_return_prompt_shown: false,
             key_rx: Arc::new(Mutex::new(Some(key_rx))),
             key_tx,
             main_thread_tray,
@@ -792,6 +813,8 @@ impl VeilDaemon {
                     card_style: self.manager_form.share_card_style,
                     watermark: self.manager_form.share_watermark,
                     copy_to_clipboard: true,
+                    save: true,
+                    out_path: None,
                     close_after: false,
                     expected_revision: self.hub.revision(),
                     rendered_at: self.now.to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
@@ -872,6 +895,8 @@ impl VeilDaemon {
                         card_style: self.manager_form.share_card_style,
                         watermark: self.manager_form.share_watermark,
                         copy_to_clipboard: true,
+                        save: true,
+                        out_path: None,
                         close_after: false,
                         expected_revision: self.hub.revision(),
                         rendered_at: Local::now()
@@ -881,6 +906,8 @@ impl VeilDaemon {
                     card_style: job.card_style,
                     watermark: job.watermark,
                     copy_to_clipboard: job.copy_to_clipboard,
+                    save: job.save,
+                    out_path: job.out_path.clone(),
                     surface_slug: slug.clone(),
                     theme: self.theme.clone(),
                 };
@@ -893,30 +920,44 @@ impl VeilDaemon {
                     self.backend.as_ref(),
                 ) {
                     Ok(saved) => {
-                        let name = saved
-                            .path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| saved.path.display().to_string());
-                        let clip_hint = if saved.copied_to_clipboard {
-                            "Copied to clipboard (Ctrl+V ready) & saved"
+                        let (msg, log_msg, out_path_str) = if let Some(path) = &saved.path {
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            let clip_hint = if saved.copied_to_clipboard {
+                                "Copied to clipboard (Ctrl+V ready) & saved"
+                            } else {
+                                "Saved"
+                            };
+                            let summary =
+                                format!("{clip_hint}: {name} ({}×{})", saved.width, saved.height);
+                            let full = format!("{summary} -> {}", path.display());
+                            (summary, full, path.display().to_string())
                         } else {
-                            "Saved"
+                            let summary = if saved.copied_to_clipboard {
+                                format!(
+                                    "Copied to clipboard (Ctrl+V ready, not saved) ({}×{})",
+                                    saved.width, saved.height
+                                )
+                            } else {
+                                format!("Captured (not saved) ({}×{})", saved.width, saved.height)
+                            };
+                            (summary.clone(), summary, String::new())
                         };
-                        let msg = format!("{clip_hint}: {name} ({}×{})", saved.width, saved.height);
                         self.manager_form.notice = Some((msg.clone(), false));
-                        self.preview_notice = Some(msg.clone());
+                        self.preview_notice = Some(msg);
                         self.hub.push_log(LogEntry {
                             timestamp: Utc::now(),
                             source: "share".into(),
                             level: LogLevel::Success,
-                            message: format!("{msg} -> {}", saved.path.display()),
+                            message: log_msg,
                         });
                         if let Some(cid) = job.ipc_capture_id {
                             self.hub.complete_capture(
                                 cid,
                                 Ok(CaptureOutput {
-                                    path: saved.path.display().to_string(),
+                                    path: out_path_str,
                                     width: saved.width,
                                     height: saved.height,
                                     rendered_at: job.rendered_at,
@@ -2837,6 +2878,8 @@ impl VeilDaemon {
                 Some(id),
                 None,
                 true,
+                true,
+                None,
                 false,
                 None,
             ),
@@ -3361,11 +3404,13 @@ impl VeilDaemon {
                 None,
                 None,
                 true,
+                true,
+                None,
                 false,
                 None,
             );
         }
-        self.capture_surface_ext(surface, false, None, None, true, false, None)
+        self.capture_surface_ext(surface, false, None, None, true, true, None, false, None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3376,6 +3421,8 @@ impl VeilDaemon {
         instance_id: Option<String>,
         override_style: Option<(bool, bool)>,
         copy_to_clipboard: bool,
+        save: bool,
+        out_path: Option<PathBuf>,
         close_temp_preview: bool,
         ipc_capture_id: Option<u64>,
     ) -> Task<Message> {
@@ -3386,6 +3433,8 @@ impl VeilDaemon {
             instance_id,
             override_style,
             copy_to_clipboard,
+            save,
+            out_path,
             close_temp_preview,
             ipc_capture_id,
         )
@@ -3400,6 +3449,8 @@ impl VeilDaemon {
         instance_id: Option<String>,
         override_style: Option<(bool, bool)>,
         copy_to_clipboard: bool,
+        save: bool,
+        out_path: Option<PathBuf>,
         close_temp_preview: bool,
         ipc_capture_id: Option<u64>,
     ) -> Task<Message> {
@@ -3460,6 +3511,8 @@ impl VeilDaemon {
                             card_style,
                             watermark,
                             copy_to_clipboard,
+                            save,
+                            out_path: out_path.clone(),
                             close_after: false,
                             expected_revision,
                             rendered_at,
@@ -3501,6 +3554,8 @@ impl VeilDaemon {
                         card_style,
                         watermark,
                         copy_to_clipboard,
+                        save,
+                        out_path: out_path.clone(),
                         close_after: false,
                         expected_revision,
                         rendered_at,
@@ -3527,6 +3582,8 @@ impl VeilDaemon {
                         card_style,
                         watermark,
                         copy_to_clipboard,
+                        save,
+                        out_path,
                         close_after: close_temp_preview,
                         expected_revision,
                         rendered_at,
@@ -3591,6 +3648,8 @@ impl VeilDaemon {
                     card_style,
                     watermark,
                     copy_to_clipboard,
+                    save,
+                    out_path,
                     close_after: false,
                     expected_revision,
                     rendered_at,
@@ -3751,12 +3810,16 @@ impl VeilDaemon {
                 card_style,
                 watermark,
                 copy_to_clipboard,
+                save,
+                out_path,
             } => self.capture_surface_ext(
                 surface,
                 secondary,
                 instance_id,
                 Some((card_style, watermark)),
                 copy_to_clipboard,
+                save,
+                out_path.map(PathBuf::from),
                 true,
                 capture_id,
             ),
@@ -3947,20 +4010,105 @@ impl VeilDaemon {
                     self.secure_desktop_seen = false;
                 }
             }
-        } else if self.config.general.idle_auto_lock_secs > 0 {
-            let os_idle = self.backend.idle_duration_secs();
-            let since_unlock = Instant::now()
-                .saturating_duration_since(self.last_unlocked_at)
-                .as_secs();
-            let effective_idle = os_idle.min(since_unlock);
-            if effective_idle >= self.config.general.idle_auto_lock_secs
-                && (!self.supports_security_lock() || self.config.security.password_hash.is_some())
-            {
-                info!(
-                    idle = effective_idle,
-                    "idle threshold reached — engaging Veil surface"
-                );
-                return self.enter_lock(self.config.general.default_lock_mode);
+        } else {
+            // Reconcile asynchronous OS teardown of Ghost virtual displays after unlock (#23).
+            if !self.tearing_down_virtual_monitors.is_empty() {
+                let raw = self.backend.list_monitors();
+                let still_present = raw
+                    .iter()
+                    .any(|m| self.tearing_down_virtual_monitors.contains(&m.name));
+                let expired = self
+                    .tearing_down_virtual_until
+                    .is_none_or(|deadline| Instant::now() >= deadline);
+                if !still_present || expired {
+                    self.tearing_down_virtual_monitors.clear();
+                    self.tearing_down_primary_physical = None;
+                    self.tearing_down_virtual_until = None;
+                    self.monitors = self.effective_monitors();
+                    self.hub.set_monitors(self.monitors.len());
+                    self.refresh_cached_state();
+                }
+            }
+
+            if self.config.general.idle_auto_lock_secs > 0 {
+                let os_idle = self.backend.idle_duration_secs();
+                let since_unlock = Instant::now()
+                    .saturating_duration_since(self.last_unlocked_at)
+                    .as_secs();
+                let effective_idle = os_idle.min(since_unlock);
+                let lock_ready =
+                    !self.supports_security_lock() || self.config.security.password_hash.is_some();
+
+                // When the user returns after an idle permission-fallback OS lock, restore
+                // Display Keep-Awake and surface Control Center once if permissions are still needed.
+                if self.idle_perm_fallback_triggered && os_idle < 5 {
+                    self.idle_perm_fallback_triggered = false;
+                    let _ = self.backend.set_keep_awake(
+                        self.config.general.keep_awake_always,
+                        self.config.general.keep_awake_display,
+                    );
+                    self.permissions = self.backend.check_permissions();
+                    if self.permissions.all_granted {
+                        self.perm_return_prompt_shown = false;
+                    } else if !self.perm_return_prompt_shown {
+                        self.perm_return_prompt_shown = true;
+                        self.manager_form.tab = ManagerTab::Overview;
+                        self.manager_form.notice = Some((
+                            "Idle auto-lock fell back to OS Lock because macOS Accessibility / Input Monitoring permissions need to be re-granted (e.g. after upgrading Veil). Click Grant below.".into(),
+                            true,
+                        ));
+                        return self.open_manager_window();
+                    }
+                }
+
+                if lock_ready
+                    && !self.idle_perm_fallback_triggered
+                    && effective_idle >= self.config.general.idle_auto_lock_secs
+                {
+                    if self.supports_security_lock() {
+                        self.permissions = self.backend.check_permissions();
+                    }
+                    match decide_idle_auto_lock(
+                        self.supports_security_lock(),
+                        self.permissions.all_granted,
+                    ) {
+                        IdleAutoLockDecision::EngageVeilLock => {
+                            self.perm_return_prompt_shown = false;
+                            info!(
+                                idle = effective_idle,
+                                "idle threshold reached — engaging Veil surface"
+                            );
+                            return self.enter_lock(self.config.general.default_lock_mode);
+                        }
+                        IdleAutoLockDecision::FallbackOsLock => {
+                            // Fail-safe (#21): never leave the machine unlocked & awake or spam
+                            // System Settings every second when the user is away and TCC grants
+                            // were invalidated (e.g. after upgrading an ad-hoc macOS build).
+                            self.idle_perm_fallback_triggered = true;
+                            self.last_unlocked_at = Instant::now();
+                            let _ = self
+                                .backend
+                                .set_keep_awake(self.config.general.keep_awake_always, false);
+                            let lock_err = self.backend.trigger_system_hard_lock().err();
+                            warn!(
+                                idle = effective_idle,
+                                os_lock_err = ?lock_err,
+                                "idle auto-lock: OS permissions missing — engaged OS lock fail-safe"
+                            );
+                            self.hub.push_log(LogEntry {
+                                timestamp: Utc::now(),
+                                source: "security".into(),
+                                level: LogLevel::Warn,
+                                message: "Idle auto-lock could not start Ghost Lock (OS Accessibility / Input Monitoring permissions missing — re-grant required after upgrade). Engaged native OS Lock and paused display keep-awake as fail-safe.".into(),
+                            });
+                            self.manager_form.notice = Some((
+                                "Ghost Lock paused: OS permissions need to be re-granted after upgrade. Idle auto-lock fell back to native OS Lock.".into(),
+                                true,
+                            ));
+                            self.refresh_cached_state();
+                        }
+                    }
+                }
             }
         }
 
@@ -4258,27 +4406,17 @@ impl VeilDaemon {
 
     fn effective_monitors(&self) -> Vec<MonitorRect> {
         let all = self.backend.list_monitors();
-        if self.ghost_virtual_monitors.is_empty() {
-            return all;
-        }
-        let mut physical: Vec<MonitorRect> = all
+        let excluded: Vec<String> = self
+            .ghost_virtual_monitors
             .iter()
-            .filter(|m| !self.ghost_virtual_monitors.contains(&m.name))
+            .chain(self.tearing_down_virtual_monitors.iter())
             .cloned()
             .collect();
-        if physical.is_empty() {
-            return all;
-        }
-        let primary_name = self
+        let primary_hint = self
             .ghost_primary_physical
-            .clone()
-            .filter(|n| physical.iter().any(|m| &m.name == n))
-            .unwrap_or_else(|| physical[0].name.clone());
-        for m in &mut physical {
-            m.is_primary = m.name == primary_name;
-        }
-        physical.sort_by_key(|m| (!m.is_primary, m.index));
-        physical
+            .as_deref()
+            .or(self.tearing_down_primary_physical.as_deref());
+        filter_effective_monitors(all, &excluded, primary_hint)
     }
 
     fn engage_native_os_lock_with_awake(&mut self) -> Task<Message> {
@@ -4451,13 +4589,15 @@ impl VeilDaemon {
 
         let (vd_guard, excluded_monitors) = if mode == LockMode::Ghost {
             // Remember which physical monitor is primary BEFORE the virtual display takes over
-            // the OS main-display slot, so Lock role assignment stays bound to physical screens.
+            // the OS main-display slot (filtering any still-tearing-down virtual display too).
             let pre_primary = self
-                .backend
-                .list_monitors()
+                .effective_monitors()
                 .into_iter()
                 .find(|m| m.is_primary)
                 .map(|m| m.name);
+            self.tearing_down_virtual_monitors.clear();
+            self.tearing_down_primary_physical = None;
+            self.tearing_down_virtual_until = None;
             match self.backend.prepare_ghost_display() {
                 Ok(iso) => {
                     if !iso.excluded_monitor_names.is_empty() {
@@ -4651,9 +4791,16 @@ impl VeilDaemon {
 
         self.input_gate = None;
         self.virtual_display = None;
-        self.ghost_virtual_monitors.clear();
-        self.ghost_primary_physical = None;
+        self.idle_perm_fallback_triggered = false;
+        let torn_down = std::mem::take(&mut self.ghost_virtual_monitors);
+        let prev_primary = self.ghost_primary_physical.take();
+        if !torn_down.is_empty() {
+            self.tearing_down_virtual_monitors = torn_down;
+            self.tearing_down_primary_physical = prev_primary;
+            self.tearing_down_virtual_until = Some(Instant::now() + Duration::from_secs(10));
+        }
         self.monitors = self.effective_monitors();
+        self.hub.set_monitors(self.monitors.len());
 
         let _ = self.backend.set_keep_awake(
             self.config.general.keep_awake_always,
@@ -5809,6 +5956,55 @@ fn select_physical_lock_monitors(
     physical
 }
 
+/// Filter out active or asynchronously tearing-down Ghost virtual displays while preserving
+/// the physical primary monitor assignment for `veil status` and Control Center (#23).
+fn filter_effective_monitors(
+    all: Vec<MonitorRect>,
+    excluded_virtual: &[String],
+    primary_hint: Option<&str>,
+) -> Vec<MonitorRect> {
+    if excluded_virtual.is_empty() {
+        return all;
+    }
+    let mut physical: Vec<MonitorRect> = all
+        .iter()
+        .filter(|m| !excluded_virtual.contains(&m.name))
+        .cloned()
+        .collect();
+    if physical.is_empty() {
+        return all;
+    }
+    let primary_name = primary_hint
+        .filter(|n| physical.iter().any(|m| m.name == *n))
+        .map(str::to_string)
+        .unwrap_or_else(|| physical[0].name.clone());
+    for m in &mut physical {
+        m.is_primary = m.name == primary_name;
+    }
+    physical.sort_by_key(|m| (!m.is_primary, m.index));
+    physical
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IdleAutoLockDecision {
+    EngageVeilLock,
+    FallbackOsLock,
+}
+
+/// Decide what idle auto-lock should do when the idle threshold is reached (#21).
+/// When OS security permissions are missing (e.g. macOS TCC cdhash invalidation after upgrade),
+/// never leave the machine unlocked & awake: fall back to native OS lock.
+fn decide_idle_auto_lock(
+    supports_security_lock: bool,
+    permissions_granted: bool,
+) -> IdleAutoLockDecision {
+    if supports_security_lock && !permissions_granted {
+        IdleAutoLockDecision::FallbackOsLock
+    } else {
+        IdleAutoLockDecision::EngageVeilLock
+    }
+}
+
 /// Validate a GUI password setup or change request:
 /// - If a password hash already exists, the current password must be provided and verified.
 /// - The new password must be non-empty and match the confirmation input.
@@ -6177,6 +6373,62 @@ mod tests {
         assert!(validate_password_update(Some(&existing), "old-pass", "", "").is_err());
         assert!(
             validate_password_update(Some(&existing), "old-pass", "new-pass", "new-pass").is_ok()
+        );
+    }
+
+    #[test]
+    fn effective_monitors_filters_tearing_down_virtual_display_and_preserves_primary() {
+        let virtual_mon = MonitorRect {
+            index: 0,
+            name: "DISPLAY-67".into(),
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            is_primary: true,
+            scale_factor: 1.0,
+        };
+        let phys_mon = MonitorRect {
+            index: 1,
+            name: "DISPLAY-1".into(),
+            x: 2560,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            is_primary: false,
+            scale_factor: 1.0,
+        };
+
+        // Immediately after unlock while macOS asynchronously tears down DISPLAY-67:
+        // DISPLAY-67 must NOT appear as role=primary and DISPLAY-1 must stay primary (#23).
+        let post_unlock = filter_effective_monitors(
+            vec![virtual_mon, phys_mon.clone()],
+            &["DISPLAY-67".to_string()],
+            Some("DISPLAY-1"),
+        );
+        assert_eq!(post_unlock.len(), 1);
+        assert_eq!(post_unlock[0].name, "DISPLAY-1");
+        assert!(post_unlock[0].is_primary);
+
+        // Once macOS finishes removing DISPLAY-67 and tearing_down list is cleared:
+        let settled = filter_effective_monitors(vec![phys_mon], &[], None);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].name, "DISPLAY-1");
+    }
+
+    #[test]
+    fn idle_auto_lock_falls_back_to_os_lock_when_permissions_missing() {
+        assert_eq!(
+            decide_idle_auto_lock(true, true),
+            IdleAutoLockDecision::EngageVeilLock
+        );
+        assert_eq!(
+            decide_idle_auto_lock(false, false),
+            IdleAutoLockDecision::EngageVeilLock
+        );
+        assert_eq!(
+            decide_idle_auto_lock(true, false),
+            IdleAutoLockDecision::FallbackOsLock
         );
     }
 }

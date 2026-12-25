@@ -1690,6 +1690,16 @@ async fn run_cli_command(
             out,
             no_save,
         } => {
+            let resolved_out = out.map(|dest| {
+                if dest.is_relative() {
+                    std::env::current_dir()
+                        .map(|cwd| cwd.join(&dest))
+                        .unwrap_or(dest)
+                } else {
+                    dest
+                }
+            });
+            let save = resolved_out.is_some() || !no_save;
             let resp = send_request(
                 &pipe,
                 IpcRequest::CaptureSurface {
@@ -1699,6 +1709,8 @@ async fn run_cli_command(
                     card_style: !raw,
                     watermark: !no_watermark,
                     copy_to_clipboard: !no_clipboard,
+                    save,
+                    out_path: resolved_out.as_ref().map(|p| p.display().to_string()),
                 },
                 token,
             )
@@ -1717,24 +1729,28 @@ async fn run_cli_command(
                     } else {
                         "clipboard=off"
                     };
-                    if let Some(dest) = out {
-                        if let Some(parent) = dest.parent()
-                            && !parent.as_os_str().is_empty()
-                        {
-                            let _ = std::fs::create_dir_all(parent);
+                    if let Some(dest) = resolved_out {
+                        // Newer daemons write directly to `dest` and log the real path.
+                        // Keep a fallback copy+remove only when talking to an older daemon.
+                        if !path.is_empty() && std::path::Path::new(&path) != dest.as_path() {
+                            if let Some(parent) = dest.parent()
+                                && !parent.as_os_str().is_empty()
+                            {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            std::fs::copy(&path, &dest).with_context(|| {
+                                format!("failed to copy shot to {}", dest.display())
+                            })?;
+                            let _ = std::fs::remove_file(&path);
                         }
-                        std::fs::copy(&path, &dest).with_context(|| {
-                            format!("failed to copy shot to {}", dest.display())
-                        })?;
-                        // `--out` means "write here": don't leave a duplicate in the default
-                        // screenshots folder.
-                        let _ = std::fs::remove_file(&path);
                         println!(
                             "OK: {} ({width}x{height}, rendered {rendered_at}, {clip_tag})",
                             dest.display()
                         );
-                    } else if no_save {
-                        let _ = std::fs::remove_file(&path);
+                    } else if !save {
+                        if !path.is_empty() {
+                            let _ = std::fs::remove_file(&path);
+                        }
                         println!(
                             "OK: not saved ({width}x{height}, rendered {rendered_at}, {clip_tag})"
                         );

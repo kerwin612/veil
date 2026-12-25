@@ -19,13 +19,15 @@ pub struct ShareOptions {
     pub card_style: bool,
     pub watermark: bool,
     pub copy_to_clipboard: bool,
+    pub save: bool,
+    pub out_path: Option<PathBuf>,
     pub surface_slug: String,
     pub theme: VeilTheme,
 }
 
 #[derive(Debug, Clone)]
 pub struct SavedShot {
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
     pub width: u32,
     pub height: u32,
     pub copied_to_clipboard: bool,
@@ -60,24 +62,43 @@ pub fn save_and_copy_shot(
 
     let (final_rgba, out_w, out_h) = compose_share_image(raw_rgba, width, height, opts);
 
-    let dir = screenshots_dir(config_path);
-    std::fs::create_dir_all(&dir)
-        .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+    let saved_path = if opts.save {
+        let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f");
+        let seq = SHOT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let (out_path, tmp_path) = if let Some(custom) = &opts.out_path {
+            let parent = custom
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            (
+                custom.clone(),
+                parent.join(format!(".veil-tmp-{stamp}-{seq}.png")),
+            )
+        } else {
+            let dir = screenshots_dir(config_path);
+            std::fs::create_dir_all(&dir)
+                .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+            let filename = format!("veil-{}-{stamp}-{seq}.png", opts.surface_slug);
+            (
+                dir.join(filename),
+                dir.join(format!(".veil-tmp-{stamp}-{seq}.png")),
+            )
+        };
 
-    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f");
-    let seq = SHOT_SEQ.fetch_add(1, Ordering::Relaxed);
-    let filename = format!("veil-{}-{stamp}-{seq}.png", opts.surface_slug);
-    let out_path = dir.join(filename);
-    let tmp_path = dir.join(format!(".veil-tmp-{stamp}-{seq}.png"));
-
-    if let Err(err) = write_png(&tmp_path, &final_rgba, out_w, out_h) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp_path, &out_path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("failed to finalize {}: {err}", out_path.display()));
-    }
+        if let Err(err) = write_png(&tmp_path, &final_rgba, out_w, out_h) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        if let Err(err) = std::fs::rename(&tmp_path, &out_path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("failed to finalize {}: {err}", out_path.display()));
+        }
+        Some(out_path)
+    } else {
+        None
+    };
 
     let copied_to_clipboard = if opts.copy_to_clipboard {
         backend
@@ -88,7 +109,7 @@ pub fn save_and_copy_shot(
     };
 
     Ok(SavedShot {
-        path: out_path,
+        path: saved_path,
         width: out_w,
         height: out_h,
         copied_to_clipboard,
@@ -425,6 +446,8 @@ mod tests {
             card_style: true,
             watermark: true,
             copy_to_clipboard: false,
+            save: true,
+            out_path: None,
             surface_slug: "hud".into(),
             theme: VeilTheme::obsidian(),
         };
@@ -434,7 +457,7 @@ mod tests {
 
         let raw_opts = ShareOptions {
             card_style: false,
-            ..card_opts
+            ..card_opts.clone()
         };
         let (raw_out, rw, rh) = compose_share_image(&raw, src_w, src_h, &raw_opts);
         assert_eq!((rw, rh), (src_w, src_h));
@@ -445,5 +468,54 @@ mod tests {
         let bytes = std::fs::read(&tmp).expect("read png");
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let _ = std::fs::remove_file(&tmp);
+
+        // Issue #22: `--out` writes directly to the requested path and `--no-save` writes nothing.
+        let backend = veil_platform::default_backend();
+        let fake_cfg = std::env::temp_dir()
+            .join("veil-share-cfg")
+            .join("config.toml");
+        let custom_dir =
+            std::env::temp_dir().join(format!("veil-share-out-{}", std::process::id()));
+        let custom_file = custom_dir.join("custom.png");
+        let saved_custom = save_and_copy_shot(
+            &raw,
+            src_w,
+            src_h,
+            &ShareOptions {
+                card_style: false,
+                watermark: false,
+                copy_to_clipboard: false,
+                save: true,
+                out_path: Some(custom_file.clone()),
+                surface_slug: "lock-primary".into(),
+                theme: VeilTheme::obsidian(),
+            },
+            &fake_cfg,
+            backend.as_ref(),
+        )
+        .expect("save directly to custom out_path");
+        assert_eq!(saved_custom.path.as_deref(), Some(custom_file.as_path()));
+        assert!(custom_file.is_file());
+        let _ = std::fs::remove_dir_all(&custom_dir);
+
+        let not_saved = save_and_copy_shot(
+            &raw,
+            src_w,
+            src_h,
+            &ShareOptions {
+                card_style: false,
+                watermark: false,
+                copy_to_clipboard: false,
+                save: false,
+                out_path: None,
+                surface_slug: "lock-primary".into(),
+                theme: VeilTheme::obsidian(),
+            },
+            &fake_cfg,
+            backend.as_ref(),
+        )
+        .expect("capture without saving");
+        assert!(not_saved.path.is_none());
+        assert_eq!((not_saved.width, not_saved.height), (src_w, src_h));
     }
 }

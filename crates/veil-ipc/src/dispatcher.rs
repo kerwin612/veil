@@ -36,6 +36,8 @@ pub async fn dispatch_envelope_async(
         card_style,
         watermark,
         copy_to_clipboard,
+        save,
+        out_path,
     } = envelope.payload
     {
         let (capture_id, rx) = hub.register_capture_waiter();
@@ -47,6 +49,8 @@ pub async fn dispatch_envelope_async(
             card_style,
             watermark,
             copy_to_clipboard,
+            save,
+            out_path,
         });
         return match tokio::time::timeout(Duration::from_secs(6), rx).await {
             Ok(Ok(Ok(out))) => IpcResponse::CaptureResult {
@@ -304,6 +308,8 @@ pub fn dispatch_request(
             card_style,
             watermark,
             copy_to_clipboard,
+            save,
+            out_path,
         } => {
             hub.emit(HubEvent::CaptureSurfaceRequested {
                 capture_id: None,
@@ -313,6 +319,8 @@ pub fn dispatch_request(
                 card_style,
                 watermark,
                 copy_to_clipboard,
+                save,
+                out_path,
             });
             IpcResponse::ok(format!("capture scheduled ({})", surface.as_str()))
         }
