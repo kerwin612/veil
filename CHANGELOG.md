@@ -4,6 +4,14 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.4] - 2026-12-25
+
+### Fixed
+- **Lock Screen `slot_agent_list` Intrinsic Sizing Regression (`crates/veil-ui/src/view.rs`, `crates/veil-protocol/src/layout.rs`, #20)**:
+  - Fixed a `v0.9.2` regression where `slot_agent_list` on `SurfaceKind::Lock` unconditionally claimed `Length::Fill` via `responsive()`, breaking layouts that place `slot_agent_list` inside `shrink`-height containers — including the bundled `busy-coder:lock` layout (which pushed `slot_widget_grid` to the bottom with a blank gap) and third-party lock layouts (`column(shrink) → row(shrink)`).
+  - `render_node` now propagates ancestor vertical height constraints (`RenderFlow`), so `slot_agent_list` automatically uses `responsive(...).height(Length::Fill)` only inside bounded Lock containers (`Fill`/`FillPortion`/`Fixed`) and sizes to intrinsic card content (`Length::Shrink`) inside `Shrink` containers or scrollable Panels — including the non-compact empty state (`compact = false`).
+  - Added optional `fit = "auto" | "content" | "fill"` (default `"auto"`) on `LayoutNode::SlotAgentList` so layout authors can also explicitly override vertical sizing behavior.
+
 ## [0.9.3] - 2026-12-18
 
 ### Improved
