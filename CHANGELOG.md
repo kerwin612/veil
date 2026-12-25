@@ -4,6 +4,19 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-12-25
+
+### Fixed
+- **macOS Upgrade TCC Fail-Safe & Idle Auto-Lock Protection (`install.sh`, `crates/veil-ui/src/daemon.rs`, #21)**:
+  - On macOS upgrades of ad-hoc (`cdhash`) signed builds, `install.sh` now detects the existing `Veil.app` install, clears stale `Accessibility` and `ListenEvent` TCC entries via `tccutil reset` (automatically skipped if a build is signed with a stable Developer ID requirement), and prints an explicit post-upgrade re-grant notice.
+  - When idle auto-lock triggers while OS permissions are missing, the daemon no longer spams `enter_lock()` / System Settings every second or leaves the Mac unlocked and awake: it logs one clear warning, pauses display keep-awake, and immediately falls back to native OS lock (`SACLockScreenImmediate`). Once the user returns, display keep-awake is restored and Control Center opens once to guide re-granting.
+- **Accurate Activity Log & Direct Output for `veil capture --out` / `--no-save` (`crates/veil-protocol`, `crates/veil-core`, `crates/veil-ipc`, `crates/veil-ui/src/share.rs`, `daemon.rs`, `crates/veil/src/main.rs`, #22)**:
+  - Added backward-compatible `save` and `out_path` fields to `IpcRequest::CaptureSurface`. `--out <path>` now writes atomically straight to the requested destination and logs the real path; `--no-save` skips disk writes completely and logs `Captured (not saved)` / `Copied to clipboard (..., not saved)`.
+- **Stale Ghost Virtual Display Role After macOS Unlock (`crates/veil-ui/src/daemon.rs`, #23)**:
+  - Tracked asynchronously tearing-down Ghost virtual displays across `exit_lock_with_intent` so `effective_monitors()`, `hub.set_monitors()`, and `veil status` immediately filter the removed virtual display and keep the physical display as `role=primary`, then reconcile automatically on `handle_tick` once macOS finishes removing it.
+- **macOS Installer Completion Message (`install.sh`, #24)**:
+  - Removed the stale `'Lock OS + Keep Awake'` reference (removed in `v0.8.8`) from the macOS install summary.
+
 ## [0.9.4] - 2026-12-25
 
 ### Fixed
