@@ -15,8 +15,9 @@ pub use builtin_layouts::{
 };
 pub use config::{
     ConfigError, DisplayConfig, GeneralConfig, IpcConfig, MonitorLockConfig, PluginsConfig,
-    ScreenCareMode, SecondaryMonitorMode, SecurityConfig, SurfaceModuleConfig, SurfacesConfig,
-    VeilConfig, default_lock_modules, default_lock_secondary_modules, default_panel_modules,
+    RdpSessionPolicy, ScreenCareMode, SecondaryMonitorMode, SecurityConfig, SurfaceModuleConfig,
+    SurfacesConfig, VeilConfig, default_lock_modules, default_lock_secondary_modules,
+    default_panel_modules,
 };
 pub use hub::{CaptureOutput, HubEvent, StateHub, UnlockIntent, WakeSource};
 pub use theme::{Rgba, VeilTheme};

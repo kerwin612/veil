@@ -93,6 +93,24 @@ impl Default for GeneralConfig {
     }
 }
 
+/// How Windows Ghost Lock behaves when an authenticated Windows Remote Desktop (RDP) session
+/// attaches to the workstation (which natively locks the physical console monitor via LogonUI).
+///
+/// Applies only to `LockMode::Ghost`; `LockMode::Strict` always stays strictly locked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RdpSessionPolicy {
+    /// Yield the Ghost Lock overlay & input gate while RDP is active (physical display is already
+    /// locked by Windows LogonUI), and automatically re-engage Ghost Lock the moment the session
+    /// returns to the physical console. Preserves Veil's Argon2id security invariant (recommended).
+    #[default]
+    Suspend,
+    /// Automatically unlock Ghost Lock when an authenticated Windows RDP session attaches.
+    Unlock,
+    /// Keep Veil Lock active even inside Windows RDP sessions (requires unlocking over RDP).
+    KeepLocked,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SecurityConfig {
@@ -106,6 +124,8 @@ pub struct SecurityConfig {
     pub max_failed_attempts_before_hard_lock: u32,
     /// Base cooldown in ms after a wrong password attempt.
     pub failed_attempt_cooldown_ms: u64,
+    /// Windows RDP session behavior for `Ghost` mode (`suspend` | `unlock` | `keep_locked`).
+    pub rdp_session_policy: RdpSessionPolicy,
 }
 
 impl Default for SecurityConfig {
@@ -116,6 +136,7 @@ impl Default for SecurityConfig {
             fallback_lock_on_secure_desktop: true,
             max_failed_attempts_before_hard_lock: 5,
             failed_attempt_cooldown_ms: 400,
+            rdp_session_policy: RdpSessionPolicy::Suspend,
         }
     }
 }

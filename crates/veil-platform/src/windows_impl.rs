@@ -3,8 +3,9 @@
 //! multi-monitor enumeration, and Secure Desktop (`Ctrl+Alt+Del`) detection.
 
 use crate::traits::{
-    AppWindowTheme, InputGateGuard, MonitorRect, PhysicalKeyEvent, PlatformBackend, PlatformError,
-    SurfaceWindowPolicy, format_launch_at_startup_command,
+    AppWindowTheme, DesktopSessionKind, InputGateGuard, MonitorRect, PhysicalKeyEvent,
+    PlatformBackend, PlatformError, SessionMonitorGuard, SurfaceWindowPolicy,
+    format_launch_at_startup_command,
 };
 use raw_window_handle::RawWindowHandle;
 use std::ffi::c_void;
@@ -43,6 +44,12 @@ use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
     RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
+use windows_sys::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+    WTS_PROTOCOL_TYPE_CONSOLE, WTSClientProtocolType, WTSConnectState, WTSDisconnected,
+    WTSFreeMemory, WTSQuerySessionInformationW, WTSRegisterSessionNotification,
+    WTSUnRegisterSessionNotification,
+};
 use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
 const DESKTOP_READOBJECTS: u32 = 0x0001;
@@ -56,16 +63,19 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetCursorPos,
-    GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK,
-    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsWindowVisible, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_THICKFRAME,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV,
+    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HWND_BOTTOM, HWND_NOTOPMOST,
+    HWND_TOP, HWND_TOPMOST, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, RegisterClassW,
+    SM_REMOTESESSION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
+    WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT,
+    WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
@@ -73,6 +83,133 @@ const LLMHF_INJECTED_FLAG: u32 = 0x0000_0001;
 const LLMHF_LOWER_IL_INJECTED_FLAG: u32 = 0x0000_0002;
 /// `ToUnicodeEx` flag (Win10 1607+): do not alter keyboard dead-key state.
 const TO_UNICODE_NO_STATE_CHANGE: u32 = 0x0000_0004;
+const ERROR_CLASS_ALREADY_EXISTS_CODE: u32 = 1410;
+const WTS_DOWN_STATE: i32 = 8;
+const WTS_RESET_STATE: i32 = 7;
+
+fn session_tx_slot() -> &'static Mutex<Option<mpsc::UnboundedSender<DesktopSessionKind>>> {
+    static SLOT: OnceLock<Mutex<Option<mpsc::UnboundedSender<DesktopSessionKind>>>> =
+        OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Pure classifier translating Win32 WTS session queries and `SM_REMOTESESSION` into a
+/// platform-independent `DesktopSessionKind`.
+fn classify_windows_session(
+    connect_state: Option<i32>,
+    protocol_type: Option<u16>,
+    sm_remote: bool,
+) -> DesktopSessionKind {
+    if matches!(
+        connect_state,
+        Some(s) if s == WTSDisconnected || s == WTS_DOWN_STATE || s == WTS_RESET_STATE
+    ) {
+        return DesktopSessionKind::Disconnected;
+    }
+    if protocol_type.is_some_and(|p| u32::from(p) != WTS_PROTOCOL_TYPE_CONSOLE) || sm_remote {
+        return DesktopSessionKind::RemoteDesktop;
+    }
+    DesktopSessionKind::Console
+}
+
+fn query_current_windows_session() -> DesktopSessionKind {
+    let connect_state = unsafe {
+        let mut buf: *mut u16 = std::ptr::null_mut();
+        let mut bytes: u32 = 0;
+        let ok = WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSConnectState,
+            &mut buf,
+            &mut bytes,
+        );
+        let val = if ok != 0 && !buf.is_null() && bytes as usize >= size_of::<i32>() {
+            Some(*(buf as *const i32))
+        } else {
+            None
+        };
+        if !buf.is_null() {
+            WTSFreeMemory(buf as *mut c_void);
+        }
+        val
+    };
+
+    let protocol_type = unsafe {
+        let mut buf: *mut u16 = std::ptr::null_mut();
+        let mut bytes: u32 = 0;
+        let ok = WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSClientProtocolType,
+            &mut buf,
+            &mut bytes,
+        );
+        let val = if ok != 0 && !buf.is_null() && bytes as usize >= size_of::<u16>() {
+            Some(*buf)
+        } else {
+            None
+        };
+        if !buf.is_null() {
+            WTSFreeMemory(buf as *mut c_void);
+        }
+        val
+    };
+
+    let sm_remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 };
+    classify_windows_session(connect_state, protocol_type, sm_remote)
+}
+
+unsafe extern "system" fn session_listener_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_WTSSESSION_CHANGE {
+        let event = wparam as u32;
+        if matches!(
+            event,
+            WTS_CONSOLE_CONNECT
+                | WTS_CONSOLE_DISCONNECT
+                | WTS_REMOTE_CONNECT
+                | WTS_REMOTE_DISCONNECT
+                | WTS_SESSION_LOCK
+                | WTS_SESSION_UNLOCK
+        ) {
+            let kind = query_current_windows_session();
+            debug!(event, ?kind, "received WM_WTSSESSION_CHANGE");
+            if let Ok(guard) = session_tx_slot().lock()
+                && let Some(tx) = guard.as_ref()
+            {
+                let _ = tx.send(kind);
+            }
+        }
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+struct WindowsSessionMonitorGuard {
+    thread_id: u32,
+    join: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl SessionMonitorGuard for WindowsSessionMonitorGuard {}
+
+impl Drop for WindowsSessionMonitorGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = session_tx_slot().lock() {
+            *guard = None;
+        }
+        unsafe {
+            PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+        }
+        if let Ok(mut guard) = self.join.lock()
+            && let Some(handle) = guard.take()
+        {
+            let _ = handle.join();
+        }
+    }
+}
 
 // ---- Global hook state (Win32 LL hooks require extern "system" callbacks) ----
 
@@ -751,6 +888,105 @@ impl PlatformBackend for WindowsBackend {
         }
     }
 
+    fn desktop_session_kind(&self) -> DesktopSessionKind {
+        query_current_windows_session()
+    }
+
+    fn start_session_monitor(
+        &self,
+        tx: mpsc::UnboundedSender<DesktopSessionKind>,
+    ) -> Result<Option<Box<dyn SessionMonitorGuard>>, PlatformError> {
+        if let Ok(mut guard) = session_tx_slot().lock() {
+            *guard = Some(tx);
+        }
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<u32, String>>(1);
+        let join = thread::Builder::new()
+            .name("veil-win-wts-monitor".into())
+            .spawn(move || {
+                let tid = unsafe { GetCurrentThreadId() };
+                let class_name: Vec<u16> = "VeilWtsSessionMonitorClass\0".encode_utf16().collect();
+                let wc = WNDCLASSW {
+                    style: 0,
+                    lpfnWndProc: Some(session_listener_wnd_proc),
+                    cbClsExtra: 0,
+                    cbWndExtra: 0,
+                    hInstance: std::ptr::null_mut(),
+                    hIcon: std::ptr::null_mut(),
+                    hCursor: std::ptr::null_mut(),
+                    hbrBackground: std::ptr::null_mut(),
+                    lpszMenuName: std::ptr::null(),
+                    lpszClassName: class_name.as_ptr(),
+                };
+                unsafe {
+                    if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS_CODE
+                    {
+                        let code = GetLastError();
+                        let _ = ready_tx.send(Err(format!("RegisterClassW failed: {code}")));
+                        return;
+                    }
+                    // WTSRegisterSessionNotification requires a top-level window (not HWND_MESSAGE).
+                    let hwnd = CreateWindowExW(
+                        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                        class_name.as_ptr(),
+                        class_name.as_ptr(),
+                        WS_POPUP,
+                        0,
+                        0,
+                        0,
+                        0,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    );
+                    if hwnd.is_null() {
+                        let code = GetLastError();
+                        let _ = ready_tx.send(Err(format!("CreateWindowExW failed: {code}")));
+                        return;
+                    }
+                    if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) == 0 {
+                        let code = GetLastError();
+                        DestroyWindow(hwnd);
+                        let _ = ready_tx.send(Err(format!(
+                            "WTSRegisterSessionNotification failed: {code}"
+                        )));
+                        return;
+                    }
+                    info!("Windows WTS session notification listener active");
+                    let _ = ready_tx.send(Ok(tid));
+
+                    let mut msg: MSG = zeroed();
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    WTSUnRegisterSessionNotification(hwnd);
+                    DestroyWindow(hwnd);
+                    info!("Windows WTS session notification listener stopped");
+                }
+            })
+            .map_err(|e| PlatformError::OsError {
+                api: "spawn_wts_monitor",
+                code: e.raw_os_error().unwrap_or(1) as u32,
+            })?;
+
+        match ready_rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(Ok(thread_id)) => Ok(Some(Box::new(WindowsSessionMonitorGuard {
+                thread_id,
+                join: Mutex::new(Some(join)),
+            }))),
+            Ok(Err(reason)) => {
+                warn!(%reason, "Windows WTS session listener unavailable; falling back to tick polling");
+                Ok(None)
+            }
+            Err(_) => {
+                warn!("Windows WTS session listener timed out; falling back to tick polling");
+                Ok(None)
+            }
+        }
+    }
+
     fn idle_duration_secs(&self) -> u64 {
         unsafe {
             let mut info = LASTINPUTINFO {
@@ -1308,5 +1544,62 @@ mod tests {
             None
         );
         set_run_key_value(&test_val, false, "").expect("idempotent second delete");
+    }
+
+    #[test]
+    fn windows_session_classifier_distinguishes_console_rdp_and_disconnected() {
+        // Active physical console (including third-party remote tools like Sunlogin / UU Remote)
+        assert_eq!(
+            classify_windows_session(Some(0), Some(0), false),
+            DesktopSessionKind::Console
+        );
+        // Active Windows RDP session (protocol 2 = RDP)
+        assert_eq!(
+            classify_windows_session(Some(0), Some(2), true),
+            DesktopSessionKind::RemoteDesktop
+        );
+        // RemoteFX / vGPU RDP where SM_REMOTESESSION may be false but WTS protocol is RDP
+        assert_eq!(
+            classify_windows_session(Some(0), Some(2), false),
+            DesktopSessionKind::RemoteDesktop
+        );
+        // Fallback when WTS queries fail but SM_REMOTESESSION is true
+        assert_eq!(
+            classify_windows_session(None, None, true),
+            DesktopSessionKind::RemoteDesktop
+        );
+        // Disconnected RDP session (physical screen is locked at Winlogon)
+        assert_eq!(
+            classify_windows_session(Some(WTSDisconnected), Some(2), true),
+            DesktopSessionKind::Disconnected
+        );
+        assert_eq!(
+            classify_windows_session(Some(WTSDisconnected), Some(0), false),
+            DesktopSessionKind::Disconnected
+        );
+    }
+
+    #[test]
+    fn windows_live_wts_session_query_and_monitor_lifecycle_work_cleanly() {
+        let backend = WindowsBackend::new();
+        let kind = backend.desktop_session_kind();
+        assert!(matches!(
+            kind,
+            DesktopSessionKind::Console
+                | DesktopSessionKind::RemoteDesktop
+                | DesktopSessionKind::Disconnected
+        ));
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let guard = backend
+            .start_session_monitor(tx)
+            .expect("start_session_monitor should succeed");
+        assert!(
+            guard.is_some(),
+            "Windows WTS session monitor should register cleanly"
+        );
+        // Dropping the guard must post WM_QUIT, unregister WTS notification, destroy the hidden
+        // window, and join the thread without hanging.
+        drop(guard);
     }
 }

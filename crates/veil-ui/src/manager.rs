@@ -15,8 +15,8 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Padding, Shadow, Vector};
 use std::collections::HashMap;
 use veil_core::{
-    BUILTIN_LOCK_DEFAULT, BUILTIN_PANEL_DEFAULT, ScreenCareMode, SurfaceModuleConfig, VeilConfig,
-    VeilTheme,
+    BUILTIN_LOCK_DEFAULT, BUILTIN_PANEL_DEFAULT, RdpSessionPolicy, ScreenCareMode,
+    SurfaceModuleConfig, VeilConfig, VeilTheme,
 };
 use veil_platform::{MonitorRect, PermissionKind, PlatformPermissionStatus};
 use veil_protocol::{
@@ -185,6 +185,8 @@ pub enum ManagerAction {
     ToggleKeepAwake(bool),
     ToggleWatchdogFallback(bool),
     ToggleSecureDesktopFallback(bool),
+    SetRdpSessionPolicy(RdpSessionPolicy),
+    DisarmRdpSuspendedLock,
     PasswordCurrentChanged(String),
     PasswordInputChanged(String),
     PasswordConfirmChanged(String),
@@ -767,6 +769,8 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     };
     let lock_status_color = if !security_lock_os {
         pal.success
+    } else if status.rdp_lock_suspended {
+        pal.accent
     } else if !password_set || !data.permissions.all_granted {
         pal.warn
     } else {
@@ -774,6 +778,8 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     };
     let lock_status_label = if !security_lock_os {
         "Zero-Permission Ready"
+    } else if status.rdp_lock_suspended {
+        "RDP Yielded"
     } else if !password_set {
         "Set Password First"
     } else if !data.permissions.all_granted {
@@ -806,7 +812,14 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         .align_y(Alignment::Center)
         .into()
     } else {
-        let lock_cta = if !password_set {
+        let lock_cta = if status.rdp_lock_suspended {
+            styled_button(
+                "Unlock & Disarm",
+                ButtonTone::Tinted(pal.warn),
+                pal,
+                ManagerAction::DisarmRdpSuspendedLock,
+            )
+        } else if !password_set {
             styled_button(
                 "Set Password →",
                 ButtonTone::Tinted(pal.warn),
@@ -3636,16 +3649,60 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     }
 
     if caps.secure_desktop_detection {
-        guards_col = guards_col.push(hairline(pal)).push(setting_row(
-            "Ctrl+Alt+Del Secure Desktop Escalation",
-            "Escalates immediately to OS Win+L if someone opens the Secure Desktop while locked.",
-            styled_toggler(
-                data.config.security.fallback_lock_on_secure_desktop,
+        let rdp_policy = data.config.security.rdp_session_policy;
+        let rdp_selector = row![
+            styled_button(
+                "Yield & Re-Lock",
+                if rdp_policy == RdpSessionPolicy::Suspend {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Secondary
+                },
                 pal,
-                ManagerAction::ToggleSecureDesktopFallback,
+                ManagerAction::SetRdpSessionPolicy(RdpSessionPolicy::Suspend),
             ),
-            pal,
-        ));
+            styled_button(
+                "Auto-Unlock",
+                if rdp_policy == RdpSessionPolicy::Unlock {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Secondary
+                },
+                pal,
+                ManagerAction::SetRdpSessionPolicy(RdpSessionPolicy::Unlock),
+            ),
+            styled_button(
+                "Keep Locked",
+                if rdp_policy == RdpSessionPolicy::KeepLocked {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Secondary
+                },
+                pal,
+                ManagerAction::SetRdpSessionPolicy(RdpSessionPolicy::KeepLocked),
+            ),
+        ]
+        .spacing(6);
+
+        guards_col = guards_col
+            .push(hairline(pal))
+            .push(setting_row(
+                "Ctrl+Alt+Del Secure Desktop Escalation",
+                "Escalates immediately to OS Win+L if someone opens the Secure Desktop while locked.",
+                styled_toggler(
+                    data.config.security.fallback_lock_on_secure_desktop,
+                    pal,
+                    ManagerAction::ToggleSecureDesktopFallback,
+                ),
+                pal,
+            ))
+            .push(hairline(pal))
+            .push(setting_row(
+                "Windows Remote Desktop (RDP) Ghost Policy",
+                "Windows RDP natively locks the physical monitor via LogonUI. Yield & Re-Lock pauses Ghost Lock while RDP is active and immediately re-engages it upon returning to the physical console. Strict mode always stays locked.",
+                rdp_selector.into(),
+                pal,
+            ));
     }
 
     if !data.permissions.all_granted {

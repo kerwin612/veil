@@ -152,6 +152,36 @@ pub enum PermissionKind {
     InputMonitoring,
 }
 
+/// Current OS desktop session transport for the running user session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DesktopSessionKind {
+    /// Attached directly to physical local console monitor(s).
+    /// Third-party remote desktop tools (Sunlogin, UU Remote, ToDesk, Parsec, RustDesk) also run
+    /// inside this state while `WDA_EXCLUDEFROMCAPTURE` hides the Veil overlay from their capture APIs.
+    #[default]
+    Console,
+    /// Attached to an OS-native remote display session (Windows RDP / ICA), where the OS natively
+    /// locks the physical console monitor (`LogonUI`) and mounts the remote display as DWM's primary output.
+    RemoteDesktop,
+    /// Detached / disconnected session with no active display client (e.g. after closing `mstsc`;
+    /// the physical console remains locked at `LogonUI`).
+    Disconnected,
+}
+
+impl DesktopSessionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Console => "console",
+            Self::RemoteDesktop => "rdp",
+            Self::Disconnected => "disconnected",
+        }
+    }
+}
+
+/// Guard handle for an active OS desktop session notification listener (e.g. Windows WTS).
+/// Dropping this handle cleanly unregisters and stops the listener thread.
+pub trait SessionMonitorGuard: Send + Sync {}
+
 /// Live OS-level security permission check (primarily macOS Accessibility & Input Monitoring).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformPermissionStatus {
@@ -399,6 +429,22 @@ pub trait PlatformBackend: Send + Sync {
 
     /// Detect whether the OS has switched to a Secure Desktop (e.g., `Ctrl+Alt+Del` / UAC).
     fn is_secure_desktop_active(&self) -> bool;
+
+    /// Query the current OS desktop session transport (`Console`, `RemoteDesktop`, or `Disconnected`).
+    fn desktop_session_kind(&self) -> DesktopSessionKind {
+        DesktopSessionKind::Console
+    }
+
+    /// Start an event-driven OS session listener (e.g., Windows `WTSRegisterSessionNotification`)
+    /// that pushes immediate `DesktopSessionKind` updates whenever the session attaches to or
+    /// detaches from Windows RDP or the physical console. Returns `Ok(None)` on platforms that do
+    /// not need a native session monitor.
+    fn start_session_monitor(
+        &self,
+        _tx: mpsc::UnboundedSender<DesktopSessionKind>,
+    ) -> Result<Option<Box<dyn SessionMonitorGuard>>, PlatformError> {
+        Ok(None)
+    }
 
     /// Return user inactivity duration in seconds (for optional idle auto-lock).
     fn idle_duration_secs(&self) -> u64;

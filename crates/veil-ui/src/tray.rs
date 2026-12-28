@@ -261,7 +261,7 @@ fn handle_menu_event(ev_id: &MenuId, ids: &TrayMenuIds, hub: &StateHub) -> bool 
     } else if ids.reload.as_ref().is_some_and(|id| id == ev_id) {
         hub.emit(HubEvent::ConfigReloadRequested);
     } else if *ev_id == ids.quit {
-        if hub.is_locked() {
+        if hub.is_locked() || hub.status().rdp_lock_suspended {
             hub.emit(HubEvent::RemoteUnlockRequested {
                 intent: UnlockIntent::Quit,
             });

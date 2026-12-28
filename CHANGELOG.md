@@ -4,6 +4,12 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Windows Remote Desktop (RDP) Native Ghost Session Yielding (`crates/veil-platform`, `crates/veil-core`, `crates/veil-ui`, `crates/veil`)**:
+  - Added an authoritative Win32 WTS session classifier (`WTSQuerySessionInformationW` + `SM_REMOTESESSION`) and an event-driven `WTSRegisterSessionNotification` (`WM_WTSSESSION_CHANGE`) listener that distinguishes `Console`, `RemoteDesktop`, and `Disconnected` states in real time.
+  - Added `security.rdp_session_policy` (`suspend` [default] | `unlock` | `keep_locked`) in `config.toml`, Control Center → Security, and `veil config set`. Under the default `suspend` policy, `Ghost` mode automatically yields its overlay, input gate, and watchdog when an authenticated Windows RDP session attaches (since Windows natively locks the physical console via LogonUI), stays yielded while disconnected, and immediately re-engages Ghost Lock upon returning to the physical console (with post-attach multi-monitor reconciliation). `Strict` mode always remains strictly locked.
+  - Suppressed false `Ctrl+Alt+Del` Secure Desktop escalations and RDP-interrupting idle auto-locks during non-console RDP/Disconnected transitions, and surfaced `desktop_session` / `rdp_lock_suspended` in `DaemonStatus`, `veil status`, and Control Center Overview.
+
 ### Fixed
 - **Portrait / Vertical Monitor Safe Preview & Physical Lock Bounds (#25)**:
   - Use one shared scale factor for both width and height when sizing Lock Preview windows, viewports, and geometry snapshots, preserving the physical monitor aspect ratio (and allowing portrait widths down to `320×240`) instead of clamping portrait monitors into a landscape frame.

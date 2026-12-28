@@ -167,6 +167,8 @@ struct HubInner {
     keep_awake: bool,
     watchdog_armed: bool,
     ui_visible: bool,
+    rdp_lock_suspended: bool,
+    desktop_session: String,
     locked_since: Option<DateTime<Utc>>,
     monitors: usize,
     monitor_roles: Vec<MonitorRoleDto>,
@@ -237,6 +239,8 @@ impl StateHub {
             keep_awake,
             watchdog_armed: false,
             ui_visible: true,
+            rdp_lock_suspended: false,
+            desktop_session: "console".into(),
             locked_since: None,
             monitors: 1,
             monitor_roles: Vec::new(),
@@ -326,6 +330,33 @@ impl StateHub {
                 return;
             }
             g.watchdog_armed = armed;
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn set_rdp_lock_suspended(&self, suspended: bool) {
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            if g.rdp_lock_suspended == suspended {
+                return;
+            }
+            g.rdp_lock_suspended = suspended;
+            g.revision += 1;
+            g.revision
+        };
+        self.emit(HubEvent::SnapshotChanged { revision: rev });
+    }
+
+    pub fn set_desktop_session(&self, session: impl Into<String>) {
+        let session = session.into();
+        let rev = {
+            let mut g = self.inner.write().expect("hub lock");
+            if g.desktop_session == session {
+                return;
+            }
+            g.desktop_session = session;
             g.revision += 1;
             g.revision
         };
@@ -1891,6 +1922,8 @@ impl StateHub {
             active_layouts: g.active_layouts.clone(),
             capabilities: g.capabilities.clone(),
             ui_visible: g.ui_visible,
+            rdp_lock_suspended: g.rdp_lock_suspended,
+            desktop_session: g.desktop_session.clone(),
         }
     }
 }

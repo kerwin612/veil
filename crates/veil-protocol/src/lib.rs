@@ -261,10 +261,21 @@ pub struct DaemonStatus {
     /// `false` to keep background idle CPU near zero.
     #[serde(default = "default_ui_visible")]
     pub ui_visible: bool,
+    /// `true` when Windows Ghost Lock is temporarily yielded to an authenticated Windows RDP
+    /// session and will automatically re-engage upon returning to the physical console.
+    #[serde(default)]
+    pub rdp_lock_suspended: bool,
+    /// Current OS desktop session transport (`"console"`, `"rdp"`, or `"disconnected"`).
+    #[serde(default = "default_desktop_session")]
+    pub desktop_session: String,
 }
 
 fn default_ui_visible() -> bool {
     true
+}
+
+fn default_desktop_session() -> String {
+    "console".into()
 }
 
 /// Full read-only state snapshot consumed by the Surface Engine and subscribed plugins.

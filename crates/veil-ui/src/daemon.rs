@@ -36,14 +36,15 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 use veil_core::{
-    AuthGate, CaptureOutput, HubEvent, MonitorLockConfig, ScreenCareMode, StateHub,
-    SurfaceModuleConfig, UnlockIntent, UnlockVerdict, VeilConfig, VeilTheme, WakeSource,
+    AuthGate, CaptureOutput, HubEvent, MonitorLockConfig, RdpSessionPolicy, ScreenCareMode,
+    StateHub, SurfaceModuleConfig, UnlockIntent, UnlockVerdict, VeilConfig, VeilTheme, WakeSource,
     default_lock_modules, default_lock_secondary_modules, hash_password, verify_password,
 };
 use veil_platform::{
-    AppWindowTheme, InputGateGuard, MonitorRect, PermissionKind, PhysicalKeyEvent, PlatformBackend,
-    PlatformError, PlatformPermissionStatus, SurfaceWindowPolicy, VirtualDisplayGuard,
-    clamp_bounds_to_monitors, format_launch_at_startup_command,
+    AppWindowTheme, DesktopSessionKind, InputGateGuard, MonitorRect, PermissionKind,
+    PhysicalKeyEvent, PlatformBackend, PlatformError, PlatformPermissionStatus,
+    SessionMonitorGuard, SurfaceWindowPolicy, VirtualDisplayGuard, clamp_bounds_to_monitors,
+    format_launch_at_startup_command,
 };
 use veil_protocol::{
     ActiveLayoutsDto, AgentReport, AgentStatus, ChannelEntry, DashboardSnapshot, HotkeyStatusDto,
@@ -114,6 +115,8 @@ enum Message {
     },
     ClosePreview,
     Tick,
+    DesktopSessionChanged(DesktopSessionKind),
+    ReconcileLockMonitors,
     #[cfg(target_os = "macos")]
     TrayPoll,
     OverlayFrame,
@@ -173,6 +176,11 @@ struct VeilDaemon {
     manager_form: ManagerFormState,
     locked: bool,
     lock_mode: LockMode,
+    /// When `Some(mode)`, Ghost Lock is temporarily yielded to an authenticated Windows RDP
+    /// session (while Windows LogonUI protects the physical console) and will re-engage
+    /// immediately upon returning to `DesktopSessionKind::Console`.
+    rdp_suspended_lock: Option<LockMode>,
+    desktop_session: DesktopSessionKind,
     capturing_window: Option<window::Id>,
     pending_captures: HashMap<u64, PendingCapture>,
     next_capture_job_id: u64,
@@ -225,6 +233,8 @@ struct VeilDaemon {
     perm_return_prompt_shown: bool,
     key_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<PhysicalKeyEvent>>>>,
     key_tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
+    session_rx: Arc<Mutex<Option<mpsc::UnboundedReceiver<DesktopSessionKind>>>>,
+    _session_monitor: Option<Box<dyn SessionMonitorGuard>>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     main_thread_tray: MainThreadTrayHost,
     permissions: PlatformPermissionStatus,
@@ -327,6 +337,16 @@ impl VeilDaemon {
         let manager_form = ManagerFormState::from_config(&rt.config);
         let config_path_display = rt.config_path.display().to_string();
         let permissions = rt.backend.check_permissions();
+        let initial_session = rt.backend.desktop_session_kind();
+        rt.hub.set_desktop_session(initial_session.as_str());
+        let (session_tx, session_rx) = mpsc::unbounded_channel();
+        let session_monitor = match rt.backend.start_session_monitor(session_tx) {
+            Ok(guard) => guard,
+            Err(err) => {
+                warn!(%err, "failed to start native desktop session monitor; falling back to tick polling");
+                None
+            }
+        };
         #[cfg(target_os = "macos")]
         {
             let icon_rgba = build_app_icon_rgba(256);
@@ -375,6 +395,8 @@ impl VeilDaemon {
             manager_form,
             locked: false,
             lock_mode: LockMode::Ghost,
+            rdp_suspended_lock: None,
+            desktop_session: initial_session,
             capturing_window: None,
             pending_captures: HashMap::new(),
             next_capture_job_id: 1,
@@ -413,6 +435,8 @@ impl VeilDaemon {
             perm_return_prompt_shown: false,
             key_rx: Arc::new(Mutex::new(Some(key_rx))),
             key_tx,
+            session_rx: Arc::new(Mutex::new(Some(session_rx))),
+            _session_monitor: session_monitor,
             main_thread_tray,
             permissions,
         };
@@ -657,10 +681,14 @@ impl VeilDaemon {
         let hub_sub = Subscription::run_with(HubSubData(self.hub.clone()), build_hub_stream);
         let key_sub =
             Subscription::run_with(KeySubData(Arc::clone(&self.key_rx)), build_key_stream);
+        let session_sub = Subscription::run_with(
+            SessionSubData(Arc::clone(&self.session_rx)),
+            build_session_stream,
+        );
         let close_req = window::close_requests().map(Message::WindowCloseRequested);
         let close_sub = window::close_events().map(Message::WindowClosed);
 
-        let mut subs = vec![tick, hub_sub, key_sub, close_req, close_sub];
+        let mut subs = vec![tick, hub_sub, key_sub, session_sub, close_req, close_sub];
         #[cfg(target_os = "macos")]
         {
             subs.push(iced::time::every(Duration::from_millis(50)).map(|_| Message::TrayPoll));
@@ -737,6 +765,14 @@ impl VeilDaemon {
         match message {
             Message::HubEvent(ev) => self.handle_hub_event(ev),
             Message::PhysicalKey(ev) => self.handle_physical_key(ev),
+            Message::DesktopSessionChanged(kind) => self.reconcile_desktop_session(kind),
+            Message::ReconcileLockMonitors => {
+                if self.locked && self.supports_security_lock() {
+                    self.sync_ghost_lock_monitors()
+                } else {
+                    Task::none()
+                }
+            }
             Message::Manager(act) => self.handle_manager_action(act),
             Message::SurfaceUi(SurfaceUiEvent::PluginAction { plugin_id, action }) => {
                 self.hub
@@ -2284,6 +2320,15 @@ impl VeilDaemon {
                 self.config.security.fallback_lock_on_secure_desktop = enabled;
                 let _ = self.config.save(&self.config_path);
                 Task::none()
+            }
+            ManagerAction::SetRdpSessionPolicy(policy) => {
+                self.config.security.rdp_session_policy = policy;
+                let _ = self.config.save(&self.config_path);
+                let session = self.backend.desktop_session_kind();
+                self.reconcile_desktop_session(session)
+            }
+            ManagerAction::DisarmRdpSuspendedLock => {
+                self.open_remote_unlock_window(UnlockIntent::UnlockOnly)
             }
             ManagerAction::PasswordCurrentChanged(s) => {
                 self.manager_form.password_current = s;
@@ -3993,6 +4038,13 @@ impl VeilDaemon {
             }
         }
 
+        let prev_locked_before_session = self.locked;
+        let current_session = self.backend.desktop_session_kind();
+        let session_task = self.reconcile_desktop_session(current_session);
+        if self.locked != prev_locked_before_session {
+            return session_task;
+        }
+
         if self.locked {
             let now_inst = Instant::now();
             let cur_attention = self.hub.status().attention_count;
@@ -4016,7 +4068,9 @@ impl VeilDaemon {
             self.lock_blacked_out =
                 should_lock_screen_blackout(&self.config.display, idle_secs, timed_wake_active);
 
-            if self.supports_security_lock() && self.config.security.fallback_lock_on_secure_desktop
+            if self.supports_security_lock()
+                && self.config.security.fallback_lock_on_secure_desktop
+                && self.desktop_session == DesktopSessionKind::Console
             {
                 if self.backend.is_secure_desktop_active() {
                     if !self.secure_desktop_seen {
@@ -4083,6 +4137,10 @@ impl VeilDaemon {
 
                 if lock_ready
                     && !self.idle_perm_fallback_triggered
+                    && self.rdp_suspended_lock.is_none()
+                    && !(self.desktop_session == DesktopSessionKind::RemoteDesktop
+                        && self.config.general.default_lock_mode == LockMode::Ghost
+                        && self.config.security.rdp_session_policy != RdpSessionPolicy::KeepLocked)
                     && effective_idle >= self.config.general.idle_auto_lock_secs
                 {
                     if self.supports_security_lock() {
@@ -4576,6 +4634,51 @@ impl VeilDaemon {
             return self.open_manager_window();
         }
 
+        let session = self.backend.desktop_session_kind();
+        self.desktop_session = session;
+        self.hub.set_desktop_session(session.as_str());
+        if mode == LockMode::Ghost && session != DesktopSessionKind::Console {
+            match self.config.security.rdp_session_policy {
+                RdpSessionPolicy::Suspend => {
+                    self.rdp_suspended_lock = Some(LockMode::Ghost);
+                    self.lock_mode = LockMode::Ghost;
+                    let _ = self
+                        .backend
+                        .set_keep_awake(true, self.config.general.keep_awake_display);
+                    self.hub.set_rdp_lock_suspended(true);
+                    self.hub.push_log(LogEntry {
+                        timestamp: Utc::now(),
+                        source: "veil".into(),
+                        level: LogLevel::Info,
+                        message: "Windows RDP session active — physical display is locked by Windows; Ghost Lock is armed and will engage automatically on physical console return".into(),
+                    });
+                    self.manager_form.notice = Some((
+                        "Windows RDP active — Ghost Lock armed for physical console return (physical screen is locked by Windows).".into(),
+                        false,
+                    ));
+                    self.refresh_cached_state();
+                    return Task::none();
+                }
+                RdpSessionPolicy::Unlock if session == DesktopSessionKind::RemoteDesktop => {
+                    self.manager_form.notice = Some((
+                        "Windows RDP session active — Ghost Lock skipped (rdp_session_policy = unlock); use Strict mode to lock over RDP.".into(),
+                        false,
+                    ));
+                    self.hub.push_log(LogEntry {
+                        timestamp: Utc::now(),
+                        source: "veil".into(),
+                        level: LogLevel::Info,
+                        message: "Skipped Ghost Lock while Windows RDP session is active (policy = unlock)".into(),
+                    });
+                    self.refresh_cached_state();
+                    return Task::none();
+                }
+                _ => {}
+            }
+        }
+        self.rdp_suspended_lock = None;
+        self.hub.set_rdp_lock_suspended(false);
+
         // Passive OS permission flow (e.g. macOS Accessibility & Input Monitoring):
         // instead of failing silently with a cryptic toast, proactively trigger the OS native
         // authorization dialog + open System Settings and surface Control Center's setup checklist.
@@ -4733,12 +4836,128 @@ impl VeilDaemon {
         Task::batch(tasks)
     }
 
+    fn suspend_lock_for_rdp(&mut self) -> Task<Message> {
+        let mode = self.lock_mode;
+        self.locked = false;
+        self.rdp_suspended_lock = Some(mode);
+        self.lock_blacked_out = false;
+        self.timed_wake_until = None;
+        self.secure_desktop_seen = false;
+        self.password_buf.clear();
+        self.auth_gate.reset();
+
+        if let Some(wd) = self.watchdog.take() {
+            wd.disarm();
+        }
+        self.input_gate = None;
+
+        let lock_ids: Vec<window::Id> = self
+            .windows
+            .iter()
+            .filter_map(|(&id, role)| {
+                matches!(
+                    role,
+                    WindowRole::Surface {
+                        surface: SurfaceKind::Lock,
+                        ..
+                    }
+                )
+                .then_some(id)
+            })
+            .collect();
+        let mut tasks = Vec::with_capacity(lock_ids.len() + 1);
+        for id in lock_ids {
+            if let Some(role) = self.windows.remove(&id) {
+                self.cleanup_window_geometry(id, Some(&role));
+                tasks.push(window::close(id));
+            }
+        }
+
+        self.monitors = self.effective_monitors();
+        self.hub.set_monitors(self.monitors.len());
+        let _ = self
+            .backend
+            .set_keep_awake(true, self.config.general.keep_awake_display);
+        self.hub.set_locked(false, mode, false);
+        self.hub.set_rdp_lock_suspended(true);
+        self.hub.push_log(LogEntry {
+            timestamp: Utc::now(),
+            source: "veil".into(),
+            level: LogLevel::Info,
+            message: "Windows RDP session attached — Ghost Lock yielded (physical display protected by Windows Lock Screen); will re-engage on console return".into(),
+        });
+        self.refresh_cached_state();
+        tasks.push(self.sync_unlocked_surfaces());
+        Task::batch(tasks)
+    }
+
+    fn reconcile_desktop_session(&mut self, session: DesktopSessionKind) -> Task<Message> {
+        let prev = self.desktop_session;
+        self.desktop_session = session;
+        self.hub.set_desktop_session(session.as_str());
+        if prev != session {
+            info!(?prev, ?session, locked = self.locked, suspended = ?self.rdp_suspended_lock, "OS desktop session changed");
+            self.monitors = self.effective_monitors();
+            self.hub.set_monitors(self.monitors.len());
+        }
+
+        match decide_rdp_session_transition(
+            session,
+            self.locked,
+            self.lock_mode,
+            self.rdp_suspended_lock,
+            self.config.security.rdp_session_policy,
+        ) {
+            RdpTransitionAction::None => Task::none(),
+            RdpTransitionAction::SuspendLock => {
+                info!("yielding Ghost Lock for active Windows RDP session");
+                self.suspend_lock_for_rdp()
+            }
+            RdpTransitionAction::UnlockForRdp => {
+                info!(
+                    "unlocking Ghost Lock for authenticated Windows RDP session (policy = unlock)"
+                );
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "veil".into(),
+                    level: LogLevel::Info,
+                    message: "Windows RDP session attached — Ghost Lock automatically unlocked (rdp_session_policy = unlock)".into(),
+                });
+                self.exit_lock_with_intent(None)
+            }
+            RdpTransitionAction::ReengageSuspendedLock(mode) => {
+                info!(
+                    ?mode,
+                    "returned to physical console — re-engaging yielded Ghost Lock"
+                );
+                self.rdp_suspended_lock = None;
+                self.hub.set_rdp_lock_suspended(false);
+                self.hub.push_log(LogEntry {
+                    timestamp: Utc::now(),
+                    source: "veil".into(),
+                    level: LogLevel::Info,
+                    message: "Returned to physical console — re-engaging yielded Ghost Lock".into(),
+                });
+                let lock_task = self.enter_lock(mode);
+                // Re-check monitor topology shortly after console attach so any secondary
+                // physical display (e.g. vertical monitor) that finishes waking up is covered too.
+                let settle = Task::perform(
+                    async {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    },
+                    |_| Message::ReconcileLockMonitors,
+                );
+                Task::batch([lock_task, settle])
+            }
+        }
+    }
+
     fn attempt_unlock_with_intent(
         &mut self,
         candidate: &str,
         intent: Option<UnlockIntent>,
     ) -> Task<Message> {
-        if !self.locked {
+        if !self.locked && self.rdp_suspended_lock.is_none() {
             return Task::none();
         }
 
@@ -4794,7 +5013,10 @@ impl VeilDaemon {
     }
 
     fn exit_lock_with_intent(&mut self, intent: Option<UnlockIntent>) -> Task<Message> {
+        let was_rdp_suspended = !self.locked && self.rdp_suspended_lock.is_some();
         self.locked = false;
+        self.rdp_suspended_lock = None;
+        self.hub.set_rdp_lock_suspended(false);
         self.last_unlocked_at = Instant::now();
         self.lock_blacked_out = false;
         self.timed_wake_until = None;
@@ -4832,7 +5054,9 @@ impl VeilDaemon {
             timestamp: Utc::now(),
             source: "veil".into(),
             level: LogLevel::Success,
-            message: if self.supports_security_lock() {
+            message: if was_rdp_suspended {
+                "Disarmed RDP-yielded Ghost Lock".into()
+            } else if self.supports_security_lock() {
                 "Workspace unlocked".into()
             } else {
                 "Exited Ambient Status Display".into()
@@ -4860,7 +5084,7 @@ impl VeilDaemon {
     }
 
     fn open_remote_unlock_window(&mut self, intent: UnlockIntent) -> Task<Message> {
-        if !self.locked {
+        if !self.locked && self.rdp_suspended_lock.is_none() {
             return match intent {
                 UnlockIntent::UnlockOnly => Task::none(),
                 UnlockIntent::OpenManager => self.open_manager_window(),
@@ -5585,7 +5809,7 @@ impl VeilDaemon {
     }
 
     fn perform_shutdown(&mut self) -> Task<Message> {
-        if self.locked {
+        if self.locked || self.rdp_suspended_lock.is_some() {
             warn!("ignoring shutdown request while locked");
             self.feedback = "Cannot quit while locked — enter your password to unlock first".into();
             self.feedback_is_error = true;
@@ -5921,6 +6145,67 @@ fn build_key_stream(data: &KeySubData) -> impl iced::futures::Stream<Item = Mess
     })
 }
 
+struct SessionSubData(Arc<Mutex<Option<mpsc::UnboundedReceiver<DesktopSessionKind>>>>);
+
+impl Hash for SessionSubData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        "veil-desktop-session-sub".hash(state);
+    }
+}
+
+fn build_session_stream(
+    data: &SessionSubData,
+) -> impl iced::futures::Stream<Item = Message> + use<> {
+    let rx_opt = data.0.lock().ok().and_then(|mut g| g.take());
+    iced::stream::channel(32, async move |mut output| {
+        if let Some(mut rx) = rx_opt {
+            while let Some(kind) = rx.recv().await {
+                let _ = output.send(Message::DesktopSessionChanged(kind)).await;
+            }
+        } else {
+            std::future::pending::<()>().await;
+        }
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RdpTransitionAction {
+    None,
+    SuspendLock,
+    UnlockForRdp,
+    ReengageSuspendedLock(LockMode),
+}
+
+fn decide_rdp_session_transition(
+    session: DesktopSessionKind,
+    locked: bool,
+    lock_mode: LockMode,
+    rdp_suspended_lock: Option<LockMode>,
+    policy: RdpSessionPolicy,
+) -> RdpTransitionAction {
+    match session {
+        DesktopSessionKind::RemoteDesktop => {
+            if locked && lock_mode == LockMode::Ghost {
+                match policy {
+                    RdpSessionPolicy::Suspend => RdpTransitionAction::SuspendLock,
+                    RdpSessionPolicy::Unlock => RdpTransitionAction::UnlockForRdp,
+                    RdpSessionPolicy::KeepLocked => RdpTransitionAction::None,
+                }
+            } else {
+                RdpTransitionAction::None
+            }
+        }
+        DesktopSessionKind::Disconnected => RdpTransitionAction::None,
+        DesktopSessionKind::Console => {
+            if !locked && let Some(mode) = rdp_suspended_lock {
+                RdpTransitionAction::ReengageSuspendedLock(mode)
+            } else {
+                RdpTransitionAction::None
+            }
+        }
+    }
+}
+
 fn remote_unlock_input_id() -> iced::widget::Id {
     iced::widget::Id::new("remote-unlock-password")
 }
@@ -6252,6 +6537,94 @@ mod tests {
             preview_dimensions_for_monitors(&monitors[..1], false, "SECONDARY"),
             PREVIEW_FALLBACK_SIZE
         );
+    }
+
+    #[test]
+    fn rdp_session_state_machine_yields_ghost_preserves_strict_and_reengages_on_console() {
+        // Default Suspend policy: Ghost lock yields on RDP, stays yielded when Disconnected,
+        // and immediately re-engages upon returning to physical Console.
+        assert_eq!(
+            decide_rdp_session_transition(
+                DesktopSessionKind::RemoteDesktop,
+                true,
+                LockMode::Ghost,
+                None,
+                RdpSessionPolicy::Suspend,
+            ),
+            RdpTransitionAction::SuspendLock
+        );
+        assert_eq!(
+            decide_rdp_session_transition(
+                DesktopSessionKind::Disconnected,
+                false,
+                LockMode::Ghost,
+                Some(LockMode::Ghost),
+                RdpSessionPolicy::Suspend,
+            ),
+            RdpTransitionAction::None
+        );
+        assert_eq!(
+            decide_rdp_session_transition(
+                DesktopSessionKind::Console,
+                false,
+                LockMode::Ghost,
+                Some(LockMode::Ghost),
+                RdpSessionPolicy::Suspend,
+            ),
+            RdpTransitionAction::ReengageSuspendedLock(LockMode::Ghost)
+        );
+
+        // Unlock policy: authenticated RDP unlocks cleanly; console return stays unlocked.
+        assert_eq!(
+            decide_rdp_session_transition(
+                DesktopSessionKind::RemoteDesktop,
+                true,
+                LockMode::Ghost,
+                None,
+                RdpSessionPolicy::Unlock,
+            ),
+            RdpTransitionAction::UnlockForRdp
+        );
+        assert_eq!(
+            decide_rdp_session_transition(
+                DesktopSessionKind::Console,
+                false,
+                LockMode::Ghost,
+                None,
+                RdpSessionPolicy::Unlock,
+            ),
+            RdpTransitionAction::None
+        );
+
+        // KeepLocked policy: never yields Ghost lock.
+        assert_eq!(
+            decide_rdp_session_transition(
+                DesktopSessionKind::RemoteDesktop,
+                true,
+                LockMode::Ghost,
+                None,
+                RdpSessionPolicy::KeepLocked,
+            ),
+            RdpTransitionAction::None
+        );
+
+        // Strict mode NEVER yields to RDP under ANY policy.
+        for policy in [
+            RdpSessionPolicy::Suspend,
+            RdpSessionPolicy::Unlock,
+            RdpSessionPolicy::KeepLocked,
+        ] {
+            assert_eq!(
+                decide_rdp_session_transition(
+                    DesktopSessionKind::RemoteDesktop,
+                    true,
+                    LockMode::Strict,
+                    None,
+                    policy,
+                ),
+                RdpTransitionAction::None
+            );
+        }
     }
 
     struct MockAutostartBackend {

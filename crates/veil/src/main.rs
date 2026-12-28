@@ -1484,6 +1484,12 @@ async fn run_cli_command(
                     "  Locked:           {} ({:?})",
                     status.locked, status.lock_mode
                 );
+                if status.rdp_lock_suspended || status.desktop_session != "console" {
+                    println!(
+                        "  Desktop Session:  {} (rdp_lock_yielded={})",
+                        status.desktop_session, status.rdp_lock_suspended
+                    );
+                }
                 println!("  Keep-Awake:       {}", status.keep_awake);
                 println!("  Watchdog Armed:   {}", status.watchdog_armed);
                 println!(
@@ -2552,6 +2558,18 @@ mod tests {
         assert_eq!(cfg.ipc.auth_token, None);
 
         // Reject typos, invalid enum variants, wrong types, and array tables.
+        let cfg = apply_config_set(&cfg, "security.rdp_session_policy", "unlock").unwrap();
+        assert_eq!(
+            cfg.security.rdp_session_policy,
+            veil_core::RdpSessionPolicy::Unlock
+        );
+        let cfg = apply_config_set(&cfg, "security.rdp_session_policy", "suspend").unwrap();
+        assert_eq!(
+            cfg.security.rdp_session_policy,
+            veil_core::RdpSessionPolicy::Suspend
+        );
+        assert!(apply_config_set(&cfg, "security.rdp_session_policy", "invalid").is_err());
+
         assert!(apply_config_set(&cfg, "display.blackout_mins", "5").is_err());
         assert!(apply_config_set(&cfg, "display.screen_care_mode", "invalid_mode").is_err());
         assert!(apply_config_set(&cfg, "display.pulse_interval_mins", "abc").is_err());
