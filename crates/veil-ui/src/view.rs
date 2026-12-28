@@ -111,6 +111,291 @@ fn resolve_align(align: LayoutAlign) -> Alignment {
     }
 }
 
+fn is_portrait_or_narrow(viewport_width: f32, viewport_height: f32) -> bool {
+    viewport_height > viewport_width * 1.08 || viewport_width < 780.0
+}
+
+fn effective_lock_padding(
+    doc_padding: [f32; 2],
+    viewport_width: f32,
+    viewport_height: f32,
+) -> [f32; 2] {
+    let v = if viewport_height < 640.0 {
+        doc_padding[0].min(12.0)
+    } else if viewport_height < 820.0 {
+        doc_padding[0].min(20.0)
+    } else {
+        doc_padding[0]
+    };
+    let h = if viewport_width < 780.0 {
+        doc_padding[1].min(16.0)
+    } else {
+        doc_padding[1]
+    };
+    [v.max(0.0), h.max(0.0)]
+}
+
+fn lock_available_bounds(ctx: &ViewContext<'_>, pad: [f32; 2]) -> (f32, f32) {
+    let w = (ctx.viewport_width - pad[1] * 2.0).max(240.0);
+    let h = (ctx.viewport_height - pad[0] * 2.0).max(200.0);
+    (w, h)
+}
+
+fn resolve_width_for_surface(ctx: &ViewContext<'_>, len: LayoutLength, avail_w: f32) -> Length {
+    match len {
+        LayoutLength::Fixed(px) if ctx.surface == SurfaceKind::Lock => {
+            Length::Fixed(px.min(avail_w).max(0.0))
+        }
+        other => resolve_length(other),
+    }
+}
+
+fn resolve_height_for_surface(ctx: &ViewContext<'_>, len: LayoutLength, avail_h: f32) -> Length {
+    match len {
+        LayoutLength::Fixed(px) if ctx.surface == SurfaceKind::Lock => {
+            Length::Fixed(px.min((avail_h * 0.55).max(120.0)).max(0.0))
+        }
+        other => resolve_length(other),
+    }
+}
+
+fn scale_clock_size(requested: f32, viewport_width: f32, surface: SurfaceKind) -> f32 {
+    if surface == SurfaceKind::Lock && viewport_width < 680.0 {
+        requested.min((viewport_width * 0.11).clamp(28.0, requested))
+    } else {
+        requested
+    }
+}
+
+fn is_structural_row_child(node: &LayoutNode) -> bool {
+    matches!(
+        node,
+        LayoutNode::Column { .. }
+            | LayoutNode::Row { .. }
+            | LayoutNode::Card { .. }
+            | LayoutNode::Scroll { .. }
+            | LayoutNode::BentoGrid { .. }
+            | LayoutNode::Carousel { .. }
+            | LayoutNode::SlotClock { .. }
+            | LayoutNode::SlotAgentList { .. }
+            | LayoutNode::SlotWidgetGrid { .. }
+            | LayoutNode::SlotLogStream { .. }
+            | LayoutNode::SlotStage { .. }
+            | LayoutNode::SlotChannelFeed { .. }
+            | LayoutNode::SlotChannelView { .. }
+            | LayoutNode::TerminalFeed { .. }
+            | LayoutNode::PixelCanvas { .. }
+            | LayoutNode::Sparkline { .. }
+            | LayoutNode::Anchor { .. }
+    )
+}
+
+/// On portrait or narrow Lock viewports, automatically reflow multi-pane horizontal `Row`
+/// containers (such as 58/42 split dashboards or clock+metadata headers) into vertical `Column`s
+/// so custom / plugin Lock layouts remain readable and never crush columns into slivers.
+/// Lightweight inline micro-rows (e.g. `[Text, Spacer, Text]` or `[Badge, Badge]`) stay horizontal.
+fn should_reflow_row_to_column(
+    surface: SurfaceKind,
+    children: &[LayoutNode],
+    viewport_width: f32,
+    viewport_height: f32,
+) -> bool {
+    if surface != SurfaceKind::Lock || !is_portrait_or_narrow(viewport_width, viewport_height) {
+        return false;
+    }
+    let substantive: Vec<&LayoutNode> = children
+        .iter()
+        .filter(|c| !matches!(c, LayoutNode::Spacer { .. } | LayoutNode::Divider { .. }))
+        .collect();
+    substantive.len() >= 2 && substantive.iter().any(|c| is_structural_row_child(c))
+}
+
+fn is_horizontal_only_spacer(node: &LayoutNode) -> bool {
+    matches!(
+        node,
+        LayoutNode::Spacer {
+            height: LayoutLength::Shrink,
+            ..
+        }
+    )
+}
+
+fn adapt_child_for_reflowed_column(node: &LayoutNode) -> LayoutNode {
+    match node {
+        LayoutNode::Column {
+            spacing,
+            padding,
+            width,
+            height,
+            align,
+            children,
+        } => LayoutNode::Column {
+            spacing: *spacing,
+            padding: *padding,
+            width: match width {
+                LayoutLength::FillPortion(_) => LayoutLength::Fill,
+                other => *other,
+            },
+            height: *height,
+            align: if *align == LayoutAlign::End {
+                LayoutAlign::Start
+            } else {
+                *align
+            },
+            children: children.clone(),
+        },
+        LayoutNode::Card {
+            title,
+            padding,
+            width,
+            height,
+            background,
+            border,
+            radius,
+            child,
+        } => LayoutNode::Card {
+            title: title.clone(),
+            padding: *padding,
+            width: match width {
+                LayoutLength::FillPortion(_) => LayoutLength::Fill,
+                other => *other,
+            },
+            height: *height,
+            background: background.clone(),
+            border: border.clone(),
+            radius: *radius,
+            child: child.clone(),
+        },
+        LayoutNode::Scroll {
+            width,
+            height,
+            child,
+        } => LayoutNode::Scroll {
+            width: match width {
+                LayoutLength::FillPortion(_) => LayoutLength::Fill,
+                other => *other,
+            },
+            height: *height,
+            child: child.clone(),
+        },
+        LayoutNode::Carousel {
+            interval_secs,
+            show_indicator,
+            width,
+            height,
+            children,
+        } => LayoutNode::Carousel {
+            interval_secs: *interval_secs,
+            show_indicator: *show_indicator,
+            width: match width {
+                LayoutLength::FillPortion(_) => LayoutLength::Fill,
+                other => *other,
+            },
+            height: *height,
+            children: children.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
+/// Remove `SlotUnlockHud` from anywhere inside a custom layout AST so the kernel can pin it
+/// unconditionally at the bottom of the primary Lock screen outside the clipped body stage.
+/// Guarantees that even tall/rotated/overflowing custom Lock layouts can NEVER push the unlock
+/// feedback bar off-screen.
+fn strip_unlock_hud(node: &LayoutNode) -> Option<LayoutNode> {
+    match node {
+        LayoutNode::SlotUnlockHud => None,
+        LayoutNode::Column {
+            spacing,
+            padding,
+            width,
+            height,
+            align,
+            children,
+        } => Some(LayoutNode::Column {
+            spacing: *spacing,
+            padding: *padding,
+            width: *width,
+            height: *height,
+            align: *align,
+            children: children.iter().filter_map(strip_unlock_hud).collect(),
+        }),
+        LayoutNode::Row {
+            spacing,
+            padding,
+            width,
+            height,
+            align,
+            children,
+        } => Some(LayoutNode::Row {
+            spacing: *spacing,
+            padding: *padding,
+            width: *width,
+            height: *height,
+            align: *align,
+            children: children.iter().filter_map(strip_unlock_hud).collect(),
+        }),
+        LayoutNode::Card {
+            title,
+            padding,
+            width,
+            height,
+            background,
+            border,
+            radius,
+            child,
+        } => strip_unlock_hud(child).map(|inner| LayoutNode::Card {
+            title: title.clone(),
+            padding: *padding,
+            width: *width,
+            height: *height,
+            background: background.clone(),
+            border: border.clone(),
+            radius: *radius,
+            child: Box::new(inner),
+        }),
+        LayoutNode::Anchor { id, kind, child } => {
+            strip_unlock_hud(child).map(|inner| LayoutNode::Anchor {
+                id: id.clone(),
+                kind: kind.clone(),
+                child: Box::new(inner),
+            })
+        }
+        LayoutNode::Scroll {
+            width,
+            height,
+            child,
+        } => strip_unlock_hud(child).map(|inner| LayoutNode::Scroll {
+            width: *width,
+            height: *height,
+            child: Box::new(inner),
+        }),
+        LayoutNode::BentoGrid {
+            spacing,
+            max_columns,
+            children,
+        } => Some(LayoutNode::BentoGrid {
+            spacing: *spacing,
+            max_columns: *max_columns,
+            children: children.iter().filter_map(strip_unlock_hud).collect(),
+        }),
+        LayoutNode::Carousel {
+            interval_secs,
+            show_indicator,
+            width,
+            height,
+            children,
+        } => Some(LayoutNode::Carousel {
+            interval_secs: *interval_secs,
+            show_indicator: *show_indicator,
+            width: *width,
+            height: *height,
+            children: children.iter().filter_map(strip_unlock_hud).collect(),
+        }),
+        other => Some(other.clone()),
+    }
+}
+
 /// Render a declarative `LayoutDocument` onto any surface (`Lock` or `Panel`).
 pub fn render_surface<'a>(
     ctx: &ViewContext<'a>,
@@ -132,21 +417,56 @@ pub fn render_surface<'a>(
         None => with_alpha(pal.canvas, alpha),
     };
 
-    let mut content = render_node(ctx, pal, &document.root, RenderFlow::root());
+    let pad_arr = if ctx.surface == SurfaceKind::Lock {
+        effective_lock_padding(document.padding, ctx.viewport_width, ctx.viewport_height)
+    } else {
+        document.padding
+    };
+    let (avail_w, avail_h) = lock_available_bounds(ctx, pad_arr);
+    let root_flow = RenderFlow::root_with_bounds(avail_w, avail_h);
 
-    // Kernel Security Guarantee: primary Lock screen ALWAYS renders a safety Unlock HUD.
-    if ctx.surface == SurfaceKind::Lock && ctx.is_primary && !document.contains_unlock_hud() {
-        content = column![
-            container(content).width(Length::Fill).height(Length::Fill),
-            space().height(12),
-            render_unlock_hud(ctx, pal),
+    // Kernel Security & Orientation Safeguard:
+    // On the primary Lock screen, ALWAYS extract `SlotUnlockHud` out of the custom layout body,
+    // clip the custom body into a `Length::Fill` stage, and pin the kernel-rendered Unlock HUD
+    // at the bottom so rotating a monitor or using an oversized custom layout can NEVER push the
+    // unlock bar off-screen.
+    let content: Element<'a, SurfaceUiEvent> = if ctx.surface == SurfaceKind::Lock && ctx.is_primary
+    {
+        let body_node = strip_unlock_hud(&document.root);
+        let body_elem: Element<'a, SurfaceUiEvent> = match body_node {
+            Some(ref node) => render_node(ctx, pal, node, root_flow),
+            None => space().width(Length::Fill).height(Length::Fill).into(),
+        };
+        column![
+            container(body_elem)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .clip(true),
+            wrap_anchor(
+                ctx,
+                "builtin:unlock_hud",
+                "reserved",
+                render_unlock_hud(ctx, pal),
+            ),
         ]
+        .spacing(12)
         .width(Length::Fill)
         .height(Length::Fill)
-        .into();
-    }
+        .into()
+    } else {
+        let rendered = render_node(ctx, pal, &document.root, root_flow);
+        if ctx.surface == SurfaceKind::Lock {
+            container(rendered)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .clip(true)
+                .into()
+        } else {
+            rendered
+        }
+    };
 
-    let pad = Padding::from([document.padding[0], document.padding[1]]);
+    let pad = Padding::from([pad_arr[0], pad_arr[1]]);
 
     container(content)
         .padding(pad)
@@ -164,8 +484,9 @@ pub fn render_surface<'a>(
 }
 
 /// Propagated ancestor layout constraints used by dynamic slots (such as `SlotAgentList`)
-/// to decide whether they may claim `Length::Fill` vertically or must size to intrinsic content.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// to decide whether they may claim `Length::Fill` vertically or must size to intrinsic content,
+/// plus available Lock viewport bounds for clamping oversized `Fixed` dimensions.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct RenderFlow {
     /// True when the ancestor vertical chain from the viewport root (or an enclosing `Fixed`
     /// ancestor) provides a bounded height rather than `LayoutLength::Shrink`.
@@ -173,13 +494,27 @@ struct RenderFlow {
     /// True when inside an actual iced `scrollable` container (Panel `Scroll`), where children
     /// must never request `Length::Fill` vertically.
     in_scroll: bool,
+    avail_w: f32,
+    avail_h: f32,
 }
 
 impl RenderFlow {
+    #[cfg(test)]
     const fn root() -> Self {
         Self {
             height_bounded: true,
             in_scroll: false,
+            avail_w: 1440.0,
+            avail_h: 900.0,
+        }
+    }
+
+    const fn root_with_bounds(avail_w: f32, avail_h: f32) -> Self {
+        Self {
+            height_bounded: true,
+            in_scroll: false,
+            avail_w,
+            avail_h,
         }
     }
 
@@ -187,6 +522,8 @@ impl RenderFlow {
         Self {
             height_bounded: false,
             in_scroll: false,
+            avail_w: 1440.0,
+            avail_h: 900.0,
         }
     }
 
@@ -194,6 +531,8 @@ impl RenderFlow {
         Self {
             height_bounded: child_height_bounded(self.height_bounded, height),
             in_scroll: self.in_scroll,
+            avail_w: self.avail_w,
+            avail_h: self.avail_h,
         }
     }
 }
@@ -235,8 +574,8 @@ fn render_node<'a>(
             let mut col = Column::new()
                 .spacing(*spacing)
                 .padding(Padding::from([padding[0], padding[1]]))
-                .width(resolve_length(*width))
-                .height(resolve_length(*height))
+                .width(resolve_width_for_surface(ctx, *width, flow.avail_w))
+                .height(resolve_height_for_surface(ctx, *height, flow.avail_h))
                 .align_x(resolve_align(*align));
             for child in children {
                 col = col.push(render_node(ctx, pal, child, child_flow));
@@ -252,11 +591,45 @@ fn render_node<'a>(
             children,
         } => {
             let child_flow = flow.with_height(*height);
+            if should_reflow_row_to_column(
+                ctx.surface,
+                children,
+                ctx.viewport_width,
+                ctx.viewport_height,
+            ) {
+                let fills_vertically =
+                    matches!(height, LayoutLength::Fill | LayoutLength::FillPortion(_));
+                let mut col = Column::new()
+                    .spacing(spacing.min(14.0))
+                    .padding(Padding::from([padding[0], padding[1]]))
+                    .width(resolve_width_for_surface(ctx, *width, flow.avail_w))
+                    .height(resolve_height_for_surface(ctx, *height, flow.avail_h))
+                    .align_x(Alignment::Start);
+                for child in children {
+                    if is_horizontal_only_spacer(child) {
+                        continue;
+                    }
+                    let adapted = adapt_child_for_reflowed_column(child);
+                    let elem = render_node(ctx, pal, &adapted, child_flow);
+                    if fills_vertically {
+                        col = col.push(
+                            container(elem)
+                                .width(Length::Fill)
+                                .height(Length::FillPortion(1))
+                                .clip(true),
+                        );
+                    } else {
+                        col = col.push(elem);
+                    }
+                }
+                return col.into();
+            }
+
             let mut r = Row::new()
                 .spacing(*spacing)
                 .padding(Padding::from([padding[0], padding[1]]))
-                .width(resolve_length(*width))
-                .height(resolve_length(*height))
+                .width(resolve_width_for_surface(ctx, *width, flow.avail_w))
+                .height(resolve_height_for_surface(ctx, *height, flow.avail_h))
                 .align_y(resolve_align(*align));
             for child in children {
                 r = r.push(render_node(ctx, pal, child, child_flow));
@@ -302,8 +675,9 @@ fn render_node<'a>(
 
             let card_elem: Element<'a, SurfaceUiEvent> = container(inner)
                 .padding(*padding)
-                .width(resolve_length(*width))
-                .height(resolve_length(*height))
+                .width(resolve_width_for_surface(ctx, *width, flow.avail_w))
+                .height(resolve_height_for_surface(ctx, *height, flow.avail_h))
+                .clip(ctx.surface == SurfaceKind::Lock)
                 .style(move |_| container::Style {
                     background: Some(bg.into()),
                     border: Border {
@@ -359,6 +733,8 @@ fn render_node<'a>(
                 let scroll_flow = RenderFlow {
                     height_bounded: false,
                     in_scroll: true,
+                    avail_w: flow.avail_w,
+                    avail_h: flow.avail_h,
                 };
                 container(styled_scrollable(
                     container(render_node(ctx, pal, child, scroll_flow))
@@ -464,10 +840,11 @@ fn render_node<'a>(
                 .now
                 .format(if use_secs { "%H:%M:%S" } else { "%H:%M" })
                 .to_string();
+            let eff_size = scale_clock_size(*size, ctx.viewport_width, ctx.surface);
             let mut col = column![
                 text(time_str)
-                    .size(*size)
-                    .font(if *size >= 48.0 {
+                    .size(eff_size)
+                    .font(if eff_size >= 48.0 {
                         FONT_LIGHT
                     } else {
                         FONT_MONO_SEMIBOLD
@@ -564,15 +941,23 @@ fn render_node<'a>(
             width,
             height,
             on_click_action,
-        } => render_pixel_canvas(
-            ctx,
-            pal,
-            namespace,
-            key,
-            *width,
-            *height,
-            on_click_action.as_deref(),
-        ),
+        } => {
+            let clamped_height = match height {
+                LayoutLength::Fixed(px) if ctx.surface == SurfaceKind::Lock => {
+                    LayoutLength::Fixed(px.min((flow.avail_h * 0.34).max(120.0)).max(0.0))
+                }
+                other => *other,
+            };
+            render_pixel_canvas(
+                ctx,
+                pal,
+                namespace,
+                key,
+                *width,
+                clamped_height,
+                on_click_action.as_deref(),
+            )
+        }
         LayoutNode::ActionButton {
             label,
             target_plugin,
@@ -624,18 +1009,25 @@ fn render_node<'a>(
             color,
             height,
             fill,
-        } => render_sparkline(
-            ctx,
-            pal,
-            namespace.as_deref(),
-            key.as_deref(),
-            values,
-            label.as_deref(),
-            unit.as_deref(),
-            color.as_ref(),
-            *height,
-            *fill,
-        ),
+        } => {
+            let eff_h = if ctx.surface == SurfaceKind::Lock {
+                height.min((flow.avail_h * 0.28).max(72.0))
+            } else {
+                *height
+            };
+            render_sparkline(
+                ctx,
+                pal,
+                namespace.as_deref(),
+                key.as_deref(),
+                values,
+                label.as_deref(),
+                unit.as_deref(),
+                color.as_ref(),
+                eff_h,
+                *fill,
+            )
+        }
         LayoutNode::Ticker {
             namespace,
             key_filter,
@@ -772,11 +1164,26 @@ fn format_json_value(v: &serde_json::Value) -> String {
 
 fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, M> {
     let is_security_lock = ctx.snapshot.status.capabilities.ghost_capture_exclusion;
+    let compact_bar = ctx.viewport_width < 920.0;
     let (mode_label, mode_color) = if !is_security_lock {
-        ("AMBIENT STATUS DISPLAY", pal.accent)
+        (
+            if compact_bar {
+                "AMBIENT"
+            } else {
+                "AMBIENT STATUS DISPLAY"
+            },
+            pal.accent,
+        )
     } else {
         match ctx.snapshot.status.lock_mode {
-            LockMode::Ghost => ("GHOST · CUA PASSTHROUGH", pal.accent),
+            LockMode::Ghost => (
+                if compact_bar {
+                    "GHOST"
+                } else {
+                    "GHOST · CUA PASSTHROUGH"
+                },
+                pal.accent,
+            ),
             LockMode::Strict => ("STRICT LOCK", pal.warn),
         }
     };
@@ -786,13 +1193,19 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Elem
         text("VEIL").size(13).font(FONT_SEMIBOLD).color(pal.text),
         badge(mode_label, mode_color),
     ]
-    .spacing(10)
+    .spacing(if compact_bar { 6 } else { 10 })
     .align_y(Alignment::Center);
 
     if is_security_lock {
         left_pills = left_pills.push(badge(
             if ctx.snapshot.status.watchdog_armed {
-                "WATCHDOG ARMED"
+                if compact_bar {
+                    "WATCHDOG"
+                } else {
+                    "WATCHDOG ARMED"
+                }
+            } else if compact_bar {
+                "STANDBY"
             } else {
                 "WATCHDOG STANDBY"
             },
@@ -804,18 +1217,20 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Elem
         ));
     }
 
-    left_pills = left_pills.push(badge(
-        if ctx.snapshot.status.keep_awake {
-            "AWAKE"
-        } else {
-            "SLEEP NORMAL"
-        },
-        if ctx.snapshot.status.keep_awake {
-            pal.success
-        } else {
-            pal.text_muted
-        },
-    ));
+    if !compact_bar || ctx.snapshot.status.attention_count == 0 {
+        left_pills = left_pills.push(badge(
+            if ctx.snapshot.status.keep_awake {
+                "AWAKE"
+            } else {
+                "SLEEP"
+            },
+            if ctx.snapshot.status.keep_awake {
+                pal.success
+            } else {
+                pal.text_muted
+            },
+        ));
+    }
 
     if ctx.snapshot.status.attention_count > 0 {
         left_pills = left_pills.push(badge(
@@ -843,14 +1258,21 @@ fn render_top_status_bar<'a, M: 'a>(ctx: &ViewContext<'a>, pal: Palette) -> Elem
         ctx.snapshot.status.active_plugins,
         ctx.theme.name
     ))
-    .size(12)
+    .size(if compact_bar { 11 } else { 12 })
     .font(FONT_MONO)
     .color(pal.text_muted);
 
-    row![left_pills, space().width(Length::Fill), right_meta]
-        .width(Length::Fill)
-        .align_y(Alignment::Center)
-        .into()
+    if compact_bar {
+        column![left_pills, right_meta]
+            .spacing(6)
+            .width(Length::Fill)
+            .into()
+    } else {
+        row![left_pills, space().width(Length::Fill), right_meta]
+            .width(Length::Fill)
+            .align_y(Alignment::Center)
+            .into()
+    }
 }
 
 /// Deterministic time-sliced pagination helper for zero-scroll ambient surfaces.
@@ -2151,31 +2573,65 @@ fn render_channel_feed_slot<'a, M: 'a>(
 }
 
 fn render_unlock_hud<'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, SurfaceUiEvent> {
+    let narrow = ctx.viewport_width < 760.0;
+
     if !ctx.snapshot.status.capabilities.ghost_capture_exclusion {
-        let bar = row![
-            status_dot(pal.accent, 7.5),
-            text("AMBIENT DISPLAY")
-                .size(11)
-                .font(FONT_SEMIBOLD)
-                .color(pal.accent),
-            space().width(10),
-            text("Live Agent Dashboard · Press Esc or click Exit to return")
-                .size(13)
-                .color(pal.text_secondary),
-            space().width(Length::Fill),
-            styled_button(
-                "Exit Display (Esc)",
-                ButtonTone::Primary,
-                pal,
-                SurfaceUiEvent::ExitAmbientDisplay,
-            ),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .width(Length::Fill);
+        let bar: Element<'a, SurfaceUiEvent> = if narrow {
+            row![
+                column![
+                    row![
+                        status_dot(pal.accent, 7.5),
+                        text("AMBIENT DISPLAY")
+                            .size(11)
+                            .font(FONT_SEMIBOLD)
+                            .color(pal.accent),
+                    ]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
+                    text("Press Esc or click Exit to return")
+                        .size(12)
+                        .color(pal.text_secondary),
+                ]
+                .spacing(2)
+                .width(Length::Fill),
+                styled_button(
+                    "Exit",
+                    ButtonTone::Primary,
+                    pal,
+                    SurfaceUiEvent::ExitAmbientDisplay,
+                ),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+        } else {
+            row![
+                status_dot(pal.accent, 7.5),
+                text("AMBIENT DISPLAY")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.accent),
+                space().width(10),
+                text("Live Agent Dashboard · Press Esc or click Exit to return")
+                    .size(13)
+                    .color(pal.text_secondary),
+                space().width(Length::Fill),
+                styled_button(
+                    "Exit Display (Esc)",
+                    ButtonTone::Primary,
+                    pal,
+                    SurfaceUiEvent::ExitAmbientDisplay,
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .into()
+        };
 
         return container(bar)
-            .padding(Padding::from([12, 20]))
+            .padding(Padding::from(if narrow { [10, 14] } else { [12, 20] }))
             .width(Length::Fill)
             .style(move |_| container::Style {
                 background: Some(with_alpha(pal.surface, 0.92).into()),
@@ -2203,52 +2659,90 @@ fn render_unlock_hud<'a>(ctx: &ViewContext<'a>, pal: Palette) -> Element<'a, Sur
     };
 
     let dots = if ctx.password_len == 0 {
-        "Type unlock password + Enter  ·  Esc clears".to_string()
+        if narrow {
+            "Type password + Enter  ·  Esc clears".to_string()
+        } else {
+            "Type unlock password + Enter  ·  Esc clears".to_string()
+        }
     } else {
         "● ".repeat(ctx.password_len.min(32)).trim_end().to_string()
     };
 
-    let bar = row![
-        status_dot(
-            if ctx.feedback_is_error {
-                pal.danger
-            } else {
-                pal.accent
-            },
-            7.5
-        ),
-        text("UNLOCK")
-            .size(11)
-            .font(FONT_SEMIBOLD)
-            .color(pal.accent),
-        space().width(10),
-        text(dots)
-            .size(if ctx.password_len > 0 { 16 } else { 13 })
-            .color(if ctx.password_len > 0 {
-                pal.text
-            } else {
-                pal.text_muted
-            }),
-        space().width(Length::Fill),
-        text(ctx.feedback).size(12).color(if ctx.feedback_is_error {
-            pal.danger
-        } else {
-            pal.text_muted
-        }),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
+    let dot_color = if ctx.feedback_is_error {
+        pal.danger
+    } else {
+        pal.accent
+    };
+    let feedback_color = if ctx.feedback_is_error {
+        pal.danger
+    } else {
+        pal.text_muted
+    };
+
+    let bar: Element<'a, SurfaceUiEvent> = if narrow {
+        let mut col = column![
+            row![
+                status_dot(dot_color, 7.5),
+                text("UNLOCK")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.accent),
+                space().width(6),
+                text(dots)
+                    .size(if ctx.password_len > 0 { 15 } else { 12 })
+                    .color(if ctx.password_len > 0 {
+                        pal.text
+                    } else {
+                        pal.text_muted
+                    }),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        ]
+        .spacing(4)
+        .width(Length::Fill);
+        if !ctx.feedback.trim().is_empty() {
+            col = col.push(text(ctx.feedback).size(11).color(feedback_color));
+        }
+        col.into()
+    } else {
+        row![
+            status_dot(dot_color, 7.5),
+            text("UNLOCK")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.accent),
+            space().width(10),
+            text(dots)
+                .size(if ctx.password_len > 0 { 16 } else { 13 })
+                .color(if ctx.password_len > 0 {
+                    pal.text
+                } else {
+                    pal.text_muted
+                }),
+            space().width(Length::Fill),
+            text(ctx.feedback).size(12).color(feedback_color),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .into()
+    };
 
     container(bar)
-        .padding(Padding::from([14, 22]))
+        .padding(Padding::from(if narrow { [10, 14] } else { [14, 22] }))
         .width(Length::Fill)
         .style(move |_| container::Style {
             background: Some(with_alpha(pal.elevated, 0.92).into()),
             border: Border {
                 color: border_color,
                 width: 1.2,
-                radius: 999.0.into(),
+                radius: if narrow {
+                    pal.radius.into()
+                } else {
+                    999.0.into()
+                },
             },
             shadow: Shadow {
                 color: with_alpha(Color::BLACK, 0.40),
@@ -2506,7 +3000,8 @@ fn render_bento_grid<'a>(
                 col = col.push(
                     container(render_node(ctx, pal, &children[idx], flow))
                         .width(Length::Fill)
-                        .height(Length::FillPortion(1)),
+                        .height(Length::FillPortion(1))
+                        .clip(true),
                 );
             }
         } else {
@@ -2514,7 +3009,8 @@ fn render_bento_grid<'a>(
             col = col.push(
                 container(render_node(ctx, pal, &children[indices[0]], flow))
                     .width(Length::Fill)
-                    .height(Length::FillPortion(1)),
+                    .height(Length::FillPortion(1))
+                    .clip(true),
             );
             let tail_nodes: Vec<LayoutNode> =
                 indices[1..].iter().map(|&i| children[i].clone()).collect();
@@ -2530,7 +3026,8 @@ fn render_bento_grid<'a>(
                     flow,
                 ))
                 .width(Length::Fill)
-                .height(Length::FillPortion(1)),
+                .height(Length::FillPortion(1))
+                .clip(true),
             );
         }
 
@@ -4055,6 +4552,7 @@ mod tests {
         let scrolled = RenderFlow {
             height_bounded: false,
             in_scroll: true,
+            ..RenderFlow::root()
         };
 
         assert!(should_fill_agent_list(
@@ -4119,6 +4617,8 @@ mod tests {
                         RenderFlow {
                             height_bounded: false,
                             in_scroll: true,
+                            avail_w: flow.avail_w,
+                            avail_h: flow.avail_h,
                         }
                     };
                     collect_agent_list_fills(child, surface, next, out);
@@ -4216,5 +4716,97 @@ fit = "fill"
             eval_toml(explicit_fits, SurfaceKind::Lock),
             vec![false, true]
         );
+    }
+
+    #[test]
+    fn custom_lock_layouts_reflow_clamp_and_pin_unlock_hud_safely_across_orientations() {
+        // 1. Busy-Coder 58/42 two-column Row stays horizontal on landscape, reflows to Column on portrait.
+        let busy_coder: LayoutDocument = toml::from_str(include_str!(
+            "../../../plugins/busy-coder/layouts/lock.toml"
+        ))
+        .expect("valid busy-coder lock layout");
+        let LayoutNode::Column { children, .. } = &busy_coder.root else {
+            panic!("expected root column");
+        };
+        let LayoutNode::Row {
+            children: split_children,
+            ..
+        } = &children[1]
+        else {
+            panic!("expected 2-column row in busy-coder:lock");
+        };
+        assert!(!should_reflow_row_to_column(
+            SurfaceKind::Lock,
+            split_children,
+            1920.0,
+            1080.0,
+        ));
+        assert!(should_reflow_row_to_column(
+            SurfaceKind::Lock,
+            split_children,
+            506.25,
+            900.0,
+        ));
+        assert!(should_reflow_row_to_column(
+            SurfaceKind::Lock,
+            split_children,
+            1080.0,
+            1920.0,
+        ));
+
+        // 2. Inline micro-rows (e.g. [Text, Spacer, Text]) stay horizontal even on portrait.
+        let inline_row = vec![
+            LayoutNode::Text {
+                content: "cmd".into(),
+                size: 12.0,
+                color: None,
+                monospace: true,
+            },
+            LayoutNode::Spacer {
+                width: LayoutLength::Fill,
+                height: LayoutLength::Shrink,
+            },
+            LayoutNode::Text {
+                content: "stats".into(),
+                size: 12.0,
+                color: None,
+                monospace: true,
+            },
+        ];
+        assert!(!should_reflow_row_to_column(
+            SurfaceKind::Lock,
+            &inline_row,
+            506.25,
+            900.0,
+        ));
+
+        // 3. Kernel strips SlotUnlockHud out of arbitrary custom layouts so it can be pinned at
+        //    the bottom outside the clipped stage container.
+        for src in [
+            include_str!("../../../plugins/busy-coder/layouts/lock.toml"),
+            include_str!("../../../plugins/cyber-stage/layouts/lock.toml"),
+            include_str!("../../../plugins/away-notice/lock-layout.toml"),
+            include_str!("../../../plugins/minimal-hud/lock-layout.toml"),
+        ] {
+            let doc: LayoutDocument = toml::from_str(src).expect("valid plugin lock layout");
+            assert!(doc.contains_unlock_hud());
+            let stripped = strip_unlock_hud(&doc.root).expect("body survives stripping");
+            let stripped_doc = LayoutDocument {
+                root: stripped,
+                ..doc.clone()
+            };
+            assert!(!stripped_doc.contains_unlock_hud());
+        }
+
+        // 4. Portrait padding and fixed widths clamp cleanly (away-notice fixed 780px fits 506px portrait).
+        let portrait_pad = effective_lock_padding([28.0, 36.0], 506.25, 900.0);
+        assert!(portrait_pad[1] <= 16.0);
+        let avail_w = (506.25 - portrait_pad[1] * 2.0).max(240.0);
+        assert!(avail_w < 780.0);
+        assert_eq!(
+            scale_clock_size(72.0, 506.25, SurfaceKind::Lock),
+            (506.25 * 0.11_f32).clamp(28.0, 72.0)
+        );
+        assert_eq!(scale_clock_size(72.0, 1440.0, SurfaceKind::Lock), 72.0);
     }
 }

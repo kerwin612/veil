@@ -11,7 +11,7 @@ use crate::design::{
 };
 use crate::manager::{
     LockMonitorTarget, ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, ScopeField,
-    SurfaceSubTab, manager_scroll_id, render_manager,
+    manager_scroll_id, render_manager,
 };
 use crate::overlay::{
     ActorRuntimeState, GeometryCollector, OverlayCanvasProgram, OverlayRuntimeState,
@@ -1831,14 +1831,6 @@ impl VeilDaemon {
                     iced::widget::scrollable::RelativeOffset::START,
                 )
             }
-            ManagerAction::SelectSurfaceSubTab(sub) => {
-                self.manager_form.surface_sub = sub;
-                self.manager_form.notice = None;
-                operation::snap_to(
-                    manager_scroll_id(),
-                    iced::widget::scrollable::RelativeOffset::START,
-                )
-            }
             ManagerAction::SetLockOpacity(val) => {
                 self.config.display.opacity = val.clamp(0.60, 1.0);
                 let _ = self.config.save(&self.config_path);
@@ -1871,7 +1863,7 @@ impl VeilDaemon {
                     )
                 } else if self.config.security.password_hash.is_none() {
                     format!(
-                        "Idle Auto-Lock set to {mins} min (set a password in Security tab to activate)"
+                        "Idle Auto-Lock set to {mins} min (set an unlock password above to activate)"
                     )
                 } else {
                     format!("Idle Auto-Lock enabled: locks after {mins} min without input")
@@ -2745,8 +2737,7 @@ impl VeilDaemon {
                 Task::none()
             }
             ManagerAction::OpenPanelSettings(panel_id) => {
-                self.manager_form.tab = ManagerTab::Surfaces;
-                self.manager_form.surface_sub = SurfaceSubTab::Panels;
+                self.manager_form.tab = ManagerTab::Panels;
                 self.manager_form.expanded_panel_module_scope = None;
                 self.manager_form.notice = None;
                 if let Some(id) = panel_id {
@@ -2784,8 +2775,7 @@ impl VeilDaemon {
                 let spec = PanelSpec::new(&new_id, &title);
                 match self.hub.upsert_panel(spec, false) {
                     Ok(dto) => {
-                        self.manager_form.tab = ManagerTab::Surfaces;
-                        self.manager_form.surface_sub = SurfaceSubTab::Panels;
+                        self.manager_form.tab = ManagerTab::Panels;
                         self.manager_form.selected_panel_id = dto.spec.id.clone();
                         self.manager_form.panel_title_input = dto.spec.title.clone();
                         self.manager_form.panel_hotkey_input =
@@ -4191,10 +4181,7 @@ impl VeilDaemon {
         }
 
         let mut tasks = Vec::new();
-        if self.locked
-            && self.desktop_session != DesktopSessionKind::Disconnected
-            && (self.supports_security_lock() || !self.ghost_virtual_monitors.is_empty())
-        {
+        if self.locked && self.desktop_session != DesktopSessionKind::Disconnected {
             tasks.push(self.sync_ghost_lock_monitors());
         } else if !self.locked && self.desktop_session != DesktopSessionKind::Disconnected {
             let live_monitors = self.effective_monitors();
@@ -4749,7 +4736,7 @@ impl VeilDaemon {
 
         if self.config.security.password_hash.is_none() {
             warn!("refusing to lock: no password configured yet");
-            self.manager_form.tab = ManagerTab::Security;
+            self.manager_form.tab = ManagerTab::Settings;
             self.manager_form.notice = Some((
                 "Cannot lock yet: set a lock password below first (or run `veil passwd`).".into(),
                 true,
@@ -4759,7 +4746,7 @@ impl VeilDaemon {
                 source: "security".into(),
                 level: LogLevel::Warn,
                 message:
-                    "Cannot lock: no password configured. Set one in Security tab or `veil passwd`."
+                    "Cannot lock: no password configured. Set one in Settings or `veil passwd`."
                         .into(),
             });
             return self.open_manager_window();

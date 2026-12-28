@@ -1,6 +1,6 @@
-//! Interactive Veil Control Center (Main Window GUI) built on the two core
-//! Veil surface primitives (`Lock Screen` | `Panels`), dedicated `Appearance`
-//! theme gallery, Plugin & permission grant manager, Security & Hotkeys, and Activity Log.
+//! Interactive Veil Control Center (Main Window GUI) organized into clear top-level sections:
+//! Overview, Lock Screen (or Ambient Display), Desktop Panels, Appearance, Plugins, Settings
+//! (Password, Lock Protection, Startup & Power, Global Shortcuts), and Activity Log.
 
 use crate::design::{
     ButtonTone, FONT_BOLD, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, FONT_UI, Palette, badge,
@@ -30,18 +30,12 @@ use veil_protocol::{
 pub enum ManagerTab {
     #[default]
     Overview,
-    Surfaces,
+    LockScreen,
+    Panels,
     Appearance,
     Plugins,
-    Security,
+    Settings,
     Logs,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum SurfaceSubTab {
-    #[default]
-    Lock,
-    Panels,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +60,6 @@ pub enum LockMonitorTarget {
 #[derive(Debug, Clone)]
 pub enum ManagerAction {
     SelectTab(ManagerTab),
-    SelectSurfaceSubTab(SurfaceSubTab),
     SetLockOpacity(f32),
     HeadlineChanged(String),
     IdleMinsChanged(String),
@@ -236,7 +229,6 @@ pub enum ManagerAction {
 
 pub struct ManagerFormState {
     pub tab: ManagerTab,
-    pub surface_sub: SurfaceSubTab,
     pub lock_monitor_target: LockMonitorTarget,
     pub selected_panel_id: String,
     pub panel_title_input: String,
@@ -267,7 +259,6 @@ impl ManagerFormState {
     pub fn from_config(cfg: &VeilConfig) -> Self {
         Self {
             tab: ManagerTab::Overview,
-            surface_sub: SurfaceSubTab::Lock,
             lock_monitor_target: LockMonitorTarget::Primary,
             selected_panel_id: cfg
                 .surfaces
@@ -354,10 +345,11 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
     let sidebar = render_sidebar(&data, pal);
     let main_body = match data.form.tab {
         ManagerTab::Overview => render_overview(&data, pal),
-        ManagerTab::Surfaces => render_surfaces(&data, pal),
+        ManagerTab::LockScreen => render_lock_screen(&data, pal),
+        ManagerTab::Panels => render_panels(&data, pal),
         ManagerTab::Appearance => render_appearance(&data, pal),
         ManagerTab::Plugins => render_plugins(&data, pal),
-        ManagerTab::Security => render_security(&data, pal),
+        ManagerTab::Settings => render_settings(&data, pal),
         ManagerTab::Logs => render_logs(&data, pal),
     };
 
@@ -517,18 +509,29 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
     .align_y(Alignment::Center);
 
     let active_plugins = data.snapshot.status.active_plugins;
+    let visible_panels = data.snapshot.status.panels_visible;
     let log_count = data.snapshot.logs.len();
+    let lock_tab_label = if data.snapshot.status.capabilities.ghost_capture_exclusion {
+        "Lock Screen"
+    } else {
+        "Ambient Display"
+    };
 
-    let nav_items: [(ManagerTab, &str, Option<String>); 6] = [
+    let nav_items: [(ManagerTab, &str, Option<String>); 7] = [
         (ManagerTab::Overview, "Overview", None),
-        (ManagerTab::Surfaces, "Surfaces", None),
+        (ManagerTab::LockScreen, lock_tab_label, None),
+        (
+            ManagerTab::Panels,
+            "Panels",
+            (visible_panels > 0).then(|| visible_panels.to_string()),
+        ),
         (ManagerTab::Appearance, "Appearance", None),
         (
             ManagerTab::Plugins,
             "Plugins",
             Some(active_plugins.to_string()),
         ),
-        (ManagerTab::Security, "Security & Hotkeys", None),
+        (ManagerTab::Settings, "Settings", None),
         (
             ManagerTab::Logs,
             "Activity Log",
@@ -799,7 +802,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 "Configure",
                 ButtonTone::Ghost,
                 pal,
-                ManagerAction::SelectTab(ManagerTab::Surfaces),
+                ManagerAction::SelectTab(ManagerTab::LockScreen),
             ),
             styled_button(
                 "Enter Display",
@@ -824,7 +827,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 "Set Password →",
                 ButtonTone::Tinted(pal.warn),
                 pal,
-                ManagerAction::SelectTab(ManagerTab::Security),
+                ManagerAction::SelectTab(ManagerTab::Settings),
             )
         } else if !data.permissions.all_granted {
             styled_button(
@@ -846,7 +849,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 "Configure",
                 ButtonTone::Ghost,
                 pal,
-                ManagerAction::SelectTab(ManagerTab::Surfaces),
+                ManagerAction::SelectTab(ManagerTab::LockScreen),
             ),
             lock_cta,
         ]
@@ -1344,88 +1347,47 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         .into()
 }
 
-fn render_surfaces<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
+fn render_lock_screen<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
+    let security_lock_os = data.snapshot.status.capabilities.ghost_capture_exclusion;
     let header = column![
-        text("Surfaces").size(24).font(FONT_BOLD).color(pal.text),
-        text("Configure each desktop surface independently — position, size, opacity, privacy policy, and active layout.")
+        text(if security_lock_os {
+            "Lock Screen"
+        } else {
+            "Ambient Display"
+        })
+        .size(24)
+        .font(FONT_BOLD)
+        .color(pal.text),
+        text(if security_lock_os {
+            "Customize per-display layouts, modules, spatial overlays, headline, opacity, and screen care. Lock password, idle auto-lock, and RDP policy live in Settings."
+        } else {
+            "Customize per-display layouts, modules, spatial overlays, headline, opacity, and screen care. Auto-display, power, and shortcuts live in Settings."
+        })
+        .size(13)
+        .color(pal.text_muted),
+    ]
+    .spacing(4);
+
+    let body = render_surface_lock_tab(data, pal);
+
+    column![header, body].spacing(16).width(Length::Fill).into()
+}
+
+fn render_panels<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
+    let header = column![
+        text("Desktop Panels")
+            .size(24)
+            .font(FONT_BOLD)
+            .color(pal.text),
+        text("Configure floating, pinned, or bottom-layered live widgets visible on your desktop while working unlocked.")
             .size(13)
             .color(pal.text_muted),
     ]
     .spacing(4);
 
-    // 2-Way Binary Convergence Bar: Lock Screen / Ambient Display + Unified Multi-Instance Panels
-    let primary_surface_label = if data.snapshot.status.capabilities.ghost_capture_exclusion {
-        "Lock Screen"
-    } else {
-        "Ambient Display"
-    };
-    let subtabs = [
-        (SurfaceSubTab::Lock, primary_surface_label),
-        (SurfaceSubTab::Panels, "Panels"),
-    ];
-    let mut seg = Row::new().spacing(6);
-    for (sub, label) in subtabs {
-        let active = data.form.surface_sub == sub;
-        seg = seg.push(
-            button(
-                container(
-                    text(label)
-                        .size(13)
-                        .font(if active { FONT_SEMIBOLD } else { FONT_UI })
-                        .line_height(text::LineHeight::Relative(1.15))
-                        .align_y(iced::alignment::Vertical::Center)
-                        .color(if active { pal.text } else { pal.text_secondary })
-                        .wrapping(text::Wrapping::None),
-                )
-                .align_y(Alignment::Center),
-            )
-            .padding(Padding::from([8, 18]))
-            .style(move |_t, status| {
-                let bg = if active {
-                    with_alpha(pal.accent, 0.20)
-                } else if matches!(status, button::Status::Hovered) {
-                    with_alpha(pal.elevated, 0.8)
-                } else {
-                    Color::TRANSPARENT
-                };
-                button::Style {
-                    background: Some(bg.into()),
-                    text_color: pal.text,
-                    border: Border {
-                        color: if active {
-                            with_alpha(pal.accent, 0.55)
-                        } else {
-                            Color::TRANSPARENT
-                        },
-                        width: 1.0,
-                        radius: 8.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(ManagerAction::SelectSurfaceSubTab(sub)),
-        );
-    }
+    let body = render_surface_panels_tab(data, pal);
 
-    let segmented_bar = container(seg).padding(4).style(move |_| container::Style {
-        background: Some(pal.input_bg.into()),
-        border: Border {
-            color: pal.border_subtle,
-            width: 1.0,
-            radius: 10.0.into(),
-        },
-        ..Default::default()
-    });
-
-    let body = match data.form.surface_sub {
-        SurfaceSubTab::Lock => render_surface_lock_tab(data, pal),
-        SurfaceSubTab::Panels => render_surface_panels_tab(data, pal),
-    };
-
-    column![header, segmented_bar, body]
-        .spacing(16)
-        .width(Length::Fill)
-        .into()
+    column![header, body].spacing(16).width(Length::Fill).into()
 }
 
 fn selected_lock_target_label(data: &ManagerViewData<'_>) -> String {
@@ -1452,16 +1414,12 @@ fn render_surface_lock_tab<'a>(
     let display_content = render_lock_display_content_card(data, pal);
 
     let security_lock_os = data.snapshot.status.capabilities.ghost_capture_exclusion;
-    let behavior_card = card(
+    let styling_card = card(
         column![
-            text(if security_lock_os {
-                "LOCK BEHAVIOR"
-            } else {
-                "AMBIENT DISPLAY BEHAVIOR"
-            })
-            .size(11)
-            .font(FONT_SEMIBOLD)
-            .color(pal.text_muted),
+            text("HEADLINE & SHIELD OPACITY")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
             space().height(6),
             row![
                 text("Headline")
@@ -1476,89 +1434,12 @@ fn render_surface_lock_tab<'a>(
                     false,
                     ManagerAction::HeadlineChanged,
                 ),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
-            row![
-                text(if security_lock_os {
-                    "Idle Auto-Lock (min)"
-                } else {
-                    "Idle Auto-Display (min)"
-                })
-                .size(13)
-                .font(FONT_SEMIBOLD)
-                .color(pal.text)
-                .width(Length::Fixed(140.0)),
-                container(styled_input(
-                    "0 = disabled",
-                    &data.form.idle_mins_input,
-                    pal,
-                    false,
-                    ManagerAction::IdleMinsChanged,
-                ))
-                .width(Length::Fixed(104.0)),
-                row([
-                    (0u64, "Off"),
-                    (3, "3m"),
-                    (5, "5m"),
-                    (10, "10m"),
-                    (15, "15m"),
-                    (30, "30m"),
-                ]
-                .into_iter()
-                .map(|(mins, label)| {
-                    let active = data.config.general.idle_auto_lock_secs == mins * 60;
-                    styled_button(
-                        label,
-                        if active {
-                            ButtonTone::Primary
-                        } else {
-                            ButtonTone::Ghost
-                        },
-                        pal,
-                        ManagerAction::SetIdleAutoLockMins(mins),
-                    )
-                }))
-                .spacing(6)
-                .align_y(Alignment::Center),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-            if security_lock_os
-                && data.config.general.idle_auto_lock_secs > 0
-                && data.config.security.password_hash.is_none()
-            {
-                text("Note: Set a lock password in the Security tab first — Idle Auto-Lock requires a password.")
-                    .size(12)
-                    .color(pal.warn)
-            } else if security_lock_os {
-                text("Automatically engages Veil Lock after no mouse/keyboard input for the chosen duration (0 = disabled).")
-                    .size(12)
-                    .color(pal.text_muted)
-            } else {
-                text("Automatically launches the full-screen Ambient Status Display after no input for the chosen duration (press Esc to exit; 0 = disabled).")
-                    .size(12)
-                    .color(pal.text_muted)
-            },
-            row![
                 styled_button(
-                    if security_lock_os {
-                        "Save Lock Settings"
-                    } else {
-                        "Save Display Settings"
-                    },
+                    "Save",
                     ButtonTone::Secondary,
                     pal,
                     ManagerAction::SaveLockBehavior,
                 ),
-                text(if security_lock_os {
-                    "Applies immediately to the next lock screen or preview."
-                } else {
-                    "Applies immediately to the next Ambient Display or preview."
-                })
-                .size(12)
-                .color(pal.text_muted)
-                .width(Length::Fill),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
@@ -1602,7 +1483,7 @@ fn render_surface_lock_tab<'a>(
         action_strip,
         display_content,
         overlays_card,
-        behavior_card,
+        styling_card,
         screen_care
     ]
     .spacing(16)
@@ -1856,29 +1737,16 @@ fn render_screen_care_card<'a>(
             ));
     }
 
-    body = body
-        .push(hairline(pal))
-        .push(setting_row(
-            "OLED Pixel Shift",
-            "Gently shifts lock-screen content by a few pixels every minute to prevent burn-in even when Always On.",
-            styled_toggler(
-                data.config.display.oled_pixel_shift,
-                pal,
-                ManagerAction::ToggleOledPixelShift,
-            ),
+    body = body.push(hairline(pal)).push(setting_row(
+        "OLED Pixel Shift",
+        "Gently shifts lock-screen content by a few pixels every minute to prevent burn-in even when Always On.",
+        styled_toggler(
+            data.config.display.oled_pixel_shift,
             pal,
-        ))
-        .push(hairline(pal))
-        .push(setting_row(
-            "Allow OS Hardware Display Sleep (CLI Agents Only)",
-            "Advanced: keeps CPU awake while letting Windows power off the monitor. Keep OFF for Computer-Use GUI agents & Remote Desktop.",
-            styled_toggler(
-                !data.config.general.keep_awake_display,
-                pal,
-                ManagerAction::ToggleAllowOsDisplaySleep,
-            ),
-            pal,
-        ));
+            ManagerAction::ToggleOledPixelShift,
+        ),
+        pal,
+    ));
 
     card(body.into(), pal, 18.0)
 }
@@ -3455,14 +3323,14 @@ fn render_plugin_control_panel<'a>(
         .into()
 }
 
-fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
+fn render_settings<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
     let header = column![
-        text("Security, Startup & Hotkeys")
-            .size(24)
-            .font(FONT_BOLD)
-            .color(pal.text),
-        text(format!("Persisted in {}", data.config_path))
-            .size(12)
+        text("Settings").size(24).font(FONT_BOLD).color(pal.text),
+        text("Lock protection, idle automation, startup, power management, and global shortcuts.")
+            .size(13)
+            .color(pal.text_muted),
+        text(format!("Config file: {}", data.config_path))
+            .size(11.5)
             .font(FONT_MONO)
             .color(pal.text_muted),
     ]
@@ -3594,49 +3462,85 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         ),
     };
 
-    let mut guards_col = column![
-        text("STARTUP & SYSTEM GUARDS")
-            .size(11)
+    let mut protection_col = column![
+        text(if security_lock_os {
+            "LOCK PROTECTION & AUTOMATION"
+        } else {
+            "DISPLAY AUTOMATION"
+        })
+        .size(11)
+        .font(FONT_SEMIBOLD)
+        .color(pal.text_muted),
+        space().height(6),
+        row![
+            text(if security_lock_os {
+                "Idle Auto-Lock (min)"
+            } else {
+                "Idle Auto-Display (min)"
+            })
+            .size(13)
             .font(FONT_SEMIBOLD)
-            .color(pal.text_muted),
-        space().height(10),
-        setting_row(
-            startup_title,
-            startup_desc,
-            styled_toggler(
-                data.config.general.launch_at_startup,
+            .color(pal.text)
+            .width(Length::Fixed(155.0)),
+            container(styled_input(
+                "0 = disabled",
+                &data.form.idle_mins_input,
                 pal,
-                ManagerAction::ToggleLaunchAtStartup,
-            ),
-            pal,
-        ),
-        hairline(pal),
-        setting_row(
-            "Open Control Center on Launch",
-            "Turn OFF to start minimized directly into the system tray.",
-            styled_toggler(
-                data.config.general.open_manager_on_start,
+                false,
+                ManagerAction::IdleMinsChanged,
+            ))
+            .width(Length::Fixed(96.0)),
+            row([
+                (0u64, "Off"),
+                (3, "3m"),
+                (5, "5m"),
+                (10, "10m"),
+                (15, "15m"),
+                (30, "30m"),
+            ]
+            .into_iter()
+            .map(|(mins, label)| {
+                let active = data.config.general.idle_auto_lock_secs == mins * 60;
+                styled_button(
+                    label,
+                    if active {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Ghost
+                    },
+                    pal,
+                    ManagerAction::SetIdleAutoLockMins(mins),
+                )
+            }))
+            .spacing(6)
+            .align_y(Alignment::Center),
+            styled_button(
+                "Save",
+                ButtonTone::Secondary,
                 pal,
-                ManagerAction::ToggleOpenManagerOnStart,
+                ManagerAction::SaveLockBehavior,
             ),
-            pal,
-        ),
-        hairline(pal),
-        setting_row(
-            "Keep Workstation Awake",
-            awake_desc,
-            styled_toggler(
-                data.snapshot.status.keep_awake,
-                pal,
-                ManagerAction::ToggleKeepAwake,
-            ),
-            pal,
-        ),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+        if security_lock_os && data.config.general.idle_auto_lock_secs > 0 && !pass_set {
+            text("Note: Set an unlock password above first — Idle Auto-Lock requires a password.")
+                .size(12)
+                .color(pal.warn)
+        } else if security_lock_os {
+            text("Automatically engages Veil Lock after no mouse/keyboard input for the chosen duration (0 = disabled).")
+                .size(12)
+                .color(pal.text_muted)
+        } else {
+            text("Automatically launches the full-screen Ambient Status Display after no input for the chosen duration (press Esc to exit; 0 = disabled).")
+                .size(12)
+                .color(pal.text_muted)
+        },
     ]
     .spacing(12);
 
     if caps.dual_process_watchdog {
-        guards_col = guards_col.push(hairline(pal)).push(setting_row(
+        protection_col = protection_col.push(hairline(pal)).push(setting_row(
             "Dual-Process Watchdog Fallback",
             watchdog_desc,
             styled_toggler(
@@ -3684,7 +3588,7 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         ]
         .spacing(6);
 
-        guards_col = guards_col
+        protection_col = protection_col
             .push(hairline(pal))
             .push(setting_row(
                 "Ctrl+Alt+Del Secure Desktop Escalation",
@@ -3709,7 +3613,7 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         let guidance = data.permissions.guidance.as_deref().unwrap_or(
             "Grant OS Accessibility & Input Monitoring permissions so Veil can intercept physical input during Lock Screen.",
         );
-        guards_col = guards_col.push(hairline(pal)).push(setting_row(
+        protection_col = protection_col.push(hairline(pal)).push(setting_row(
             "OS Privacy Permissions",
             guidance,
             styled_button(
@@ -3722,7 +3626,64 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         ));
     }
 
-    let startup_and_guards = card(guards_col.into(), pal, 18.0);
+    let protection_card = card(protection_col.into(), pal, 18.0);
+
+    let startup_and_power = card(
+        column![
+            text("STARTUP & POWER")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(10),
+            setting_row(
+                startup_title,
+                startup_desc,
+                styled_toggler(
+                    data.config.general.launch_at_startup,
+                    pal,
+                    ManagerAction::ToggleLaunchAtStartup,
+                ),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Open Control Center on Launch",
+                "Turn OFF to start minimized directly into the system tray.",
+                styled_toggler(
+                    data.config.general.open_manager_on_start,
+                    pal,
+                    ManagerAction::ToggleOpenManagerOnStart,
+                ),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Keep Workstation Awake",
+                awake_desc,
+                styled_toggler(
+                    data.snapshot.status.keep_awake,
+                    pal,
+                    ManagerAction::ToggleKeepAwake,
+                ),
+                pal,
+            ),
+            hairline(pal),
+            setting_row(
+                "Allow OS Hardware Display Sleep (CLI Agents Only)",
+                "Advanced: keeps CPU awake while letting the OS power off the monitor. Keep OFF for Computer-Use GUI agents & Remote Desktop.",
+                styled_toggler(
+                    !data.config.general.keep_awake_display,
+                    pal,
+                    ManagerAction::ToggleAllowOsDisplaySleep,
+                ),
+                pal,
+            ),
+        ]
+        .spacing(12)
+        .into(),
+        pal,
+        18.0,
+    );
 
     let hk = data.hotkey_status;
     let hotkeys_card = card(
@@ -3776,10 +3737,16 @@ fn render_security<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         18.0,
     );
 
-    column![header, pass_card, startup_and_guards, hotkeys_card]
-        .spacing(16)
-        .width(Length::Fill)
-        .into()
+    column![
+        header,
+        pass_card,
+        protection_card,
+        startup_and_power,
+        hotkeys_card
+    ]
+    .spacing(16)
+    .width(Length::Fill)
+    .into()
 }
 
 fn hotkey_row<'a>(
@@ -4835,8 +4802,7 @@ pulse_duration_secs = 120
 
         // Navigate away and reload an externally edited config.toml -> all 8 form fields must
         // update while preserving UI navigation state.
-        form.tab = ManagerTab::Surfaces;
-        form.surface_sub = SurfaceSubTab::Lock;
+        form.tab = ManagerTab::LockScreen;
         form.lock_monitor_target = LockMonitorTarget::SecondaryDefault;
 
         let reloaded_toml = r#"
@@ -4862,7 +4828,7 @@ pulse_duration_secs = 45
         assert_eq!(form.blackout_mins_input, "12");
         assert_eq!(form.pulse_interval_mins_input, "15");
         assert_eq!(form.pulse_duration_secs_input, "45");
-        assert_eq!(form.tab, ManagerTab::Surfaces);
+        assert_eq!(form.tab, ManagerTab::LockScreen);
         assert_eq!(
             form.lock_monitor_target,
             LockMonitorTarget::SecondaryDefault
