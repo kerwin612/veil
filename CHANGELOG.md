@@ -4,6 +4,14 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-29
+
+### Fixed
+- **Faithful Lock Preview Canvas Sizing for Pinned-`scale` Layouts (`crates/veil-ui/src/daemon.rs`, #26)**:
+  - Fixed unlocked Safe Lock Preview and `veil capture lock` rendering layouts into a shrunk `1440×810` layout viewport instead of the target monitor's real Lock Screen canvas (which clipped layouts hand-tuned with `scale = 1.0` for `2560×1440` or `3840×2160` monitors, and shrank the preview window when lowering `scale`).
+  - Lock Preview now computes the exact same logical canvas size (`logical_monitor / lock_surface_scale_factor`) as the real Lock Screen and applies `scale_factor = preview_window / canvas` (matching `iced 0.14`'s `inner_size = size * scale_factor`), so the OS preview window stays capped to `1440×900` preserving aspect ratio while downscaling the true full-resolution composition cleanly with zero clipping.
+  - Aligned `ViewContext` viewport dimensions, `sync_surface_geometries` anchor bounds, `SetPreviewRole` / `CaptureSurface` monitor switches, and interactive SAFE PREVIEW toolbar typography scaling to match the unified preview metrics.
+
 ## [0.9.8] - 2026-12-28
 
 ### Fixed
