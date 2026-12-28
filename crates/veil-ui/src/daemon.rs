@@ -4303,10 +4303,9 @@ impl VeilDaemon {
     }
 
     fn open_lock_window(&mut self, monitor: MonitorRect, mode: LockMode) -> Task<Message> {
-        let logical = logical_monitor_rect(&monitor);
         let settings = window::Settings {
-            size: Size::new(logical.width as f32, logical.height as f32),
-            position: window::Position::Specific(Point::new(logical.x as f32, logical.y as f32)),
+            size: Size::new(monitor.width as f32, monitor.height as f32),
+            position: window::Position::Specific(Point::new(monitor.x as f32, monitor.y as f32)),
             decorations: false,
             transparent: !cfg!(target_os = "macos"),
             resizable: false,
@@ -4323,11 +4322,26 @@ impl VeilDaemon {
             WindowRole::Surface {
                 surface: SurfaceKind::Lock,
                 instance_id: None,
-                monitor,
+                monitor: monitor.clone(),
                 policy: SurfaceWindowPolicy::lock(mode),
             },
         );
+        let backend = Arc::clone(&self.backend);
         let mut tasks = vec![task.map(Message::WindowOpened)];
+        tasks.push(window::run(id, move |win| {
+            if let Ok(handle) = win.window_handle() {
+                if let Err(err) = backend.set_window_bounds(
+                    handle.as_raw(),
+                    monitor.x,
+                    monitor.y,
+                    monitor.width,
+                    monitor.height,
+                ) {
+                    warn!(?err, "failed to enforce physical lock window bounds");
+                }
+            }
+            Message::Noop
+        }));
         // On Linux Wayland (no bottom-layer / X11 EWMH full-screen hints), request native
         // compositor Fullscreen so the Lock surface covers GNOME top bar and Ubuntu Dock.
         if cfg!(target_os = "linux") && !self.snapshot.status.capabilities.panel_bottom_layer {

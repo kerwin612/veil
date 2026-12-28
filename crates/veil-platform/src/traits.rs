@@ -294,6 +294,17 @@ pub trait PlatformBackend: Send + Sync {
         policy: SurfaceWindowPolicy,
     ) -> Result<(), PlatformError>;
 
+    fn set_window_bounds(
+        &self,
+        _handle: RawWindowHandle,
+        _x: i32,
+        _y: i32,
+        _width: u32,
+        _height: u32,
+    ) -> Result<(), PlatformError> {
+        Ok(())
+    }
+
     /// Apply theme-matched native titlebar chrome & rounded corners to decorated app windows.
     fn style_app_window(
         &self,

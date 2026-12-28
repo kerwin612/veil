@@ -415,6 +415,29 @@ impl PlatformBackend for WindowsBackend {
         None
     }
 
+    fn set_window_bounds(
+        &self,
+        handle: RawWindowHandle,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    ) -> Result<(), PlatformError> {
+        let hwnd = extract_hwnd(handle)?;
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOP,
+                x,
+                y,
+                width as i32,
+                height as i32,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | 4,
+            );
+        }
+        Ok(())
+    }
+
     fn get_cursor_state(&self) -> Option<(i32, i32, bool)> {
         unsafe {
             let mut pt: POINT = zeroed();
