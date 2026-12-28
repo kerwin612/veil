@@ -4191,8 +4191,19 @@ impl VeilDaemon {
         }
 
         let mut tasks = Vec::new();
-        if self.locked && !self.ghost_virtual_monitors.is_empty() {
+        if self.locked
+            && self.desktop_session != DesktopSessionKind::Disconnected
+            && (self.supports_security_lock() || !self.ghost_virtual_monitors.is_empty())
+        {
             tasks.push(self.sync_ghost_lock_monitors());
+        } else if !self.locked && self.desktop_session != DesktopSessionKind::Disconnected {
+            let live_monitors = self.effective_monitors();
+            if monitors_topology_changed(&self.monitors, &live_monitors) {
+                self.monitors = live_monitors;
+                self.hub.set_monitors(self.monitors.len());
+                self.refresh_cached_state();
+                tasks.push(self.reclamp_open_panels_to_monitors());
+            }
         }
         for (&id, role) in &self.windows {
             if let WindowRole::Surface { policy, .. } = role {
@@ -4368,6 +4379,93 @@ impl VeilDaemon {
         Task::batch(tasks)
     }
 
+    /// Re-clamp already-open unlocked Panel windows when the active display topology or
+    /// orientation changes (e.g., Host A landscape -> Host B portrait RDP or dynamic RDP resize)
+    /// so no panel is left stranded off-screen.
+    fn reclamp_open_panels_to_monitors(&mut self) -> Task<Message> {
+        if self.locked {
+            return Task::none();
+        }
+        let monitors: Vec<MonitorRect> = self.monitors.iter().map(logical_monitor_rect).collect();
+        if monitors.is_empty() {
+            return Task::none();
+        }
+        let primary = monitors
+            .iter()
+            .find(|m| m.is_primary)
+            .cloned()
+            .unwrap_or_else(|| monitors[0].clone());
+
+        self.panels_list = self.hub.list_panels();
+        let mut tasks = Vec::new();
+        for (&wid, role) in &mut self.windows {
+            let WindowRole::Surface {
+                surface: SurfaceKind::Panel,
+                instance_id: Some(pid),
+                monitor: stored_mon,
+                policy,
+            } = role
+            else {
+                continue;
+            };
+            if policy.editable {
+                continue;
+            }
+            let Some((idx, panel)) = self
+                .panels_list
+                .iter()
+                .enumerate()
+                .find(|(_, p)| p.spec.id == *pid)
+            else {
+                continue;
+            };
+            let target_mon = panel
+                .spec
+                .monitor
+                .as_deref()
+                .and_then(|name| monitors.iter().find(|m| m.name == name))
+                .cloned()
+                .unwrap_or_else(|| primary.clone());
+
+            if !monitor_geometry_changed(stored_mon, &target_mon)
+                && stored_mon.name == target_mon.name
+            {
+                continue;
+            }
+            *stored_mon = target_mon.clone();
+
+            let w = panel.spec.width.max(220);
+            let h = panel.spec.height.max(120);
+            let margin = panel.spec.margin;
+            let cascade = (idx as i32 % 4) * 28;
+            let (raw_x, raw_y) = match (panel.spec.x, panel.spec.y) {
+                (Some(x), Some(y)) => (x, y),
+                _ => match panel.spec.anchor {
+                    PanelAnchor::TopLeft => (
+                        target_mon.x + margin + cascade,
+                        target_mon.y + margin + cascade,
+                    ),
+                    PanelAnchor::TopRight => (
+                        target_mon.x + target_mon.width as i32 - w as i32 - margin - cascade,
+                        target_mon.y + margin + cascade,
+                    ),
+                    PanelAnchor::BottomLeft => (
+                        target_mon.x + margin + cascade,
+                        target_mon.y + target_mon.height as i32 - h as i32 - margin - cascade,
+                    ),
+                    PanelAnchor::BottomRight => (
+                        target_mon.x + target_mon.width as i32 - w as i32 - margin - cascade,
+                        target_mon.y + target_mon.height as i32 - h as i32 - margin - cascade,
+                    ),
+                },
+            };
+            let (px, py, cw, ch) = clamp_bounds_to_monitors(raw_x, raw_y, w, h, &monitors);
+            tasks.push(window::move_to(wid, Point::new(px as f32, py as f32)));
+            tasks.push(window::resize(wid, Size::new(cw as f32, ch as f32)));
+        }
+        Task::batch(tasks)
+    }
+
     fn supports_security_lock(&self) -> bool {
         self.snapshot.status.capabilities.ghost_capture_exclusion
     }
@@ -4420,26 +4518,30 @@ impl VeilDaemon {
         Task::batch(tasks)
     }
 
-    /// Reconcile Lock windows against currently attached physical monitors during Ghost Lock.
-    /// If an external monitor powers off / disconnects (e.g. headless Mac mini), close its Lock
-    /// window immediately so macOS never migrates it onto `CGVirtualDisplay`. If a physical
-    /// monitor powers back on, immediately cover it.
+    /// Reconcile Lock windows against currently attached displays (covering hot-plug/unplug,
+    /// macOS Ghost Virtual Display transitions, monitor rotation, and landscape <-> portrait
+    /// Windows RDP resolution switches).
     fn sync_ghost_lock_monitors(&mut self) -> Task<Message> {
         let physical = self.lock_target_monitors();
-        let physical_names: std::collections::HashSet<&str> =
-            physical.iter().map(|m| m.name.as_str()).collect();
+        let physical_by_name: HashMap<&str, &MonitorRect> =
+            physical.iter().map(|m| (m.name.as_str(), m)).collect();
 
         let mut stale_ids = Vec::new();
         let mut covered_names = std::collections::HashSet::new();
-        for (&id, role) in &self.windows {
+        let mut resized_windows: Vec<(window::Id, MonitorRect)> = Vec::new();
+        for (&id, role) in &mut self.windows {
             if let WindowRole::Surface {
                 surface: SurfaceKind::Lock,
                 monitor,
                 ..
             } = role
             {
-                if physical_names.contains(monitor.name.as_str()) {
+                if let Some(&live) = physical_by_name.get(monitor.name.as_str()) {
                     covered_names.insert(monitor.name.clone());
+                    if monitor_geometry_changed(monitor, live) {
+                        *monitor = live.clone();
+                        resized_windows.push((id, live.clone()));
+                    }
                 } else {
                     stale_ids.push(id);
                 }
@@ -4452,7 +4554,7 @@ impl VeilDaemon {
             .cloned()
             .collect();
 
-        if stale_ids.is_empty() && new_monitors.is_empty() {
+        if stale_ids.is_empty() && new_monitors.is_empty() && resized_windows.is_empty() {
             return Task::none();
         }
 
@@ -4462,6 +4564,35 @@ impl VeilDaemon {
                 self.cleanup_window_geometry(id, Some(&role));
                 tasks.push(window::close(id));
             }
+        }
+        for (id, live_mon) in resized_windows {
+            let logical = logical_monitor_rect(&live_mon);
+            let backend = Arc::clone(&self.backend);
+            tasks.push(window::move_to(
+                id,
+                Point::new(logical.x as f32, logical.y as f32),
+            ));
+            tasks.push(window::resize(
+                id,
+                Size::new(logical.width as f32, logical.height as f32),
+            ));
+            tasks.push(window::run(id, move |win| {
+                if let Ok(handle) = win.window_handle()
+                    && let Err(err) = backend.set_window_bounds(
+                        handle.as_raw(),
+                        live_mon.x,
+                        live_mon.y,
+                        live_mon.width,
+                        live_mon.height,
+                    )
+                {
+                    warn!(
+                        ?err,
+                        "failed to update physical lock window bounds after display change"
+                    );
+                }
+                Message::Noop
+            }));
         }
         for monitor in new_monitors {
             tasks.push(self.open_lock_window(monitor, self.lock_mode));
@@ -4474,7 +4605,7 @@ impl VeilDaemon {
             source: "veil".into(),
             level: LogLevel::Info,
             message: format!(
-                "Ghost Lock display topology updated: covering {} physical monitor(s)",
+                "Lock display topology updated: covering {} monitor(s)",
                 physical.len()
             ),
         });
@@ -4908,7 +5039,24 @@ impl VeilDaemon {
             self.rdp_suspended_lock,
             self.config.security.rdp_session_policy,
         ) {
-            RdpTransitionAction::None => Task::none(),
+            RdpTransitionAction::None => {
+                if prev != session && session != DesktopSessionKind::Disconnected {
+                    if self.locked {
+                        let sync = self.sync_ghost_lock_monitors();
+                        let settle = Task::perform(
+                            async {
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                            },
+                            |_| Message::ReconcileLockMonitors,
+                        );
+                        return Task::batch([sync, settle]);
+                    } else {
+                        self.refresh_cached_state();
+                        return self.reclamp_open_panels_to_monitors();
+                    }
+                }
+                Task::none()
+            }
             RdpTransitionAction::SuspendLock => {
                 info!("yielding Ghost Lock for active Windows RDP session");
                 self.suspend_lock_for_rdp()
@@ -5952,6 +6100,23 @@ fn preview_dimensions_for_monitors(
         .unwrap_or(PREVIEW_FALLBACK_SIZE)
 }
 
+fn monitor_geometry_changed(a: &MonitorRect, b: &MonitorRect) -> bool {
+    a.x != b.x
+        || a.y != b.y
+        || a.width != b.width
+        || a.height != b.height
+        || a.is_primary != b.is_primary
+        || (a.scale_factor - b.scale_factor).abs() > 0.01
+}
+
+fn monitors_topology_changed(prev: &[MonitorRect], next: &[MonitorRect]) -> bool {
+    prev.len() != next.len()
+        || prev
+            .iter()
+            .zip(next.iter())
+            .any(|(a, b)| a.name != b.name || monitor_geometry_changed(a, b))
+}
+
 fn logical_monitor_rect(m: &MonitorRect) -> MonitorRect {
     let scale = m.scale_factor.max(1.0);
     MonitorRect {
@@ -6625,6 +6790,36 @@ mod tests {
                 RdpTransitionAction::None
             );
         }
+
+        // Same-name display switching from Host A landscape (2560x1440) to Host B portrait RDP
+        // (1080x1920) MUST be detected as a geometry/topology change so Lock & Panel windows adapt.
+        let host_a_landscape = MonitorRect {
+            index: 0,
+            name: r"\\.\DISPLAY1".into(),
+            x: 0,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            is_primary: true,
+            scale_factor: 1.0,
+        };
+        let host_b_portrait_rdp = MonitorRect {
+            width: 1080,
+            height: 1920,
+            ..host_a_landscape.clone()
+        };
+        assert!(monitor_geometry_changed(
+            &host_a_landscape,
+            &host_b_portrait_rdp
+        ));
+        assert!(monitors_topology_changed(
+            std::slice::from_ref(&host_a_landscape),
+            std::slice::from_ref(&host_b_portrait_rdp),
+        ));
+        assert!(!monitors_topology_changed(
+            std::slice::from_ref(&host_b_portrait_rdp),
+            std::slice::from_ref(&host_b_portrait_rdp),
+        ));
     }
 
     struct MockAutostartBackend {
