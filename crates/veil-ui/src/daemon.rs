@@ -577,6 +577,33 @@ impl VeilDaemon {
         }
     }
 
+    fn cached_lock_doc_for_preview(
+        &self,
+        is_primary: bool,
+        monitor_name: &str,
+    ) -> Option<&LayoutDocument> {
+        if !is_primary {
+            let is_primary_monitor_name = self
+                .monitors
+                .iter()
+                .any(|m| m.is_primary && m.name == monitor_name);
+            if is_primary_monitor_name || monitor_name == "SECONDARY" {
+                self.cached_layouts.get(&(SurfaceKind::Lock, false))
+            } else {
+                self.cached_lock_monitors
+                    .get(monitor_name)
+                    .or_else(|| self.cached_layouts.get(&(SurfaceKind::Lock, false)))
+            }
+        } else {
+            self.cached_layouts.get(&(SurfaceKind::Lock, true))
+        }
+    }
+
+    fn lock_preview_metrics(&self, is_primary: bool, monitor_name: &str) -> LockPreviewMetrics {
+        let doc = self.cached_lock_doc_for_preview(is_primary, monitor_name);
+        lock_preview_metrics_for_monitors(&self.monitors, is_primary, monitor_name, doc)
+    }
+
     fn scale_factor(&self, window: window::Id) -> f32 {
         match self.windows.get(&window) {
             Some(WindowRole::Surface {
@@ -597,15 +624,11 @@ impl VeilDaemon {
                 } else {
                     self.cached_layouts.get(&(*surface, true))
                 };
+                if *surface == SurfaceKind::Lock {
+                    return lock_surface_scale_factor(monitor, doc);
+                }
                 if let Some(explicit) = doc.and_then(|d| d.scale) {
                     return explicit.clamp(0.5, 2.5);
-                }
-                if *surface == SurfaceKind::Lock {
-                    let logical = logical_monitor_rect(monitor);
-                    let logical_h = logical.height as f32;
-                    if logical_h >= 1200.0 {
-                        return (logical_h / 1080.0).clamp(1.0, 1.45);
-                    }
                 }
                 1.0
             }
@@ -613,13 +636,8 @@ impl VeilDaemon {
                 is_primary,
                 monitor_name,
             }) => {
-                let doc = self
-                    .cached_lock_monitors
-                    .get(monitor_name)
-                    .or_else(|| self.cached_layouts.get(&(SurfaceKind::Lock, *is_primary)));
-                doc.and_then(|d| d.scale)
-                    .map(|s| s.clamp(0.5, 2.5))
-                    .unwrap_or(1.0)
+                self.lock_preview_metrics(*is_primary, monitor_name)
+                    .scale_factor
             }
             _ => 1.0,
         }
@@ -829,8 +847,7 @@ impl VeilDaemon {
                 self.sync_unlocked_surfaces()
             }
             Message::SetPreviewRole(id, is_primary, monitor_name) => {
-                let target_size =
-                    preview_dimensions_for_monitors(&self.monitors, is_primary, &monitor_name);
+                let metrics = self.lock_preview_metrics(is_primary, &monitor_name);
                 if let Some(WindowRole::LockPreview {
                     is_primary: slot,
                     monitor_name: name_slot,
@@ -838,7 +855,10 @@ impl VeilDaemon {
                 {
                     *slot = is_primary;
                     *name_slot = monitor_name;
-                    return window::resize(id, Size::new(target_size.0, target_size.1));
+                    return window::resize(
+                        id,
+                        Size::new(metrics.canvas_width, metrics.canvas_height),
+                    );
                 }
                 Task::none()
             }
@@ -1204,28 +1224,15 @@ impl VeilDaemon {
                 monitor_name,
             }) => {
                 let is_primary = *is_primary;
-                let doc = if !is_primary {
-                    let is_primary_monitor_name = self
-                        .monitors
-                        .iter()
-                        .any(|m| m.is_primary && m.name == *monitor_name);
-                    if is_primary_monitor_name || monitor_name == "SECONDARY" {
-                        self.cached_layouts
-                            .get(&(SurfaceKind::Lock, false))
-                            .expect("secondary lock layout")
-                    } else {
-                        self.cached_lock_monitors
-                            .get(monitor_name)
-                            .or_else(|| self.cached_layouts.get(&(SurfaceKind::Lock, false)))
-                            .expect("secondary lock layout")
-                    }
-                } else {
-                    self.cached_layouts
-                        .get(&(SurfaceKind::Lock, true))
-                        .expect("primary lock layout")
-                };
-                let (preview_w, preview_h) =
-                    preview_dimensions_for_monitors(&self.monitors, is_primary, monitor_name);
+                let doc = self
+                    .cached_lock_doc_for_preview(is_primary, monitor_name)
+                    .expect("cached lock layout exists");
+                let metrics = lock_preview_metrics_for_monitors(
+                    &self.monitors,
+                    is_primary,
+                    monitor_name,
+                    Some(doc),
+                );
                 let ctx = ViewContext {
                     surface: SurfaceKind::Lock,
                     snapshot: &self.snapshot,
@@ -1241,8 +1248,8 @@ impl VeilDaemon {
                     feedback_is_error: false,
                     is_primary,
                     monitor_name: monitor_name.as_str(),
-                    viewport_width: preview_w,
-                    viewport_height: preview_h,
+                    viewport_width: metrics.canvas_width,
+                    viewport_height: metrics.canvas_height,
                     geometry: self.window_geometries.get(&window_id).cloned(),
                 };
                 let base_preview: Element<'_, Message> =
@@ -1272,12 +1279,23 @@ impl VeilDaemon {
                 }
 
                 let pal = Palette::from_theme(&self.theme);
+                // Keep the interactive SAFE PREVIEW toolbar at normal crisp UI size even when the
+                // preview window downscales a large monitor canvas (e.g. 2560×1440 @ scale = 1.0).
+                let inv = (1.0 / metrics.scale_factor).clamp(1.0, 3.0);
+                let b_font = (12.0 * inv).round();
+                let b_notice_font = (11.0 * inv).round();
+                let b_dot = 7.0 * inv;
+                let b_gap = 8.0 * inv;
+                let b_radius = 7.0 * inv;
+                let pill_pad = Padding::from([(5.0 * inv).round(), (11.0 * inv).round()]);
+                let btn_pad = Padding::from([(6.0 * inv).round(), (13.0 * inv).round()]);
+                let bar_pad = Padding::from([(8.0 * inv).round(), (16.0 * inv).round()]);
                 let make_pill =
                     |label: String, active: bool, target_primary: bool, target_name: String| {
                         let on_accent = pal.on_accent();
                         button(
                             text(label)
-                                .size(12)
+                                .size(b_font)
                                 .font(FONT_SEMIBOLD)
                                 .color(if active {
                                     on_accent
@@ -1286,7 +1304,7 @@ impl VeilDaemon {
                                 })
                                 .wrapping(text::Wrapping::None),
                         )
-                        .padding(Padding::from([5, 11]))
+                        .padding(pill_pad)
                         .style(move |_, status| {
                             let bg = if active {
                                 pal.accent
@@ -1313,7 +1331,7 @@ impl VeilDaemon {
                                         pal.border_subtle
                                     },
                                     width: 1.0,
-                                    radius: 7.0.into(),
+                                    radius: b_radius.into(),
                                 },
                                 ..Default::default()
                             }
@@ -1331,13 +1349,13 @@ impl VeilDaemon {
                     "lock-secondary".to_string()
                 };
                 let mut bar_row = row![
-                    status_dot(pal.warn, 7.0),
+                    status_dot(pal.warn, b_dot),
                     text(format!("SAFE PREVIEW · {monitor_name}"))
-                        .size(12)
+                        .size(b_font)
                         .font(FONT_SEMIBOLD)
                         .color(Color::from_rgb(0.98, 0.78, 0.24)),
                 ]
-                .spacing(8)
+                .spacing(b_gap)
                 .align_y(Alignment::Center);
 
                 if self.monitors.len() > 1 {
@@ -1372,19 +1390,19 @@ impl VeilDaemon {
                     bar_row = bar_row.push(
                         button(
                             text(format!("All Screens ({})", self.snapshot.status.monitors))
-                                .size(12)
+                                .size(b_font)
                                 .font(FONT_SEMIBOLD)
                                 .color(Color::from_rgb(0.82, 0.91, 1.0))
                                 .wrapping(text::Wrapping::None),
                         )
-                        .padding(Padding::from([5, 11]))
+                        .padding(pill_pad)
                         .style(move |_, _| button::Style {
                             background: Some(with_alpha(pal.info, 0.22).into()),
                             text_color: Color::WHITE,
                             border: Border {
                                 color: with_alpha(pal.info, 0.48),
                                 width: 1.0,
-                                radius: 7.0.into(),
+                                radius: b_radius.into(),
                             },
                             ..Default::default()
                         })
@@ -1395,7 +1413,7 @@ impl VeilDaemon {
                 if let Some(notice) = &self.preview_notice {
                     bar_row = bar_row.push(
                         text(notice.as_str())
-                            .size(11)
+                            .size(b_notice_font)
                             .color(pal.success)
                             .wrapping(text::Wrapping::None),
                     );
@@ -1406,17 +1424,17 @@ impl VeilDaemon {
                     .push(
                         button(
                             text("Capture")
-                                .size(12)
+                                .size(b_font)
                                 .font(FONT_SEMIBOLD)
                                 .color(pal.on_accent())
                                 .wrapping(text::Wrapping::None),
                         )
-                        .padding(Padding::from([6, 13]))
+                        .padding(btn_pad)
                         .style(move |_, _| button::Style {
                             background: Some(pal.accent.into()),
                             text_color: pal.on_accent(),
                             border: Border {
-                                radius: 7.0.into(),
+                                radius: b_radius.into(),
                                 ..Default::default()
                             },
                             ..Default::default()
@@ -1426,17 +1444,17 @@ impl VeilDaemon {
                     .push(
                         button(
                             text("Exit Preview")
-                                .size(12)
+                                .size(b_font)
                                 .font(FONT_SEMIBOLD)
                                 .color(Color::WHITE)
                                 .wrapping(text::Wrapping::None),
                         )
-                        .padding(Padding::from([6, 13]))
-                        .style(|_, _| button::Style {
+                        .padding(btn_pad)
+                        .style(move |_, _| button::Style {
                             background: Some(Color::from_rgb(0.82, 0.25, 0.25).into()),
                             text_color: Color::WHITE,
                             border: Border {
-                                radius: 7.0.into(),
+                                radius: b_radius.into(),
                                 ..Default::default()
                             },
                             ..Default::default()
@@ -1445,7 +1463,7 @@ impl VeilDaemon {
                     );
 
                 let banner = container(bar_row.width(Length::Fill))
-                    .padding(Padding::from([8, 16]))
+                    .padding(bar_pad)
                     .width(Length::Fill)
                     .style(|_| container::Style {
                         background: Some(Color::from_rgb(0.11, 0.10, 0.07).into()),
@@ -3359,8 +3377,8 @@ impl VeilDaemon {
                 })
         });
 
-        let (w, h) = preview_dimensions_for_monitors(&self.monitors, is_primary, &monitor_name);
-        let target_size = Size::new(w, h);
+        let metrics = self.lock_preview_metrics(is_primary, &monitor_name);
+        let target_size = Size::new(metrics.canvas_width, metrics.canvas_height);
 
         for (&id, role) in &mut self.windows {
             if let WindowRole::LockPreview {
@@ -3373,10 +3391,18 @@ impl VeilDaemon {
                 return Task::batch([window::resize(id, target_size), window::gain_focus(id)]);
             }
         }
+        let position = find_preview_monitor(&self.monitors, is_primary, &monitor_name)
+            .map(|m| {
+                let logical = logical_monitor_rect(m);
+                let x = logical.x as f32 + (logical.width as f32 - metrics.window_width) * 0.5;
+                let y = logical.y as f32 + (logical.height as f32 - metrics.window_height) * 0.5;
+                window::Position::Specific(Point::new(x, y))
+            })
+            .unwrap_or(window::Position::Centered);
         let settings = window::Settings {
             size: target_size,
             min_size: Some(PREVIEW_MIN_SIZE),
-            position: window::Position::Centered,
+            position,
             decorations: true,
             transparent: false,
             resizable: true,
@@ -3407,12 +3433,13 @@ impl VeilDaemon {
 
         for monitor in monitors {
             let logical = logical_monitor_rect(&monitor);
-            let (w, h) = preview_dimensions(&monitor);
-            let x = logical.x as f32 + (logical.width as f32 - w) * 0.5;
-            let y = logical.y as f32 + (logical.height as f32 - h) * 0.5;
+            let doc = self.cached_lock_doc_for_preview(monitor.is_primary, &monitor.name);
+            let metrics = lock_preview_metrics_for_monitor(&monitor, doc);
+            let x = logical.x as f32 + (logical.width as f32 - metrics.window_width) * 0.5;
+            let y = logical.y as f32 + (logical.height as f32 - metrics.window_height) * 0.5;
 
             let settings = window::Settings {
-                size: Size::new(w, h),
+                size: Size::new(metrics.canvas_width, metrics.canvas_height),
                 min_size: Some(PREVIEW_MIN_SIZE),
                 position: window::Position::Specific(Point::new(x, y)),
                 decorations: true,
@@ -3648,12 +3675,14 @@ impl VeilDaemon {
                         false,
                     );
                     if switched_monitor {
-                        let (w, h) = preview_dimensions_for_monitors(
-                            &self.monitors,
-                            target_primary,
-                            &target_name,
-                        );
-                        return Task::batch([window::resize(id, Size::new(w, h)), cap_task]);
+                        let metrics = self.lock_preview_metrics(target_primary, &target_name);
+                        return Task::batch([
+                            window::resize(
+                                id,
+                                Size::new(metrics.canvas_width, metrics.canvas_height),
+                            ),
+                            cap_task,
+                        ]);
                     }
                     return cap_task;
                 }
@@ -5817,9 +5846,13 @@ impl VeilDaemon {
                     is_primary,
                     monitor_name,
                 } => {
-                    let (vw, vh) =
-                        preview_dimensions_for_monitors(&self.monitors, *is_primary, monitor_name);
-                    ("lock", format!("preview:{monitor_name}"), vw, vh)
+                    let metrics = self.lock_preview_metrics(*is_primary, monitor_name);
+                    (
+                        "lock",
+                        format!("preview:{monitor_name}"),
+                        metrics.canvas_width,
+                        metrics.canvas_height,
+                    )
                 }
                 _ => continue,
             };
@@ -6097,6 +6130,31 @@ const DEMO_CHANNEL_KEY: &str = "demo_status";
 const PREVIEW_MIN_SIZE: Size = Size::new(320.0, 240.0);
 const PREVIEW_FALLBACK_SIZE: (f32, f32) = (1220.0, 760.0);
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct LockPreviewMetrics {
+    /// Target OS logical window size on screen (capped to 1440×900 while preserving aspect ratio).
+    window_width: f32,
+    window_height: f32,
+    /// Iced layout canvas size matching the real Lock Screen on the target monitor.
+    canvas_width: f32,
+    canvas_height: f32,
+    /// `program.scale_factor` applied to the preview window so `canvas * scale_factor == window`.
+    scale_factor: f32,
+}
+
+/// Shared UI scale factor for real Lock surfaces (and used as the basis for Lock Preview).
+fn lock_surface_scale_factor(monitor: &MonitorRect, doc: Option<&LayoutDocument>) -> f32 {
+    if let Some(explicit) = doc.and_then(|d| d.scale) {
+        return explicit.clamp(0.5, 2.5);
+    }
+    let logical = logical_monitor_rect(monitor);
+    let logical_h = logical.height as f32;
+    if logical_h >= 1200.0 {
+        return (logical_h / 1080.0).clamp(1.0, 1.45);
+    }
+    1.0
+}
+
 fn preview_dimensions(m: &MonitorRect) -> (f32, f32) {
     let logical = logical_monitor_rect(m);
     let scale = 0.82_f32
@@ -6108,11 +6166,11 @@ fn preview_dimensions(m: &MonitorRect) -> (f32, f32) {
     )
 }
 
-fn preview_dimensions_for_monitors(
-    monitors: &[MonitorRect],
+fn find_preview_monitor<'a>(
+    monitors: &'a [MonitorRect],
     is_primary: bool,
     monitor_name: &str,
-) -> (f32, f32) {
+) -> Option<&'a MonitorRect> {
     monitors
         .iter()
         .find(|m| (!is_primary && m.name == monitor_name) || (is_primary && m.is_primary))
@@ -6121,6 +6179,58 @@ fn preview_dimensions_for_monitors(
                 .then(|| monitors.iter().find(|m| !m.is_primary))
                 .flatten()
         })
+}
+
+fn lock_preview_metrics_for_monitor(
+    m: &MonitorRect,
+    doc: Option<&LayoutDocument>,
+) -> LockPreviewMetrics {
+    let logical = logical_monitor_rect(m);
+    let lock_scale = lock_surface_scale_factor(m, doc);
+    let canvas_width = (logical.width.max(320) as f32 / lock_scale).max(320.0);
+    let canvas_height = (logical.height.max(240) as f32 / lock_scale).max(240.0);
+    let (window_width, window_height) = preview_dimensions(m);
+    let scale_factor = (window_width / canvas_width)
+        .min(window_height / canvas_height)
+        .clamp(0.15, 2.5);
+    LockPreviewMetrics {
+        window_width,
+        window_height,
+        canvas_width,
+        canvas_height,
+        scale_factor,
+    }
+}
+
+fn lock_preview_metrics_for_monitors(
+    monitors: &[MonitorRect],
+    is_primary: bool,
+    monitor_name: &str,
+    doc: Option<&LayoutDocument>,
+) -> LockPreviewMetrics {
+    if let Some(m) = find_preview_monitor(monitors, is_primary, monitor_name) {
+        return lock_preview_metrics_for_monitor(m, doc);
+    }
+    let scale_factor = doc
+        .and_then(|d| d.scale)
+        .map(|s| s.clamp(0.5, 2.5))
+        .unwrap_or(1.0);
+    LockPreviewMetrics {
+        window_width: PREVIEW_FALLBACK_SIZE.0,
+        window_height: PREVIEW_FALLBACK_SIZE.1,
+        canvas_width: (PREVIEW_FALLBACK_SIZE.0 / scale_factor).max(320.0),
+        canvas_height: (PREVIEW_FALLBACK_SIZE.1 / scale_factor).max(240.0),
+        scale_factor,
+    }
+}
+
+#[cfg(test)]
+fn preview_dimensions_for_monitors(
+    monitors: &[MonitorRect],
+    is_primary: bool,
+    monitor_name: &str,
+) -> (f32, f32) {
+    find_preview_monitor(monitors, is_primary, monitor_name)
         .map(preview_dimensions)
         .unwrap_or(PREVIEW_FALLBACK_SIZE)
 }
@@ -6727,6 +6837,94 @@ mod tests {
             preview_dimensions_for_monitors(&monitors[..1], false, "SECONDARY"),
             PREVIEW_FALLBACK_SIZE
         );
+    }
+
+    #[test]
+    fn lock_preview_matches_real_lock_canvas_for_pinned_and_auto_scaled_layouts() {
+        let qhd = MonitorRect {
+            index: 0,
+            name: "DISPLAY1".into(),
+            x: 0,
+            y: 0,
+            width: 5120,
+            height: 2880,
+            is_primary: true,
+            scale_factor: 2.0, // 2560x1440 logical (e.g. macOS Retina / 1440p)
+        };
+        let mut pinned_doc: LayoutDocument = toml::from_str(
+            r#"
+            background = "bg_primary"
+            scale = 1.0
+            [root]
+            type = "column"
+            children = []
+            "#,
+        )
+        .expect("parse pinned layout doc");
+
+        // Issue #26 repro: 2560x1440 monitor with scale = 1.0 must lay out into a 2560x1440
+        // canvas downscaled cleanly into a 1440x810 preview window (zero clipping).
+        let m_pinned = lock_preview_metrics_for_monitor(&qhd, Some(&pinned_doc));
+        assert!((m_pinned.canvas_width - 2560.0).abs() < 0.01);
+        assert!((m_pinned.canvas_height - 1440.0).abs() < 0.01);
+        assert!((m_pinned.window_width - 1440.0).abs() < 0.01);
+        assert!((m_pinned.window_height - 810.0).abs() < 0.01);
+        assert!((m_pinned.scale_factor - 0.5625).abs() < 0.0001);
+        assert!((m_pinned.canvas_width * m_pinned.scale_factor - 1440.0).abs() < 0.01);
+        assert!((m_pinned.canvas_height * m_pinned.scale_factor - 810.0).abs() < 0.01);
+
+        // Changing pinned scale (0.5625 or 0.5) must NOT shrink the OS preview window;
+        // it must keep the 1440x810 window and scale the layout canvas identically to real Lock.
+        pinned_doc.scale = Some(0.5);
+        let m_half = lock_preview_metrics_for_monitor(&qhd, Some(&pinned_doc));
+        assert!((m_half.canvas_width - 5120.0).abs() < 0.01);
+        assert!((m_half.canvas_height - 2880.0).abs() < 0.01);
+        assert!((m_half.canvas_width * m_half.scale_factor - 1440.0).abs() < 0.01);
+        assert!((m_half.canvas_height * m_half.scale_factor - 810.0).abs() < 0.01);
+
+        // Auto-scaled layout (scale = None, e.g. builtin:lock-default) on 2560x1440 uses
+        // lock_scale = 1440/1080 = 1.3333 -> 1920x1080 canvas downscaled into 1440x810 (0.75x).
+        let m_auto = lock_preview_metrics_for_monitor(&qhd, None);
+        assert!((m_auto.canvas_width - 1920.0).abs() < 0.1);
+        assert!((m_auto.canvas_height - 1080.0).abs() < 0.1);
+        assert!((m_auto.scale_factor - 0.75).abs() < 0.001);
+        assert!((m_auto.canvas_width * m_auto.scale_factor - 1440.0).abs() < 0.1);
+        assert!((m_auto.canvas_height * m_auto.scale_factor - 810.0).abs() < 0.1);
+
+        // Portrait 1440x2560 display with pinned scale = 1.0 preserves portrait 506.25x900
+        // window while rendering into the true 1440x2560 canvas (not narrow 506px!).
+        let portrait = MonitorRect {
+            index: 1,
+            name: "DISPLAY2".into(),
+            x: 0,
+            y: 0,
+            width: 1440,
+            height: 2560,
+            is_primary: false,
+            scale_factor: 1.0,
+        };
+        pinned_doc.scale = Some(1.0);
+        let m_portrait = lock_preview_metrics_for_monitor(&portrait, Some(&pinned_doc));
+        assert!((m_portrait.canvas_width - 1440.0).abs() < 0.01);
+        assert!((m_portrait.canvas_height - 2560.0).abs() < 0.01);
+        assert!((m_portrait.canvas_width * m_portrait.scale_factor - 506.25).abs() < 0.01);
+        assert!((m_portrait.canvas_height * m_portrait.scale_factor - 900.0).abs() < 0.01);
+
+        // 4K 3840x2160 @ 100% DPI with scale = 1.0 must not clamp scale_factor at 0.5.
+        let uhd = MonitorRect {
+            index: 0,
+            name: "DISPLAY4K".into(),
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            is_primary: true,
+            scale_factor: 1.0,
+        };
+        let m_4k = lock_preview_metrics_for_monitor(&uhd, Some(&pinned_doc));
+        assert!((m_4k.scale_factor - 0.375).abs() < 0.0001);
+        assert!((m_4k.canvas_width * m_4k.scale_factor - 1440.0).abs() < 0.01);
+        assert!((m_4k.canvas_height * m_4k.scale_factor - 810.0).abs() < 0.01);
     }
 
     #[test]
