@@ -4,6 +4,9 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Portrait / Vertical Monitor Safe Preview**: use one shared scale factor for both width and height when sizing Lock Preview, preserving the physical monitor aspect ratio instead of clamping portrait monitors into a landscape frame. Capture dimensions and unit tests now cover portrait, standard landscape, and ultrawide displays.
+
 ## [0.9.5] - 2026-12-25
 
 ### Fixed

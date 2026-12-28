@@ -1177,13 +1177,7 @@ impl VeilDaemon {
                     .find(|m| {
                         (!is_primary && m.name == *monitor_name) || (is_primary && m.is_primary)
                     })
-                    .map(|m| {
-                        let logical = logical_monitor_rect(m);
-                        (
-                            (logical.width as f32 * 0.82).clamp(720.0, 1440.0),
-                            (logical.height as f32 * 0.82).clamp(480.0, 900.0),
-                        )
-                    })
+                    .map(preview_dimensions)
                     .unwrap_or((1220.0, 760.0));
                 let ctx = ViewContext {
                     surface: SurfaceKind::Lock,
@@ -5672,6 +5666,17 @@ const DEMO_WIDGET_IDS: &[&str] = &["gpu-vram", "tokens"];
 const DEMO_CHANNEL_NS: &str = "agent-radar";
 const DEMO_CHANNEL_KEY: &str = "demo_status";
 
+fn preview_dimensions(m: &MonitorRect) -> (f32, f32) {
+    let logical = logical_monitor_rect(m);
+    let scale = 0.82_f32
+        .min(1440.0 / logical.width.max(1) as f32)
+        .min(900.0 / logical.height.max(1) as f32);
+    (
+        (logical.width as f32 * scale).clamp(320.0, 1440.0),
+        (logical.height as f32 * scale).clamp(240.0, 900.0),
+    )
+}
+
 fn logical_monitor_rect(m: &MonitorRect) -> MonitorRect {
     let scale = m.scale_factor.max(1.0);
     MonitorRect {
@@ -6110,6 +6115,49 @@ mod tests {
         // Even a stale off-screen coordinate gets clamped back inside the visible logical monitor.
         let (cx, _, _, _) = clamp_bounds_to_monitors(3436, 24, 380, 390, &[log_200]);
         assert!(((cx + 380) as f32 * 2.0) <= 3840.0);
+    }
+
+    #[test]
+    fn lock_preview_preserves_portrait_monitor_aspect_ratio_and_capture_caps() {
+        let portrait = preview_dimensions(&MonitorRect {
+            index: 1,
+            name: "DISPLAY2".into(),
+            x: -1440,
+            y: -480,
+            width: 1440,
+            height: 2560,
+            is_primary: false,
+            scale_factor: 1.0,
+        });
+        assert_eq!(portrait, (506.25, 900.0));
+        assert!(portrait.1 > portrait.0);
+        assert!((portrait.0 / portrait.1 - 1440.0 / 2560.0).abs() < 0.0001);
+
+        let landscape = preview_dimensions(&MonitorRect {
+            index: 0,
+            name: "DISPLAY1".into(),
+            x: 0,
+            y: 0,
+            width: 1440,
+            height: 900,
+            is_primary: true,
+            scale_factor: 1.0,
+        });
+        assert_eq!(landscape, (1180.8, 738.0));
+        assert!((landscape.0 / landscape.1 - 1.6).abs() < 0.0001);
+
+        let ultrawide = preview_dimensions(&MonitorRect {
+            index: 2,
+            name: "DISPLAY3".into(),
+            x: 0,
+            y: 0,
+            width: 5120,
+            height: 2160,
+            is_primary: false,
+            scale_factor: 1.0,
+        });
+        assert!(ultrawide.0 <= 1440.0 && ultrawide.1 <= 900.0);
+        assert!((ultrawide.0 / ultrawide.1 - 5120.0 / 2160.0).abs() < 0.0001);
     }
 
     struct MockAutostartBackend {
