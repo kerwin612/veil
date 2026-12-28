@@ -1,6 +1,6 @@
-//! Interactive Veil Control Center (Main Window GUI) organized into clear top-level sections:
-//! Overview, Lock Screen (or Ambient Display), Desktop Panels, Appearance, Plugins, Settings
-//! (Password, Lock Protection, Startup & Power, Global Shortcuts), and Activity Log.
+//! Interactive Veil Control Center (Main Window GUI) organized into two clear sidebar groups:
+//! - Workspace: Overview, Lock Screen (Layout & Visuals + Security & Behavior), Panels, Plugins
+//! - System: Settings (Appearance & Clock, Startup & Power, Global Shortcuts), Activity Log
 
 use crate::design::{
     ButtonTone, FONT_BOLD, FONT_MONO, FONT_MONO_SEMIBOLD, FONT_SEMIBOLD, FONT_UI, Palette, badge,
@@ -32,10 +32,16 @@ pub enum ManagerTab {
     Overview,
     LockScreen,
     Panels,
-    Appearance,
     Plugins,
     Settings,
     Logs,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LockScreenSubTab {
+    #[default]
+    Layout,
+    Security,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,11 +66,14 @@ pub enum LockMonitorTarget {
 #[derive(Debug, Clone)]
 pub enum ManagerAction {
     SelectTab(ManagerTab),
+    SelectLockSubTab(LockScreenSubTab),
+    OpenLockSecurity,
     SetLockOpacity(f32),
     HeadlineChanged(String),
+    SaveHeadline,
     IdleMinsChanged(String),
     SetIdleAutoLockMins(u64),
-    SaveLockBehavior,
+    SaveIdleAutoLock,
     SetScreenCareMode(ScreenCareMode),
     BlackoutMinsChanged(String),
     PulseIntervalMinsChanged(String),
@@ -213,7 +222,6 @@ pub enum ManagerAction {
     CaptureSurface(SurfaceKind),
     ToggleShareCardStyle(bool),
     ToggleShareWatermark(bool),
-    ToggleShareOptions,
     OpenScreenshotsDir,
     EngageRealLock(LockMode),
     PushDemoData,
@@ -229,6 +237,7 @@ pub enum ManagerAction {
 
 pub struct ManagerFormState {
     pub tab: ManagerTab,
+    pub lock_sub_tab: LockScreenSubTab,
     pub lock_monitor_target: LockMonitorTarget,
     pub selected_panel_id: String,
     pub panel_title_input: String,
@@ -249,7 +258,6 @@ pub struct ManagerFormState {
     pub pulse_duration_secs_input: String,
     pub share_card_style: bool,
     pub share_watermark: bool,
-    pub share_options_open: bool,
     pub expanded_plugin_controls: Option<String>,
     pub plugin_control_inputs: HashMap<(String, String), String>,
     pub notice: Option<(String, bool)>,
@@ -259,6 +267,7 @@ impl ManagerFormState {
     pub fn from_config(cfg: &VeilConfig) -> Self {
         Self {
             tab: ManagerTab::Overview,
+            lock_sub_tab: LockScreenSubTab::Layout,
             lock_monitor_target: LockMonitorTarget::Primary,
             selected_panel_id: cfg
                 .surfaces
@@ -294,7 +303,6 @@ impl ManagerFormState {
             pulse_duration_secs_input: cfg.display.pulse_duration_secs.to_string(),
             share_card_style: true,
             share_watermark: true,
-            share_options_open: false,
             expanded_plugin_controls: None,
             plugin_control_inputs: HashMap::new(),
             notice: None,
@@ -347,7 +355,6 @@ pub fn render_manager<'a>(data: ManagerViewData<'a>) -> Element<'a, ManagerActio
         ManagerTab::Overview => render_overview(&data, pal),
         ManagerTab::LockScreen => render_lock_screen(&data, pal),
         ManagerTab::Panels => render_panels(&data, pal),
-        ManagerTab::Appearance => render_appearance(&data, pal),
         ManagerTab::Plugins => render_plugins(&data, pal),
         ManagerTab::Settings => render_settings(&data, pal),
         ManagerTab::Logs => render_logs(&data, pal),
@@ -495,7 +502,7 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
             .align_y(Alignment::Center),
             text(
                 if data.snapshot.status.capabilities.ghost_capture_exclusion {
-                    "Ghost Surface Runtime"
+                    "Ghost Lock & Agents"
                 } else {
                     "Agent Command Center"
                 },
@@ -517,7 +524,7 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
         "Ambient Display"
     };
 
-    let nav_items: [(ManagerTab, &str, Option<String>); 7] = [
+    let workspace_items: [(ManagerTab, &str, Option<String>); 4] = [
         (ManagerTab::Overview, "Overview", None),
         (ManagerTab::LockScreen, lock_tab_label, None),
         (
@@ -525,12 +532,14 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
             "Panels",
             (visible_panels > 0).then(|| visible_panels.to_string()),
         ),
-        (ManagerTab::Appearance, "Appearance", None),
         (
             ManagerTab::Plugins,
             "Plugins",
             Some(active_plugins.to_string()),
         ),
+    ];
+
+    let system_items: [(ManagerTab, &str, Option<String>); 2] = [
         (ManagerTab::Settings, "Settings", None),
         (
             ManagerTab::Logs,
@@ -539,8 +548,7 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
         ),
     ];
 
-    let mut nav = Column::new().spacing(4).width(Length::Fill);
-    for (tab, label, count) in nav_items {
+    let make_nav_btn = |tab: ManagerTab, label: &'static str, count: Option<String>| {
         let active = data.form.tab == tab;
         let indicator = container(space().width(3).height(16)).style(move |_| container::Style {
             background: Some(
@@ -576,36 +584,61 @@ fn render_sidebar<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, M
             inner = inner.push(chip(cnt, pal));
         }
 
-        nav = nav.push(
-            button(inner)
-                .width(Length::Fill)
-                .padding(Padding::from([9, 10]))
-                .style(move |_theme, status| {
-                    let bg = if active {
-                        with_alpha(pal.accent, 0.13)
-                    } else if matches!(status, button::Status::Hovered) {
-                        with_alpha(pal.elevated, 0.7)
-                    } else {
-                        Color::TRANSPARENT
-                    };
-                    let border_col = if active {
-                        with_alpha(pal.accent, 0.28)
-                    } else {
-                        Color::TRANSPARENT
-                    };
-                    button::Style {
-                        background: Some(bg.into()),
-                        text_color: pal.text,
-                        border: Border {
-                            color: border_col,
-                            width: 1.0,
-                            radius: 9.0.into(),
-                        },
-                        ..Default::default()
-                    }
-                })
-                .on_press(ManagerAction::SelectTab(tab)),
-        );
+        button(inner)
+            .width(Length::Fill)
+            .padding(Padding::from([9, 10]))
+            .style(move |_theme, status| {
+                let bg = if active {
+                    with_alpha(pal.accent, 0.13)
+                } else if matches!(status, button::Status::Hovered) {
+                    with_alpha(pal.elevated, 0.7)
+                } else {
+                    Color::TRANSPARENT
+                };
+                let border_col = if active {
+                    with_alpha(pal.accent, 0.28)
+                } else {
+                    Color::TRANSPARENT
+                };
+                button::Style {
+                    background: Some(bg.into()),
+                    text_color: pal.text,
+                    border: Border {
+                        color: border_col,
+                        width: 1.0,
+                        radius: 9.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ManagerAction::SelectTab(tab))
+    };
+
+    let section_label = |title: &'static str| {
+        container(
+            text(title)
+                .size(10)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+        )
+        .padding(Padding {
+            top: 2.0,
+            right: 8.0,
+            bottom: 4.0,
+            left: 10.0,
+        })
+    };
+
+    let mut nav = Column::new()
+        .spacing(4)
+        .width(Length::Fill)
+        .push(section_label("WORKSPACE"));
+    for (tab, label, count) in workspace_items {
+        nav = nav.push(make_nav_btn(tab, label, count));
+    }
+    nav = nav.push(space().height(12)).push(section_label("SYSTEM"));
+    for (tab, label, count) in system_items {
+        nav = nav.push(make_nav_btn(tab, label, count));
     }
 
     let awake_on = data.snapshot.status.keep_awake;
@@ -715,51 +748,31 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     let status = &data.snapshot.status;
     let password_set = data.config.security.password_hash.is_some();
 
-    let demo_btn = if data.has_demo_data {
-        styled_button(
-            "Clear Demo Data",
-            ButtonTone::Tinted(pal.warn),
-            pal,
-            ManagerAction::ClearDemoData,
-        )
-    } else {
-        styled_button(
-            "Push Demo Data",
-            ButtonTone::Secondary,
-            pal,
-            ManagerAction::PushDemoData,
-        )
-    };
-
     let caps = &data.snapshot.status.capabilities;
     let security_lock_os = caps.ghost_capture_exclusion;
     let header = row![
         column![
             text("Overview").size(24).font(FONT_BOLD).color(pal.text),
             text(if security_lock_os {
-                "Control desktop surfaces, monitor AI agents & hardware, and preview lock layouts."
+                "Monitor AI agents, manage desktop panels, and control your Lock Screen."
             } else {
-                "Control desktop panels, monitor AI agents & hardware, and launch Ambient Display or native OS Lock."
+                "Monitor AI agents, manage desktop panels, and launch Ambient Display."
             })
             .size(13)
             .color(pal.text_muted),
         ]
         .spacing(4)
         .width(Length::Fill),
-        row![
-            demo_btn,
-            styled_button(
-                if security_lock_os {
-                    "Safe Preview Lock"
-                } else {
-                    "Ambient Preview"
-                },
-                ButtonTone::Primary,
-                pal,
-                ManagerAction::OpenLockPreview
-            ),
-        ]
-        .spacing(10),
+        styled_button(
+            if security_lock_os {
+                "Safe Preview Lock"
+            } else {
+                "Ambient Preview"
+            },
+            ButtonTone::Primary,
+            pal,
+            ManagerAction::OpenLockPreview
+        ),
     ]
     .spacing(16)
     .align_y(Alignment::Center)
@@ -827,7 +840,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 "Set Password →",
                 ButtonTone::Tinted(pal.warn),
                 pal,
-                ManagerAction::SelectTab(ManagerTab::Settings),
+                ManagerAction::OpenLockSecurity,
             )
         } else if !data.permissions.all_granted {
             styled_button(
@@ -952,7 +965,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 meta_row = meta_row.push(badge("AUTO", pal.info));
             }
             if p.spec.ephemeral {
-                meta_row = meta_row.push(badge("EPHEMERAL", pal.info));
+                meta_row = meta_row.push(badge("TEMP", pal.warn));
             }
             if let Some(hk) = p.spec.hotkey.as_deref()
                 && !hk.is_empty()
@@ -1009,7 +1022,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         if data.panels.len() > 6 {
             panel_rows = panel_rows.push(
                 text(format!(
-                    "+ {} more panels — open Manage to configure all instances.",
+                    "+ {} more panels — click Configure to manage all instances.",
                     data.panels.len() - 6
                 ))
                 .size(11)
@@ -1038,7 +1051,7 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                 hotkey_keycaps(&data.config.general.panels_hotkey, pal),
                 space().width(Length::Fill),
                 styled_button(
-                    "Manage",
+                    "Configure",
                     ButtonTone::Ghost,
                     pal,
                     ManagerAction::OpenPanelSettings(None),
@@ -1101,9 +1114,16 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
                         .size(14)
                         .font(FONT_SEMIBOLD)
                         .color(pal.text_secondary),
-                    text("Click `Push Demo Data` above or enable `agent-radar` in Plugins.")
+                    text("Start an AI coding session, enable `agent-radar` in Plugins, or load sample telemetry to preview layouts.")
                         .size(12)
                         .color(pal.text_muted),
+                    space().height(6),
+                    styled_button(
+                        "Load Demo Data",
+                        ButtonTone::Secondary,
+                        pal,
+                        ManagerAction::PushDemoData,
+                    ),
                 ]
                 .spacing(4)
                 .align_x(Alignment::Center),
@@ -1194,6 +1214,14 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
     .spacing(8)
     .align_y(Alignment::Center);
 
+    if data.has_demo_data {
+        feed_header = feed_header.push(styled_button(
+            "Clear Demo Data",
+            ButtonTone::Tinted(pal.warn),
+            pal,
+            ManagerAction::ClearDemoData,
+        ));
+    }
     if has_clearable {
         feed_header = feed_header.push(styled_button(
             "Clear Finished",
@@ -1202,7 +1230,14 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
             ManagerAction::ClearCompletedAgents,
         ));
     }
-    feed_header = feed_header.push(chip("std/agents", pal));
+    feed_header = feed_header.push(chip(
+        if data.snapshot.agents.is_empty() {
+            "Idle".to_string()
+        } else {
+            format!("{} reporting", data.snapshot.agents.len())
+        },
+        pal,
+    ));
 
     let feed_card = card(
         column![feed_header, space().height(12), agent_rows].into(),
@@ -1349,6 +1384,74 @@ fn render_overview<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
 
 fn render_lock_screen<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
     let security_lock_os = data.snapshot.status.capabilities.ghost_capture_exclusion;
+    let active_sub = data.form.lock_sub_tab;
+
+    let sub_btn = |tab: LockScreenSubTab, label: &'static str| {
+        let is_active = active_sub == tab;
+        button(
+            text(label)
+                .size(12.5)
+                .font(if is_active { FONT_SEMIBOLD } else { FONT_UI })
+                .color(if is_active {
+                    pal.text
+                } else {
+                    pal.text_secondary
+                })
+                .wrapping(text::Wrapping::None),
+        )
+        .padding(Padding::from([7, 14]))
+        .style(move |_t, status| {
+            let bg = if is_active {
+                with_alpha(pal.accent, 0.20)
+            } else if matches!(status, button::Status::Hovered) {
+                with_alpha(pal.elevated, 0.85)
+            } else {
+                Color::TRANSPARENT
+            };
+            button::Style {
+                background: Some(bg.into()),
+                text_color: pal.text,
+                border: Border {
+                    color: if is_active {
+                        with_alpha(pal.accent, 0.55)
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                    width: 1.0,
+                    radius: 7.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(ManagerAction::SelectLockSubTab(tab))
+    };
+
+    let sub_nav = container(
+        row![
+            sub_btn(LockScreenSubTab::Layout, "Layout & Visuals"),
+            sub_btn(
+                LockScreenSubTab::Security,
+                if security_lock_os {
+                    "Security & Behavior"
+                } else {
+                    "Behavior & Screen Care"
+                },
+            ),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding(4)
+    .style(move |_| container::Style {
+        background: Some(pal.input_bg.into()),
+        border: Border {
+            color: pal.border_subtle,
+            width: 1.0,
+            radius: 9.0.into(),
+        },
+        ..Default::default()
+    });
+
     let header = column![
         text(if security_lock_os {
             "Lock Screen"
@@ -1359,16 +1462,22 @@ fn render_lock_screen<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'
         .font(FONT_BOLD)
         .color(pal.text),
         text(if security_lock_os {
-            "Customize per-display layouts, modules, spatial overlays, headline, opacity, and screen care. Lock password, idle auto-lock, and RDP policy live in Settings."
+            "Configure lock layouts, overlays, password, auto-lock, screen care, and protection policies."
         } else {
-            "Customize per-display layouts, modules, spatial overlays, headline, opacity, and screen care. Auto-display, power, and shortcuts live in Settings."
+            "Configure ambient layouts, overlays, auto-display, and screen care."
         })
         .size(13)
         .color(pal.text_muted),
+        space().height(6),
+        sub_nav,
     ]
-    .spacing(4);
+    .spacing(4)
+    .width(Length::Fill);
 
-    let body = render_surface_lock_tab(data, pal);
+    let body = match active_sub {
+        LockScreenSubTab::Layout => render_surface_lock_tab(data, pal),
+        LockScreenSubTab::Security => render_lock_security_subtab(data, pal),
+    };
 
     column![header, body].spacing(16).width(Length::Fill).into()
 }
@@ -1414,13 +1523,22 @@ fn render_surface_lock_tab<'a>(
     let display_content = render_lock_display_content_card(data, pal);
 
     let security_lock_os = data.snapshot.status.capabilities.ghost_capture_exclusion;
-    let styling_card = card(
-        column![
-            text("HEADLINE & SHIELD OPACITY")
+    let lock_overlays: Vec<&OverlaySummaryDto> = data
+        .overlays
+        .iter()
+        .filter(|o| o.surface == SurfaceKind::Lock)
+        .collect();
+
+    let mut style_col = Column::new()
+        .spacing(12)
+        .push(
+            text("STYLE & OVERLAYS")
                 .size(11)
                 .font(FONT_SEMIBOLD)
                 .color(pal.text_muted),
-            space().height(6),
+        )
+        .push(space().height(4))
+        .push(
             row![
                 text("Headline")
                     .size(13)
@@ -1438,12 +1556,14 @@ fn render_surface_lock_tab<'a>(
                     "Save",
                     ButtonTone::Secondary,
                     pal,
-                    ManagerAction::SaveLockBehavior,
+                    ManagerAction::SaveHeadline,
                 ),
             ]
             .spacing(12)
             .align_y(Alignment::Center),
-            hairline(pal),
+        )
+        .push(hairline(pal))
+        .push(
             row![
                 text(if security_lock_os {
                     "Shield Opacity"
@@ -1469,91 +1589,18 @@ fn render_surface_lock_tab<'a>(
             ]
             .spacing(12)
             .align_y(Alignment::Center),
-        ]
-        .spacing(12)
-        .into(),
-        pal,
-        18.0,
-    );
+        );
 
-    let overlays_card = render_lock_overlays_card(data, pal);
-    let screen_care = render_screen_care_card(data, pal);
-
-    column![
-        action_strip,
-        display_content,
-        overlays_card,
-        styling_card,
-        screen_care
-    ]
-    .spacing(16)
-    .width(Length::Fill)
-    .into()
-}
-
-fn render_lock_overlays_card<'a>(
-    data: &ManagerViewData<'a>,
-    pal: Palette,
-) -> Element<'a, ManagerAction> {
-    let lock_overlays: Vec<&OverlaySummaryDto> = data
-        .overlays
-        .iter()
-        .filter(|o| o.surface == SurfaceKind::Lock)
-        .collect();
-    let active_count = lock_overlays
-        .iter()
-        .filter(|o| data.config.surfaces.lock_overlays.contains(&o.id))
-        .count();
-
-    let security_lock_os = data.snapshot.status.capabilities.ghost_capture_exclusion;
-    let mut body = Column::new()
-        .spacing(10)
-        .push(
-            row![
-                text(if security_lock_os {
-                    "SPATIAL LOCK OVERLAYS"
-                } else {
-                    "SPATIAL DISPLAY OVERLAYS"
-                })
-                .size(11)
-                .font(FONT_SEMIBOLD)
-                .color(pal.text_muted),
-                chip(
-                    if active_count > 0 {
-                        if security_lock_os {
-                            format!("{active_count} active · Remote-Invisible")
-                        } else {
-                            format!("{active_count} active")
-                        }
-                    } else if security_lock_os {
-                        "Optional · WDA Ghost Layer".into()
-                    } else {
-                        "Optional · Full-Screen Layer".into()
-                    },
-                    pal,
-                ),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        )
-        .push(
+    if !lock_overlays.is_empty() {
+        style_col = style_col.push(hairline(pal)).push(
             text(if security_lock_os {
-                "Full-screen transparent plugin effects (pointer companions, card-reactive halos, trails) rendered above any Lock layout on the physical monitor — 100% invisible to Remote Desktop & Computer-Use agents."
+                "Spatial Overlays — transparent plugin effects rendered above the Lock Screen (invisible to Remote Desktop)"
             } else {
-                "Full-screen transparent plugin effects (pointer companions, card-reactive halos, trails) rendered above your Ambient Status Display."
+                "Spatial Overlays — transparent plugin effects rendered above Ambient Display"
             })
-            .size(12)
+            .size(11.5)
             .color(pal.text_muted),
         );
-
-    if lock_overlays.is_empty() {
-        body = body.push(
-            text("No overlay plugins discovered yet. Install an overlay plugin (e.g. `cat-paw`) into `plugins/`.")
-                .size(12)
-                .color(pal.text_muted),
-        );
-    } else {
-        body = body.push(hairline(pal));
         for ov in lock_overlays {
             let enabled = data.config.surfaces.lock_overlays.contains(&ov.id);
             let oid = ov.id.clone();
@@ -1562,7 +1609,7 @@ fn render_lock_overlays_card<'a>(
             } else {
                 format!("{} (`{}`)", ov.description, ov.id)
             };
-            body = body.push(setting_row(
+            style_col = style_col.push(setting_row(
                 &ov.name,
                 &desc,
                 styled_toggler(enabled, pal, move |_| {
@@ -1573,7 +1620,12 @@ fn render_lock_overlays_card<'a>(
         }
     }
 
-    card(body.into(), pal, 18.0)
+    let style_card = card(style_col.into(), pal, 18.0);
+
+    column![action_strip, display_content, style_card]
+        .spacing(16)
+        .width(Length::Fill)
+        .into()
 }
 
 fn render_screen_care_card<'a>(
@@ -1607,6 +1659,12 @@ fn render_screen_care_card<'a>(
     ]
     .spacing(8);
 
+    let os_display_phrase = match data.snapshot.status.capabilities.platform.as_str() {
+        "macos" => "macOS display & WindowServer",
+        "linux" => "your desktop display",
+        _ => "Windows display & DWM",
+    };
+
     let mut body = Column::new()
         .spacing(12)
         .push(
@@ -1631,9 +1689,11 @@ fn render_screen_care_card<'a>(
         )
         .push(
             text(if is_blackout {
-                "Switches the lock surface to pure #000000 after physical inactivity (quiet dark veil for all monitors, zero pixel emission on OLED) while keeping Windows display & DWM 100% awake so CLI, Computer-Use agents, and Remote Desktop never pause. Any physical mouse move, keypress, or active wake lights the lock screen instantly."
+                format!(
+                    "Switches the lock surface to pure #000000 after physical inactivity (quiet dark veil for all monitors, zero pixel emission on OLED) while keeping {os_display_phrase} 100% awake so CLI, Computer-Use agents, and Remote Desktop never pause. Any physical mouse move, keypress, or active wake lights the lock screen instantly."
+                )
             } else {
-                "Keeps your Lock Screen dashboard, clock, or away notice illuminated continuously while locked."
+                "Keeps your Lock Screen dashboard, clock, or away notice illuminated continuously while locked.".into()
             })
             .size(12)
             .color(pal.text_muted),
@@ -1941,7 +2001,7 @@ fn render_surface_panels_tab<'a>(
         ));
     if spec.ephemeral {
         action_btns = action_btns.push(styled_button(
-            "Save as User Panel",
+            "Keep Permanently",
             ButtonTone::Tinted(pal.success),
             pal,
             ManagerAction::PersistEphemeralPanel(pid.clone()),
@@ -2082,10 +2142,10 @@ fn render_surface_panels_tab<'a>(
         .push(badge(live_badge_text, live_badge_col))
         .push(chip(bounds_label, pal));
     if spec.ephemeral {
-        header_badges = header_badges.push(badge("EPHEMERAL", pal.info));
+        header_badges = header_badges.push(badge("TEMP", pal.warn));
     }
 
-    let panel_controls = card(
+    let panel_header_card = card(
         column![
             row![
                 container(styled_input(
@@ -2118,58 +2178,91 @@ fn render_surface_panels_tab<'a>(
                 }),
                 pal,
             ),
-            hairline(pal),
-            setting_row(
-                "Base Z-Order Layer",
-                "Topmost floats above apps; Bottom sits quietly behind windows; Normal behaves like a regular window.",
-                z_row.into(),
-                pal,
-            ),
-            hairline(pal),
-            setting_row(
-                "Visibility Lifecycle",
-                "Auto on Activity keeps the panel closed (0 GPU) until matching scoped Bus/agent data arrives.",
-                vis_row.into(),
-                pal,
-            ),
-            hairline(pal),
-            setting_row(
-                "Auto-Promote to Topmost On",
-                "Temporarily floats a Bottom/Normal panel to Topmost without stealing focus when selected events hit.",
-                prom_row.into(),
-                pal,
-            ),
-            setting_row(
-                "Hold / Demote Timeout",
-                "Seconds to keep a promoted or Auto-on-Activity panel up after events settle.",
-                hold_row.into(),
-                pal,
-            ),
-            hairline(pal),
+        ]
+        .spacing(12)
+        .into(),
+        pal,
+        18.0,
+    );
+
+    let show_promote_triggers = spec.base_z != PanelZOrder::Topmost;
+    let show_return_delay =
+        spec.base_z != PanelZOrder::Topmost || spec.visibility == PanelVisibility::OnActivity;
+
+    let mut placement_col = Column::new()
+        .spacing(12)
+        .push(
+            text("PLACEMENT & VISIBILITY")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+        )
+        .push(space().height(4))
+        .push(setting_row(
+            "Window Layer",
+            "Topmost floats above apps; Bottom sits quietly behind windows; Normal behaves like a regular window.",
+            z_row.into(),
+            pal,
+        ))
+        .push(hairline(pal))
+        .push(setting_row(
+            "Visibility",
+            "Auto on Activity keeps this panel hidden until matching agent or widget updates arrive.",
+            vis_row.into(),
+            pal,
+        ));
+
+    if show_promote_triggers {
+        placement_col = placement_col.push(hairline(pal)).push(setting_row(
+            "Bring to Front On",
+            "Temporarily floats this Normal/Bottom panel to the front without stealing focus.",
+            prom_row.into(),
+            pal,
+        ));
+    }
+    if show_return_delay {
+        placement_col = placement_col.push(setting_row(
+            "Return Delay",
+            "Seconds to keep a promoted or Auto-on-Activity panel visible after events settle.",
+            hold_row.into(),
+            pal,
+        ));
+    }
+
+    placement_col = placement_col.push(hairline(pal)).push(
+        row![
+            text("Panel Opacity")
+                .size(13)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text)
+                .width(Length::Fixed(150.0)),
+            styled_slider(0.45..=1.0, spec.opacity, 0.02, pal, move |v| {
+                ManagerAction::SetPanelOpacity(pid_op.clone(), v)
+            }),
+            text(format!("{opacity_pct}%"))
+                .size(12)
+                .font(FONT_MONO_SEMIBOLD)
+                .color(pal.accent)
+                .width(Length::Fixed(46.0)),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    );
+    let placement_card = card(placement_col.into(), pal, 18.0);
+
+    let interaction_card = card(
+        column![
+            text("INTERACTION & SHORTCUT")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(4),
             setting_row(
                 "Dedicated Hotkey",
                 "Optional global shortcut to toggle just this panel (leave blank to use Toggle All Panels).",
                 hk_row.into(),
                 pal,
             ),
-            hairline(pal),
-            row![
-                text("Live Glass Opacity")
-                    .size(13)
-                    .font(FONT_SEMIBOLD)
-                    .color(pal.text)
-                    .width(Length::Fixed(150.0)),
-                styled_slider(0.45..=1.0, spec.opacity, 0.02, pal, move |v| {
-                    ManagerAction::SetPanelOpacity(pid_op.clone(), v)
-                }),
-                text(format!("{opacity_pct}%"))
-                    .size(12)
-                    .font(FONT_MONO_SEMIBOLD)
-                    .color(pal.accent)
-                    .width(Length::Fixed(46.0)),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center),
             hairline(pal),
             setting_row(
                 "Click-Through When Pinned",
@@ -2192,14 +2285,14 @@ fn render_surface_panels_tab<'a>(
             } else {
                 setting_row(
                     "Hide from Screen Capture & Sharing",
-                    "Unavailable for floating Panels on macOS 15+ (ScreenCaptureKit) and Ubuntu — Ghost Lock on macOS uses Virtual Display isolation instead.",
+                    "Unavailable for floating Panels on macOS 15+ (ScreenCaptureKit) and Ubuntu.",
                     badge("Windows Only", pal.text_muted),
                     pal,
                 )
             },
             hairline(pal),
             setting_row(
-                "Allow Plugin Orchestration",
+                "Allow Plugin Control",
                 "Permits plugins that you explicitly granted `panel.control` / `panel.manage` to show, hide, move, or re-layer this panel.",
                 styled_toggler(spec.allow_plugin_control, pal, move |v| {
                     ManagerAction::TogglePanelAllowPluginControl(pid_pc.clone(), v)
@@ -2408,7 +2501,7 @@ fn render_surface_panels_tab<'a>(
 
             let scope_box = container(
                 column![
-                    text("MODULE SCOPE ROUTING (EMPTY = GLOBAL · SUPPORTS WILDCARDS LIKE `claude-*` OR `a*,b*`)")
+                    text("MODULE DATA FILTER (OPTIONAL · LEAVE BLANK TO SHOW ALL · WILDCARDS LIKE `claude-*` SUPPORTED)")
                         .size(10)
                         .font(FONT_SEMIBOLD)
                         .color(pal.text_muted),
@@ -2506,10 +2599,16 @@ fn render_surface_panels_tab<'a>(
 
     let content_card = card(content_col.into(), pal, 18.0);
 
-    column![selector_card, panel_controls, content_card]
-        .spacing(16)
-        .width(Length::Fill)
-        .into()
+    column![
+        selector_card,
+        panel_header_card,
+        content_card,
+        placement_card,
+        interaction_card
+    ]
+    .spacing(16)
+    .width(Length::Fill)
+    .into()
 }
 
 fn render_surface_action_strip<'a>(
@@ -2539,28 +2638,17 @@ fn render_surface_action_strip<'a>(
         SurfaceKind::Panel => {}
     }
 
-    let options_open = data.form.share_options_open;
     let bar = row![
         left,
         space().width(Length::Fill),
         styled_button(
-            "Open Shots",
+            "Open Folder",
             ButtonTone::Ghost,
             pal,
             ManagerAction::OpenScreenshotsDir,
         ),
         styled_button(
-            "Shot Options",
-            if options_open {
-                ButtonTone::Secondary
-            } else {
-                ButtonTone::Ghost
-            },
-            pal,
-            ManagerAction::ToggleShareOptions,
-        ),
-        styled_button(
-            "Capture Shot",
+            "Capture",
             ButtonTone::Tinted(pal.accent),
             pal,
             ManagerAction::CaptureSurface(surface),
@@ -2570,34 +2658,7 @@ fn render_surface_action_strip<'a>(
     .align_y(Alignment::Center)
     .width(Length::Fill);
 
-    let mut content = Column::new().spacing(12).width(Length::Fill).push(bar);
-
-    if options_open {
-        content = content.push(hairline(pal)).push(setting_row(
-            "Share Card Frame",
-            "Wraps captured screenshots in a themed gradient frame with soft shadow (turn off for 1:1 Raw PNG).",
-            styled_toggler(
-                data.form.share_card_style,
-                pal,
-                ManagerAction::ToggleShareCardStyle,
-            ),
-            pal,
-        ));
-        if data.form.share_card_style {
-            content = content.push(setting_row(
-                "Veil Footer Watermark",
-                "Adds a subtle Veil attribution footer at the bottom of Share Card exports.",
-                styled_toggler(
-                    data.form.share_watermark,
-                    pal,
-                    ManagerAction::ToggleShareWatermark,
-                ),
-                pal,
-            ));
-        }
-    }
-
-    container(content)
+    container(bar)
         .padding(Padding::from([10, 14]))
         .width(Length::Fill)
         .style(move |_| container::Style {
@@ -2612,173 +2673,309 @@ fn render_surface_action_strip<'a>(
         .into()
 }
 
-fn render_appearance<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
-    let header = column![
-        text("Appearance").size(24).font(FONT_BOLD).color(pal.text),
-        text("Hot-reload color themes and typography preferences across Control Center, Lock Screen, and Panels.")
-            .size(13)
-            .color(pal.text_muted),
-    ]
-    .spacing(4);
+fn render_lock_security_subtab<'a>(
+    data: &ManagerViewData<'a>,
+    pal: Palette,
+) -> Element<'a, ManagerAction> {
+    let caps = &data.snapshot.status.capabilities;
+    let security_lock_os = caps.ghost_capture_exclusion;
+    let pass_set = data.config.security.password_hash.is_some();
 
-    let presets = [
-        (
-            "obsidian",
-            "Obsidian",
-            "Deep midnight slate with crisp electric blue accents",
-            VeilTheme::obsidian(),
-        ),
-        (
-            "aurora",
-            "Aurora",
-            "Subtle cyan & emerald dark glass palette",
-            VeilTheme::aurora(),
-        ),
-        (
-            "amber",
-            "Amber Terminal",
-            "High-contrast warm retro phosphor palette",
-            VeilTheme::amber(),
-        ),
-        (
-            "daylight",
-            "Daylight",
-            "Airy alabaster paper with pure white cards & sapphire cobalt accents",
-            VeilTheme::daylight(),
-        ),
-    ];
-    let make_tile =
-        |(id, label, desc, preset_theme): (&'static str, &'static str, &'static str, VeilTheme)| {
-            let selected = data.theme.name.eq_ignore_ascii_case(id);
-            let c1 = to_color(preset_theme.bg_primary_rgba());
-            let c2 = to_color(preset_theme.bg_surface_rgba());
-            let c3 = to_color(preset_theme.accent_rgba());
-            let c4 = to_color(preset_theme.success_rgba());
+    let watchdog_desc = match caps.platform.as_str() {
+        "macos" => {
+            "Triggers macOS Lock Screen (⌘⌃Q) in <1ms if Veil crashes or is killed while locked."
+        }
+        "linux" => {
+            "Triggers `loginctl lock-session` in <1ms if Veil crashes or is killed while locked."
+        }
+        _ => "Triggers Windows Win+L in <1ms if Veil crashes or is killed while locked.",
+    };
 
-            let swatch_dots = row![
-                color_swatch(c1, pal),
-                color_swatch(c2, pal),
-                color_swatch(c3, pal),
-                color_swatch(c4, pal),
-            ]
-            .spacing(6);
+    let mut page = Column::new().spacing(16).width(Length::Fill);
 
-            button(
-                column![
-                    row![
-                        swatch_dots,
-                        space().width(Length::Fill),
-                        if selected {
-                            badge("ACTIVE", pal.accent)
-                        } else {
-                            space().into()
-                        }
-                    ]
-                    .align_y(Alignment::Center),
-                    space().height(10),
-                    text(label).size(15).font(FONT_BOLD).color(pal.text),
-                    text(desc).size(12).color(pal.text_muted),
+    if security_lock_os {
+        let mut pass_col = Column::new()
+            .spacing(12)
+            .push(
+                row![
+                    text("UNLOCK PASSWORD · ARGON2ID")
+                        .size(11)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_muted),
+                    space().width(Length::Fill),
+                    badge(
+                        if pass_set { "CONFIGURED" } else { "NOT SET" },
+                        if pass_set { pal.success } else { pal.warn }
+                    ),
                 ]
-                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .push(space().height(6));
+
+        if pass_set {
+            pass_col = pass_col.push(styled_password_input(
+                "Enter current lock password",
+                &data.form.password_current,
+                pal,
+                data.form.show_password_current,
+                ManagerAction::PasswordCurrentChanged,
+                ManagerAction::ToggleShowCurrentPassword,
+            ));
+        }
+
+        pass_col = pass_col
+            .push(
+                row![
+                    styled_password_input(
+                        "Enter new lock password",
+                        &data.form.password_input,
+                        pal,
+                        data.form.show_password_input,
+                        ManagerAction::PasswordInputChanged,
+                        ManagerAction::ToggleShowNewPassword,
+                    ),
+                    styled_password_input(
+                        "Confirm new password",
+                        &data.form.password_confirm,
+                        pal,
+                        data.form.show_password_confirm,
+                        ManagerAction::PasswordConfirmChanged,
+                        ManagerAction::ToggleShowConfirmPassword,
+                    ),
+                ]
+                .spacing(12)
                 .width(Length::Fill),
             )
-            .width(Length::FillPortion(1))
-            .padding(16)
-            .style(move |_t, status| {
-                let border_col = if selected {
-                    pal.accent
-                } else if matches!(status, button::Status::Hovered) {
-                    pal.border
-                } else {
-                    pal.border_subtle
-                };
-                let bg = if selected {
-                    with_alpha(pal.accent, 0.10)
-                } else if matches!(status, button::Status::Hovered) {
-                    if pal.is_light {
-                        mix(pal.elevated, pal.border, 0.25)
+            .push(
+                row![
+                    styled_button(
+                        if pass_set {
+                            "Update Password"
+                        } else {
+                            "Set Password"
+                        },
+                        ButtonTone::Primary,
+                        pal,
+                        ManagerAction::SavePassword
+                    ),
+                    text(if pass_set {
+                        "Stored locally as an Argon2id hash. Forgot it? Reset via `veil passwd` in terminal."
                     } else {
-                        lighten(pal.elevated, 0.03)
-                    }
-                } else {
-                    pal.elevated
-                };
-                button::Style {
-                    background: Some(bg.into()),
-                    text_color: pal.text,
-                    border: Border {
-                        color: border_col,
-                        width: if selected { 1.5 } else { 1.0 },
-                        radius: 12.0.into(),
-                    },
-                    ..Default::default()
-                }
+                        "Stored locally as an Argon2id salted hash. Plugins can never read it."
+                    })
+                    .size(12)
+                    .color(pal.text_muted)
+                    .width(Length::Fill),
+                ]
+                .spacing(12)
+                .align_y(Alignment::Center),
+            );
+
+        page = page.push(card(pass_col.into(), pal, 18.0));
+    } else {
+        page = page.push(card(
+            column![
+                row![
+                    text("AMBIENT STATUS DISPLAY")
+                        .size(11)
+                        .font(FONT_SEMIBOLD)
+                        .color(pal.text_muted),
+                    space().width(Length::Fill),
+                    badge("ZERO PERMISSIONS", pal.success),
+                ]
+                .align_y(Alignment::Center),
+                text("On Ubuntu Linux, Veil runs as a zero-permission Ambient Status Display (press Esc to exit) while Keep-Awake keeps background AI coding agents online.")
+                    .size(12.5)
+                    .color(pal.text_secondary),
+            ]
+            .spacing(12)
+            .into(),
+            pal,
+            18.0,
+        ));
+    }
+
+    let mut rules_col = Column::new()
+        .spacing(12)
+        .push(
+            text(if security_lock_os {
+                "LOCK TRIGGERS & PROTECTION"
+            } else {
+                "AUTO-DISPLAY TRIGGER"
             })
-            .on_press(ManagerAction::SetTheme(id.into()))
-        };
-
-    let mut tiles: Vec<_> = presets.into_iter().map(make_tile).collect();
-    let row_b = row![tiles.remove(2), tiles.remove(2)]
-        .spacing(14)
-        .width(Length::Fill);
-    let row_a = row![tiles.remove(0), tiles.remove(0)]
-        .spacing(14)
-        .width(Length::Fill);
-
-    let theme_card = card(
-        column![
-            text("BUILT-IN THEMES")
-                .size(11)
+            .size(11)
+            .font(FONT_SEMIBOLD)
+            .color(pal.text_muted),
+        )
+        .push(space().height(4))
+        .push(
+            row![
+                text(if security_lock_os {
+                    "Idle Auto-Lock (min)"
+                } else {
+                    "Idle Auto-Display (min)"
+                })
+                .size(13)
                 .font(FONT_SEMIBOLD)
-                .color(pal.text_muted),
-            space().height(12),
-            row_a,
-            space().height(14),
-            row_b,
-        ]
-        .into(),
-        pal,
-        18.0,
-    );
-
-    let clock_card = card(
-        column![
-            text("CLOCK & TYPOGRAPHY")
-                .size(11)
-                .font(FONT_SEMIBOLD)
-                .color(pal.text_muted),
-            space().height(10),
-            setting_row(
-                "Show Live Seconds",
-                "Displays HH:MM:SS on Lock Screen and Panel clocks.",
-                styled_toggler(
-                    data.config.display.show_seconds,
+                .color(pal.text)
+                .width(Length::Fixed(165.0)),
+                container(styled_input(
+                    "0 = disabled",
+                    &data.form.idle_mins_input,
                     pal,
-                    ManagerAction::ToggleShowSeconds,
+                    false,
+                    ManagerAction::IdleMinsChanged,
+                ))
+                .width(Length::Fixed(96.0)),
+                row([
+                    (0u64, "Off"),
+                    (3, "3m"),
+                    (5, "5m"),
+                    (10, "10m"),
+                    (15, "15m"),
+                    (30, "30m"),
+                ]
+                .into_iter()
+                .map(|(mins, label)| {
+                    let active = data.config.general.idle_auto_lock_secs == mins * 60;
+                    styled_button(
+                        label,
+                        if active {
+                            ButtonTone::Primary
+                        } else {
+                            ButtonTone::Ghost
+                        },
+                        pal,
+                        ManagerAction::SetIdleAutoLockMins(mins),
+                    )
+                }))
+                .spacing(6)
+                .align_y(Alignment::Center),
+                styled_button(
+                    "Save",
+                    ButtonTone::Secondary,
+                    pal,
+                    ManagerAction::SaveIdleAutoLock,
                 ),
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center),
+        )
+        .push(
+            if security_lock_os && data.config.general.idle_auto_lock_secs > 0 && !pass_set {
+                text("Note: Set an unlock password above first — Idle Auto-Lock requires a password.")
+                    .size(12)
+                    .color(pal.warn)
+            } else if security_lock_os {
+                text("Automatically engages Veil Lock after no mouse/keyboard input for the chosen duration (0 = disabled).")
+                    .size(12)
+                    .color(pal.text_muted)
+            } else {
+                text("Automatically launches the full-screen Ambient Status Display after no input for the chosen duration (press Esc to exit; 0 = disabled).")
+                    .size(12)
+                    .color(pal.text_muted)
+            },
+        );
+
+    if caps.dual_process_watchdog {
+        rules_col = rules_col.push(hairline(pal)).push(setting_row(
+            "Dual-Process Watchdog Fallback",
+            watchdog_desc,
+            styled_toggler(
+                data.config.security.fallback_lock_on_kill,
                 pal,
+                ManagerAction::ToggleWatchdogFallback,
+            ),
+            pal,
+        ));
+    }
+
+    if caps.secure_desktop_detection {
+        let rdp_policy = data.config.security.rdp_session_policy;
+        let rdp_selector = row![
+            styled_button(
+                "Yield & Re-Lock",
+                if rdp_policy == RdpSessionPolicy::Suspend {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Secondary
+                },
+                pal,
+                ManagerAction::SetRdpSessionPolicy(RdpSessionPolicy::Suspend),
+            ),
+            styled_button(
+                "Auto-Unlock",
+                if rdp_policy == RdpSessionPolicy::Unlock {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Secondary
+                },
+                pal,
+                ManagerAction::SetRdpSessionPolicy(RdpSessionPolicy::Unlock),
+            ),
+            styled_button(
+                "Keep Locked",
+                if rdp_policy == RdpSessionPolicy::KeepLocked {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Secondary
+                },
+                pal,
+                ManagerAction::SetRdpSessionPolicy(RdpSessionPolicy::KeepLocked),
             ),
         ]
-        .spacing(10)
-        .into(),
-        pal,
-        18.0,
-    );
+        .spacing(6);
 
-    column![header, theme_card, clock_card]
-        .spacing(16)
-        .width(Length::Fill)
-        .into()
+        rules_col = rules_col
+            .push(hairline(pal))
+            .push(setting_row(
+                "Ctrl+Alt+Del Secure Desktop Escalation",
+                "Escalates immediately to OS Win+L if someone opens the Secure Desktop while locked.",
+                styled_toggler(
+                    data.config.security.fallback_lock_on_secure_desktop,
+                    pal,
+                    ManagerAction::ToggleSecureDesktopFallback,
+                ),
+                pal,
+            ))
+            .push(hairline(pal))
+            .push(setting_row(
+                "Windows Remote Desktop (RDP) Ghost Policy",
+                "Windows RDP natively locks the physical monitor via LogonUI. Yield & Re-Lock pauses Ghost Lock while RDP is active and immediately re-engages it upon returning to the physical console. Strict mode always stays locked.",
+                rdp_selector.into(),
+                pal,
+            ));
+    }
+
+    if !data.permissions.all_granted {
+        let guidance = data.permissions.guidance.as_deref().unwrap_or(
+            "Grant OS Accessibility & Input Monitoring permissions so Veil can intercept physical input during Lock Screen.",
+        );
+        rules_col = rules_col.push(hairline(pal)).push(setting_row(
+            "OS Privacy Permissions",
+            guidance,
+            styled_button(
+                "Request & Open Settings",
+                ButtonTone::Tinted(pal.warn),
+                pal,
+                ManagerAction::RequestPermission(PermissionKind::AllMissing),
+            ),
+            pal,
+        ));
+    }
+
+    page = page
+        .push(card(rules_col.into(), pal, 18.0))
+        .push(render_screen_care_card(data, pal));
+
+    page.into()
 }
 
 fn render_plugins<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
     let header = row![
         column![
-            text("Microkernel Plugins")
-                .size(24)
-                .font(FONT_BOLD)
-                .color(pal.text),
-            text("Out-of-process and declarative plugins running under strict least-privilege permissions.")
+            text("Plugins").size(24).font(FONT_BOLD).color(pal.text),
+            text("Manage installed plugins, live controls, and optional permissions.")
                 .size(13)
                 .color(pal.text_muted),
         ]
@@ -3324,309 +3521,167 @@ fn render_plugin_control_panel<'a>(
 }
 
 fn render_settings<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, ManagerAction> {
+    let caps = &data.snapshot.status.capabilities;
+    let security_lock_os = caps.ghost_capture_exclusion;
+
     let header = column![
         text("Settings").size(24).font(FONT_BOLD).color(pal.text),
-        text("Lock protection, idle automation, startup, power management, and global shortcuts.")
+        text("App-wide theme, clock format, startup, power, global shortcuts, and screenshot exports.")
             .size(13)
-            .color(pal.text_muted),
-        text(format!("Config file: {}", data.config_path))
-            .size(11.5)
-            .font(FONT_MONO)
             .color(pal.text_muted),
     ]
     .spacing(4);
 
-    let caps = &data.snapshot.status.capabilities;
-    let security_lock_os = caps.ghost_capture_exclusion;
-    let pass_set = data.config.security.password_hash.is_some();
-    let pass_card: Element<'a, ManagerAction> = if security_lock_os {
-        let mut pass_col = Column::new()
-            .spacing(12)
-            .push(
-                row![
-                    text("UNLOCK PASSWORD · ARGON2ID")
-                        .size(11)
-                        .font(FONT_SEMIBOLD)
-                        .color(pal.text_muted),
-                    space().width(Length::Fill),
-                    badge(
-                        if pass_set { "CONFIGURED" } else { "NOT SET" },
-                        if pass_set { pal.success } else { pal.warn }
-                    ),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .push(space().height(6));
+    let presets = [
+        (
+            "obsidian",
+            "Obsidian",
+            "Deep midnight slate with electric blue accents",
+            VeilTheme::obsidian(),
+        ),
+        (
+            "aurora",
+            "Aurora",
+            "Subtle cyan & emerald dark glass palette",
+            VeilTheme::aurora(),
+        ),
+        (
+            "amber",
+            "Amber Terminal",
+            "High-contrast warm retro phosphor palette",
+            VeilTheme::amber(),
+        ),
+        (
+            "daylight",
+            "Daylight",
+            "Airy alabaster paper with sapphire cobalt accents",
+            VeilTheme::daylight(),
+        ),
+    ];
+    let make_tile =
+        |(id, label, desc, preset_theme): (&'static str, &'static str, &'static str, VeilTheme)| {
+            let selected = data.theme.name.eq_ignore_ascii_case(id);
+            let c1 = to_color(preset_theme.bg_primary_rgba());
+            let c2 = to_color(preset_theme.bg_surface_rgba());
+            let c3 = to_color(preset_theme.accent_rgba());
+            let c4 = to_color(preset_theme.success_rgba());
 
-        if pass_set {
-            pass_col = pass_col.push(styled_password_input(
-                "Enter current lock password",
-                &data.form.password_current,
-                pal,
-                data.form.show_password_current,
-                ManagerAction::PasswordCurrentChanged,
-                ManagerAction::ToggleShowCurrentPassword,
-            ));
-        }
+            let swatch_dots = row![
+                color_swatch(c1, pal),
+                color_swatch(c2, pal),
+                color_swatch(c3, pal),
+                color_swatch(c4, pal),
+            ]
+            .spacing(6);
 
-        pass_col = pass_col
-            .push(
-                row![
-                    styled_password_input(
-                        "Enter new lock password",
-                        &data.form.password_input,
-                        pal,
-                        data.form.show_password_input,
-                        ManagerAction::PasswordInputChanged,
-                        ManagerAction::ToggleShowNewPassword,
-                    ),
-                    styled_password_input(
-                        "Confirm new password",
-                        &data.form.password_confirm,
-                        pal,
-                        data.form.show_password_confirm,
-                        ManagerAction::PasswordConfirmChanged,
-                        ManagerAction::ToggleShowConfirmPassword,
-                    ),
+            button(
+                column![
+                    row![
+                        swatch_dots,
+                        space().width(Length::Fill),
+                        if selected {
+                            badge("ACTIVE", pal.accent)
+                        } else {
+                            space().into()
+                        }
+                    ]
+                    .align_y(Alignment::Center),
+                    space().height(8),
+                    text(label).size(14).font(FONT_BOLD).color(pal.text),
+                    text(desc).size(11.5).color(pal.text_muted),
                 ]
-                .spacing(12)
+                .spacing(3)
                 .width(Length::Fill),
             )
-            .push(
-                row![
-                    styled_button(
-                        if pass_set {
-                            "Update Password"
-                        } else {
-                            "Set Password"
-                        },
-                        ButtonTone::Primary,
-                        pal,
-                        ManagerAction::SavePassword
-                    ),
-                    text(if pass_set {
-                        "Stored locally as an Argon2id hash. Forgot it? Reset via `veil passwd` in terminal."
+            .width(Length::FillPortion(1))
+            .padding(14)
+            .style(move |_t, status| {
+                let border_col = if selected {
+                    pal.accent
+                } else if matches!(status, button::Status::Hovered) {
+                    pal.border
+                } else {
+                    pal.border_subtle
+                };
+                let bg = if selected {
+                    with_alpha(pal.accent, 0.10)
+                } else if matches!(status, button::Status::Hovered) {
+                    if pal.is_light {
+                        mix(pal.elevated, pal.border, 0.25)
                     } else {
-                        "Stored locally as an Argon2id salted hash. Plugins can never read it."
-                    })
-                    .size(12)
-                    .color(pal.text_muted)
-                    .width(Length::Fill),
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center),
-            );
+                        lighten(pal.elevated, 0.03)
+                    }
+                } else {
+                    pal.elevated
+                };
+                button::Style {
+                    background: Some(bg.into()),
+                    text_color: pal.text,
+                    border: Border {
+                        color: border_col,
+                        width: if selected { 1.5 } else { 1.0 },
+                        radius: 12.0.into(),
+                    },
+                    ..Default::default()
+                }
+            })
+            .on_press(ManagerAction::SetTheme(id.into()))
+        };
 
-        card(pass_col.into(), pal, 18.0)
-    } else {
-        card(
-            column![
-                row![
-                    text("AMBIENT STATUS DISPLAY")
-                        .size(11)
-                        .font(FONT_SEMIBOLD)
-                        .color(pal.text_muted),
-                    space().width(Length::Fill),
-                    badge("ZERO PERMISSIONS", pal.success),
-                ]
-                .align_y(Alignment::Center),
-                text("On Ubuntu Linux, Veil runs as a zero-permission Ambient Status Display (press Esc to exit) while Keep-Awake keeps background AI coding agents online.")
-                    .size(12.5)
-                    .color(pal.text_secondary),
-            ]
-            .spacing(12)
-            .into(),
-            pal,
-            18.0,
-        )
-    };
+    let mut tiles: Vec<_> = presets.into_iter().map(make_tile).collect();
+    let row_b = row![tiles.remove(2), tiles.remove(2)]
+        .spacing(12)
+        .width(Length::Fill);
+    let row_a = row![tiles.remove(0), tiles.remove(0)]
+        .spacing(12)
+        .width(Length::Fill);
 
-    let (startup_title, startup_desc, awake_desc, watchdog_desc) = match caps.platform.as_str() {
+    let appearance_card = card(
+        column![
+            text("APPEARANCE & CLOCK")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(8),
+            row_a,
+            space().height(12),
+            row_b,
+            space().height(12),
+            hairline(pal),
+            space().height(10),
+            setting_row(
+                "Show Live Seconds",
+                "Displays HH:MM:SS on Lock Screen and Panel clocks.",
+                styled_toggler(
+                    data.config.display.show_seconds,
+                    pal,
+                    ManagerAction::ToggleShowSeconds,
+                ),
+                pal,
+            ),
+        ]
+        .into(),
+        pal,
+        18.0,
+    );
+
+    let (startup_title, startup_desc, awake_desc) = match caps.platform.as_str() {
         "macos" => (
             "Launch at macOS Login",
             "Installs a user LaunchAgent (~/Library/LaunchAgents) to start Veil silently in the Menu Bar.",
             "Holds an IOKit IOPMAssertion to prevent macOS sleep while background AI coding agents work.",
-            "Triggers macOS Lock Screen (⌘⌃Q) in <1ms if Veil crashes or is killed while locked.",
         ),
         "linux" => (
             "Launch on Desktop Login",
             "Writes ~/.config/autostart/veil.desktop to start Veil silently in the Ubuntu tray on login.",
             "Uses systemd-inhibit to prevent Ubuntu sleep while background AI coding agents work.",
-            "Triggers `loginctl lock-session` in <1ms if Veil crashes or is killed while locked.",
         ),
         _ => (
             "Launch on Windows Startup",
             "Starts Veil silently in the tray on sign-in (current user, no admin rights needed).",
             "Prevents Windows sleep & idle lock so CLI and Computer-Use agents never stall.",
-            "Triggers Windows Win+L in <1ms if Veil crashes or is killed while locked.",
         ),
     };
-
-    let mut protection_col = column![
-        text(if security_lock_os {
-            "LOCK PROTECTION & AUTOMATION"
-        } else {
-            "DISPLAY AUTOMATION"
-        })
-        .size(11)
-        .font(FONT_SEMIBOLD)
-        .color(pal.text_muted),
-        space().height(6),
-        row![
-            text(if security_lock_os {
-                "Idle Auto-Lock (min)"
-            } else {
-                "Idle Auto-Display (min)"
-            })
-            .size(13)
-            .font(FONT_SEMIBOLD)
-            .color(pal.text)
-            .width(Length::Fixed(155.0)),
-            container(styled_input(
-                "0 = disabled",
-                &data.form.idle_mins_input,
-                pal,
-                false,
-                ManagerAction::IdleMinsChanged,
-            ))
-            .width(Length::Fixed(96.0)),
-            row([
-                (0u64, "Off"),
-                (3, "3m"),
-                (5, "5m"),
-                (10, "10m"),
-                (15, "15m"),
-                (30, "30m"),
-            ]
-            .into_iter()
-            .map(|(mins, label)| {
-                let active = data.config.general.idle_auto_lock_secs == mins * 60;
-                styled_button(
-                    label,
-                    if active {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Ghost
-                    },
-                    pal,
-                    ManagerAction::SetIdleAutoLockMins(mins),
-                )
-            }))
-            .spacing(6)
-            .align_y(Alignment::Center),
-            styled_button(
-                "Save",
-                ButtonTone::Secondary,
-                pal,
-                ManagerAction::SaveLockBehavior,
-            ),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center),
-        if security_lock_os && data.config.general.idle_auto_lock_secs > 0 && !pass_set {
-            text("Note: Set an unlock password above first — Idle Auto-Lock requires a password.")
-                .size(12)
-                .color(pal.warn)
-        } else if security_lock_os {
-            text("Automatically engages Veil Lock after no mouse/keyboard input for the chosen duration (0 = disabled).")
-                .size(12)
-                .color(pal.text_muted)
-        } else {
-            text("Automatically launches the full-screen Ambient Status Display after no input for the chosen duration (press Esc to exit; 0 = disabled).")
-                .size(12)
-                .color(pal.text_muted)
-        },
-    ]
-    .spacing(12);
-
-    if caps.dual_process_watchdog {
-        protection_col = protection_col.push(hairline(pal)).push(setting_row(
-            "Dual-Process Watchdog Fallback",
-            watchdog_desc,
-            styled_toggler(
-                data.config.security.fallback_lock_on_kill,
-                pal,
-                ManagerAction::ToggleWatchdogFallback,
-            ),
-            pal,
-        ));
-    }
-
-    if caps.secure_desktop_detection {
-        let rdp_policy = data.config.security.rdp_session_policy;
-        let rdp_selector = row![
-            styled_button(
-                "Yield & Re-Lock",
-                if rdp_policy == RdpSessionPolicy::Suspend {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Secondary
-                },
-                pal,
-                ManagerAction::SetRdpSessionPolicy(RdpSessionPolicy::Suspend),
-            ),
-            styled_button(
-                "Auto-Unlock",
-                if rdp_policy == RdpSessionPolicy::Unlock {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Secondary
-                },
-                pal,
-                ManagerAction::SetRdpSessionPolicy(RdpSessionPolicy::Unlock),
-            ),
-            styled_button(
-                "Keep Locked",
-                if rdp_policy == RdpSessionPolicy::KeepLocked {
-                    ButtonTone::Primary
-                } else {
-                    ButtonTone::Secondary
-                },
-                pal,
-                ManagerAction::SetRdpSessionPolicy(RdpSessionPolicy::KeepLocked),
-            ),
-        ]
-        .spacing(6);
-
-        protection_col = protection_col
-            .push(hairline(pal))
-            .push(setting_row(
-                "Ctrl+Alt+Del Secure Desktop Escalation",
-                "Escalates immediately to OS Win+L if someone opens the Secure Desktop while locked.",
-                styled_toggler(
-                    data.config.security.fallback_lock_on_secure_desktop,
-                    pal,
-                    ManagerAction::ToggleSecureDesktopFallback,
-                ),
-                pal,
-            ))
-            .push(hairline(pal))
-            .push(setting_row(
-                "Windows Remote Desktop (RDP) Ghost Policy",
-                "Windows RDP natively locks the physical monitor via LogonUI. Yield & Re-Lock pauses Ghost Lock while RDP is active and immediately re-engages it upon returning to the physical console. Strict mode always stays locked.",
-                rdp_selector.into(),
-                pal,
-            ));
-    }
-
-    if !data.permissions.all_granted {
-        let guidance = data.permissions.guidance.as_deref().unwrap_or(
-            "Grant OS Accessibility & Input Monitoring permissions so Veil can intercept physical input during Lock Screen.",
-        );
-        protection_col = protection_col.push(hairline(pal)).push(setting_row(
-            "OS Privacy Permissions",
-            guidance,
-            styled_button(
-                "Request & Open Settings",
-                ButtonTone::Tinted(pal.warn),
-                pal,
-                ManagerAction::RequestPermission(PermissionKind::AllMissing),
-            ),
-            pal,
-        ));
-    }
-
-    let protection_card = card(protection_col.into(), pal, 18.0);
 
     let startup_and_power = card(
         column![
@@ -3737,12 +3792,72 @@ fn render_settings<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, 
         18.0,
     );
 
+    let mut screenshots_col = Column::new()
+        .spacing(12)
+        .push(
+            row![
+                text("SCREENSHOTS & EXPORT")
+                    .size(11)
+                    .font(FONT_SEMIBOLD)
+                    .color(pal.text_muted),
+                space().width(Length::Fill),
+                styled_button(
+                    "Open Screenshots Folder",
+                    ButtonTone::Ghost,
+                    pal,
+                    ManagerAction::OpenScreenshotsDir,
+                ),
+            ]
+            .align_y(Alignment::Center),
+        )
+        .push(setting_row(
+            "Share Card Frame",
+            "Wraps Lock Screen and Panel captures in a themed gradient frame with soft shadow (turn OFF for 1:1 Raw PNG).",
+            styled_toggler(
+                data.form.share_card_style,
+                pal,
+                ManagerAction::ToggleShareCardStyle,
+            ),
+            pal,
+        ));
+    if data.form.share_card_style {
+        screenshots_col = screenshots_col.push(hairline(pal)).push(setting_row(
+            "Veil Footer Watermark",
+            "Adds a subtle Veil attribution footer at the bottom of Share Card exports.",
+            styled_toggler(
+                data.form.share_watermark,
+                pal,
+                ManagerAction::ToggleShareWatermark,
+            ),
+            pal,
+        ));
+    }
+    let screenshots_card = card(screenshots_col.into(), pal, 18.0);
+
+    let config_card = card(
+        column![
+            text("CONFIGURATION FILE")
+                .size(11)
+                .font(FONT_SEMIBOLD)
+                .color(pal.text_muted),
+            space().height(6),
+            text(data.config_path)
+                .size(12)
+                .font(FONT_MONO)
+                .color(pal.text_secondary),
+        ]
+        .into(),
+        pal,
+        16.0,
+    );
+
     column![
         header,
-        pass_card,
-        protection_card,
+        appearance_card,
         startup_and_power,
-        hotkeys_card
+        hotkeys_card,
+        screenshots_card,
+        config_card
     ]
     .spacing(16)
     .width(Length::Fill)
@@ -3789,7 +3904,7 @@ fn render_logs<'a>(data: &ManagerViewData<'a>, pal: Palette) -> Element<'a, Mana
                 .size(24)
                 .font(FONT_BOLD)
                 .color(pal.text),
-            text("Real-time telemetry and lifecycle events streamed on std/logs.")
+            text("Real-time activity, lock transitions, and plugin lifecycle events.")
                 .size(13)
                 .color(pal.text_muted),
         ]
@@ -3919,365 +4034,6 @@ fn color_swatch<'a>(col: Color, pal: Palette) -> Element<'a, ManagerAction> {
             ..Default::default()
         })
         .into()
-}
-
-/// Unified surface content selector with explicit two-mode hierarchy:
-/// - `Modular`: freely mix, toggle, and reorder built-in & plugin modules.
-/// - `Standalone Preset`: replace the entire surface with one dedicated layout (hides dead module toggles).
-#[allow(clippy::too_many_arguments)]
-#[allow(dead_code)]
-fn render_surface_content_card<'a>(
-    title: &'a str,
-    surface: SurfaceKind,
-    active_layout_id: &'a str,
-    composable_default_id: &'a str,
-    ordered: &'a [SurfaceModuleConfig],
-    registry: &'a [ModuleSummaryDto],
-    layouts: &'a [LayoutSummaryDto],
-    plugins: &'a [PluginStatusDto],
-    pal: Palette,
-) -> Element<'a, ManagerAction> {
-    let is_modular = active_layout_id == composable_default_id;
-    let standalone_layouts: Vec<&LayoutSummaryDto> = layouts
-        .iter()
-        .filter(|l| l.surface == surface && l.id != composable_default_id)
-        .collect();
-    let enabled_count = ordered.iter().filter(|m| m.enabled).count();
-
-    let first_standalone_id = standalone_layouts
-        .first()
-        .map(|l| l.id.clone())
-        .unwrap_or_else(|| active_layout_id.to_string());
-
-    let mut mode_pills = row![styled_button(
-        "Modular",
-        if is_modular {
-            ButtonTone::Primary
-        } else {
-            ButtonTone::Secondary
-        },
-        pal,
-        ManagerAction::UseLayout {
-            surface,
-            role: MonitorRole::Primary,
-            layout_id: composable_default_id.into(),
-        },
-    )]
-    .spacing(8);
-
-    if !standalone_layouts.is_empty() {
-        mode_pills = mode_pills.push(styled_button(
-            "Standalone Preset",
-            if !is_modular {
-                ButtonTone::Primary
-            } else {
-                ButtonTone::Secondary
-            },
-            pal,
-            ManagerAction::UseLayout {
-                surface,
-                role: MonitorRole::Primary,
-                layout_id: if is_modular {
-                    first_standalone_id
-                } else {
-                    active_layout_id.to_string()
-                },
-            },
-        ));
-    }
-
-    let mode_chip = if is_modular {
-        format!("Modular · {enabled_count} active")
-    } else {
-        "Standalone Preset".to_string()
-    };
-
-    let mut body = Column::new().spacing(12).width(Length::Fill).push(
-        row![
-            text(title)
-                .size(11)
-                .font(FONT_SEMIBOLD)
-                .color(pal.text_muted),
-            chip(mode_chip, pal),
-            space().width(Length::Fill),
-            mode_pills,
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
-        .width(Length::Fill),
-    );
-
-    if is_modular {
-        let total = ordered.len();
-        body = body.push(
-            row![
-                text(if surface == SurfaceKind::Lock {
-                    "Freely toggle and reorder built-in & plugin modules. With 4+ active modules, Veil balances them across both columns automatically."
-                } else {
-                    "Freely toggle and reorder built-in & plugin modules stacked inside this surface (changes apply live)."
-                })
-                .size(12)
-                .color(pal.text_muted)
-                .width(Length::Fill),
-                styled_button(
-                    "Reset Order",
-                    ButtonTone::Ghost,
-                    pal,
-                    ManagerAction::ResetSurfaceModules(surface),
-                ),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
-        );
-
-        let first_enabled_idx = ordered.iter().position(|m| m.enabled);
-        let mut rows = Column::new().spacing(8).width(Length::Fill);
-
-        for (idx, entry) in ordered.iter().enumerate() {
-            let meta = registry.iter().find(|m| m.id == entry.id);
-            let name = meta.map(|m| m.name.as_str()).unwrap_or(entry.id.as_str());
-            let desc = meta.map(|m| m.description.as_str()).unwrap_or("");
-            let provider = meta.map(|m| m.provider.as_str()).unwrap_or("plugin");
-
-            let mut title_row = row![
-                chip(format!("#{}", idx + 1), pal),
-                text(name)
-                    .size(13)
-                    .font(FONT_SEMIBOLD)
-                    .color(if entry.enabled {
-                        pal.text
-                    } else {
-                        pal.text_muted
-                    }),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center);
-
-            if provider != "builtin" {
-                title_row = title_row.push(badge(provider, pal.accent));
-            }
-            if surface == SurfaceKind::Lock && enabled_count <= 3 && Some(idx) == first_enabled_idx
-            {
-                title_row = title_row.push(badge("PRIMARY COL", pal.info));
-            }
-
-            let up_btn: Element<'a, ManagerAction> = if idx > 0 {
-                styled_button(
-                    "↑",
-                    ButtonTone::Secondary,
-                    pal,
-                    ManagerAction::MoveSurfaceModule {
-                        surface,
-                        id: entry.id.clone(),
-                        delta: -1,
-                    },
-                )
-            } else {
-                container(
-                    text("↑")
-                        .size(13)
-                        .font(FONT_SEMIBOLD)
-                        .color(with_alpha(pal.text_muted, 0.35))
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding(Padding::from([8, 14]))
-                .into()
-            };
-
-            let down_btn: Element<'a, ManagerAction> = if idx + 1 < total {
-                styled_button(
-                    "↓",
-                    ButtonTone::Secondary,
-                    pal,
-                    ManagerAction::MoveSurfaceModule {
-                        surface,
-                        id: entry.id.clone(),
-                        delta: 1,
-                    },
-                )
-            } else {
-                container(
-                    text("↓")
-                        .size(13)
-                        .font(FONT_SEMIBOLD)
-                        .color(with_alpha(pal.text_muted, 0.35))
-                        .wrapping(text::Wrapping::None),
-                )
-                .padding(Padding::from([8, 14]))
-                .into()
-            };
-
-            let has_controls = provider != "builtin"
-                && plugins
-                    .iter()
-                    .any(|p| p.id == provider && !p.controls.is_empty());
-
-            let mut mod_controls = Row::new().spacing(6).align_y(Alignment::Center);
-            if has_controls && entry.enabled {
-                mod_controls = mod_controls.push(styled_button(
-                    "Input",
-                    ButtonTone::Tinted(pal.accent),
-                    pal,
-                    ManagerAction::OpenPluginControls(provider.to_string()),
-                ));
-            }
-            let mod_id = entry.id.clone();
-            mod_controls = mod_controls
-                .push(up_btn)
-                .push(down_btn)
-                .push(space().width(4))
-                .push(styled_toggler(entry.enabled, pal, move |val| {
-                    ManagerAction::ToggleSurfaceModule {
-                        surface,
-                        id: mod_id.clone(),
-                        enabled: val,
-                    }
-                }));
-
-            let item = container(
-                row![
-                    column![
-                        title_row,
-                        text(desc).size(11.5).color(if entry.enabled {
-                            pal.text_secondary
-                        } else {
-                            pal.text_muted
-                        }),
-                    ]
-                    .spacing(3)
-                    .width(Length::Fill),
-                    mod_controls,
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            )
-            .padding(Padding::from([10, 12]))
-            .width(Length::Fill)
-            .style(move |_| container::Style {
-                background: Some(
-                    if entry.enabled {
-                        with_alpha(pal.elevated, 0.62)
-                    } else {
-                        with_alpha(pal.elevated, 0.25)
-                    }
-                    .into(),
-                ),
-                border: Border {
-                    color: if entry.enabled {
-                        pal.border_subtle
-                    } else {
-                        with_alpha(pal.border_subtle, 0.5)
-                    },
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                ..Default::default()
-            });
-
-            rows = rows.push(item);
-        }
-
-        body = body.push(rows);
-    } else {
-        body = body.push(
-            text("Replaces this surface with one dedicated layout. Switch back to Modular anytime to mix multiple modules together.")
-                .size(12)
-                .color(pal.text_muted),
-        );
-
-        let mut list = Column::new().spacing(8).width(Length::Fill);
-        for l in standalone_layouts {
-            let is_active = l.id == active_layout_id;
-            let has_controls = l.provider != "builtin"
-                && plugins
-                    .iter()
-                    .any(|p| p.id == l.provider && !p.controls.is_empty());
-
-            let select_btn = button(
-                row![
-                    status_dot(if is_active { pal.accent } else { pal.border }, 8.0),
-                    column![
-                        text(l.name.as_str())
-                            .size(14)
-                            .font(FONT_SEMIBOLD)
-                            .color(pal.text),
-                        row![
-                            chip(l.id.as_str(), pal),
-                            text(format!("by {}", l.provider))
-                                .size(11)
-                                .color(pal.text_muted),
-                        ]
-                        .spacing(8)
-                        .align_y(Alignment::Center),
-                    ]
-                    .spacing(4),
-                    space().width(Length::Fill),
-                    if is_active {
-                        badge("ACTIVE", pal.accent)
-                    } else {
-                        text("Select").size(12).color(pal.text_muted).into()
-                    },
-                ]
-                .spacing(12)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding(12)
-            .style(move |_t, status| {
-                let bg = if is_active {
-                    with_alpha(pal.accent, 0.11)
-                } else if matches!(status, button::Status::Hovered) {
-                    lighten(pal.elevated, 0.03)
-                } else {
-                    with_alpha(pal.elevated, 0.5)
-                };
-                button::Style {
-                    background: Some(bg.into()),
-                    text_color: pal.text,
-                    border: Border {
-                        color: if is_active {
-                            with_alpha(pal.accent, 0.65)
-                        } else {
-                            pal.border_subtle
-                        },
-                        width: 1.0,
-                        radius: 10.0.into(),
-                    },
-                    ..Default::default()
-                }
-            })
-            .on_press(ManagerAction::UseLayout {
-                surface,
-                role: MonitorRole::Primary,
-                layout_id: l.id.clone(),
-            });
-
-            if is_active && has_controls {
-                list = list.push(
-                    row![
-                        select_btn,
-                        styled_button(
-                            "Input",
-                            ButtonTone::Tinted(pal.accent),
-                            pal,
-                            ManagerAction::OpenPluginControls(l.provider.clone()),
-                        ),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center)
-                    .width(Length::Fill),
-                );
-            } else {
-                list = list.push(select_btn);
-            }
-        }
-        body = body.push(list);
-    }
-
-    card(body.into(), pal, 18.0)
 }
 
 /// Unified N-Monitor Lock Screen content card:
@@ -4801,8 +4557,9 @@ pulse_duration_secs = 120
         assert_eq!(form.pulse_duration_secs_input, "120");
 
         // Navigate away and reload an externally edited config.toml -> all 8 form fields must
-        // update while preserving UI navigation state.
+        // update while preserving UI navigation state (tab, lock sub-tab, and monitor target).
         form.tab = ManagerTab::LockScreen;
+        form.lock_sub_tab = LockScreenSubTab::Security;
         form.lock_monitor_target = LockMonitorTarget::SecondaryDefault;
 
         let reloaded_toml = r#"
@@ -4829,6 +4586,7 @@ pulse_duration_secs = 45
         assert_eq!(form.pulse_interval_mins_input, "15");
         assert_eq!(form.pulse_duration_secs_input, "45");
         assert_eq!(form.tab, ManagerTab::LockScreen);
+        assert_eq!(form.lock_sub_tab, LockScreenSubTab::Security);
         assert_eq!(
             form.lock_monitor_target,
             LockMonitorTarget::SecondaryDefault

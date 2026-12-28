@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -55,6 +55,7 @@ use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDes
 const DESKTOP_READOBJECTS: u32 = 0x0001;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetLastInputInfo, LASTINPUTINFO,
@@ -63,19 +64,21 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_HWNDPREV,
-    GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HWND_BOTTOM, HWND_NOTOPMOST,
-    HWND_TOP, HWND_TOPMOST, IsWindowVisible, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-    LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW, RegisterClassW,
-    SM_REMOTESESSION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    EVENT_SYSTEM_FOREGROUND, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetMessageW,
+    GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK,
+    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsWindowVisible, KBDLLHOOKSTRUCT,
+    KillTimer, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SM_REMOTESESSION,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
     SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
-    WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT,
-    WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_KEYDOWN, WM_KEYUP,
+    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME, WTS_CONSOLE_CONNECT,
+    WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 
 const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
@@ -86,6 +89,24 @@ const TO_UNICODE_NO_STATE_CHANGE: u32 = 0x0000_0004;
 const ERROR_CLASS_ALREADY_EXISTS_CODE: u32 = 1410;
 const WTS_DOWN_STATE: i32 = 8;
 const WTS_RESET_STATE: i32 = 7;
+/// Thread message posted to `veil-input-gate` when foreground window ownership changes
+/// (`wParam == 0`) or passive starvation recovery detects bypassed OS input (`wParam == 1`),
+/// reclaiming the head of Windows' LIFO `WH_KEYBOARD_LL` / `WH_MOUSE_LL` hook chain ahead of
+/// any competing low-level hook (`mstsc.exe`, VMware, VirtualBox, Parsec, games, remappers, etc.).
+const WM_APP_REHOOK_INPUT_GATE: u32 = WM_APP + 1;
+/// One-shot post-lock settle delay (ms) covering focus handoff right after Control Center closes.
+const INPUT_GATE_SETTLE_REHOOK_MS: u32 = 200;
+/// One-shot follow-up delay (ms) after `EVENT_SYSTEM_FOREGROUND` to beat apps that install their
+/// `WH_KEYBOARD_LL` hook asynchronously inside `WM_ACTIVATE` / `WM_SETFOCUS`.
+const INPUT_GATE_FOREGROUND_FOLLOWUP_MS: u32 = 120;
+/// Minimum interval (ms) between immediate re-hooks so rapid foreground switching bursts coalesce
+/// into leading + trailing re-hooks instead of churning `SetWindowsHookExW`.
+const INPUT_GATE_REHOOK_COOLDOWN_MS: u64 = 250;
+
+static INPUT_GATE_TID: AtomicU32 = AtomicU32::new(0);
+static INPUT_GATE_REHOOK_PENDING: AtomicBool = AtomicBool::new(false);
+static INPUT_GATE_LAST_HOOK_TICK: AtomicU32 = AtomicU32::new(0);
+static INPUT_GATE_REHOOK_COUNT: AtomicU64 = AtomicU64::new(0);
 
 fn session_tx_slot() -> &'static Mutex<Option<mpsc::UnboundedSender<DesktopSessionKind>>> {
     static SLOT: OnceLock<Mutex<Option<mpsc::UnboundedSender<DesktopSessionKind>>>> =
@@ -812,7 +833,7 @@ impl PlatformBackend for WindowsBackend {
             .name("veil-input-gate".into())
             .spawn(move || {
                 let tid = unsafe { GetCurrentThreadId() };
-                let kb_hook: HHOOK = unsafe {
+                let mut kb_hook: HHOOK = unsafe {
                     SetWindowsHookExW(
                         WH_KEYBOARD_LL,
                         Some(low_level_keyboard_proc),
@@ -827,7 +848,7 @@ impl PlatformBackend for WindowsBackend {
                     return;
                 }
 
-                let ms_hook: HHOOK = unsafe {
+                let mut ms_hook: HHOOK = unsafe {
                     SetWindowsHookExW(
                         WH_MOUSE_LL,
                         Some(low_level_mouse_proc),
@@ -843,18 +864,134 @@ impl PlatformBackend for WindowsBackend {
                     return;
                 }
 
+                // Force Win32 thread message queue creation before publishing `tid` so
+                // `PostThreadMessageW` (both `WM_QUIT` and `WM_APP_REHOOK_INPUT_GATE`) never races.
+                let mut msg: MSG = unsafe { zeroed() };
+                unsafe {
+                    PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                }
+
+                INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
+                let init_tick = (unsafe { GetTickCount64() } & 0xFFFF_FFFF) as u32;
+                INPUT_GATE_LAST_HOOK_TICK.store(init_tick, Ordering::Relaxed);
+                INPUT_GATE_TID.store(tid, Ordering::SeqCst);
+
+                // Pure event-driven foreground observer (0 CPU / 0 timers when idle): whenever any
+                // top-level window becomes foreground (e.g. Control Center closing and handing
+                // focus to mstsc.exe / VMware / VirtualBox / Parsec / games, or an AI agent
+                // switching windows in Ghost Mode), reclaim the head of Windows' LIFO hook chain.
+                let win_event_hook: HWINEVENTHOOK = unsafe {
+                    SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        std::ptr::null_mut(),
+                        Some(foreground_win_event_proc),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT,
+                    )
+                };
+                if win_event_hook.is_null() {
+                    debug!(
+                        err = unsafe { GetLastError() },
+                        "SetWinEventHook(EVENT_SYSTEM_FOREGROUND) unavailable; relying on settle & passive starvation check"
+                    );
+                }
+
+                // Single one-shot post-lock settle timer (auto-killed on first fire). No periodic
+                // polling timer is ever armed — idle locked sessions incur zero hook churn.
+                let mut settle_timer_id: usize = unsafe {
+                    SetTimer(std::ptr::null_mut(), 0, INPUT_GATE_SETTLE_REHOOK_MS, None)
+                };
+                let mut delayed_timer_id: usize = 0;
+                let mut last_rehook_ms: u64 = 0;
+
                 let _ = ready_tx.send(Ok(tid));
                 info!(?mode, tid, "Windows LL input gate hooks installed");
 
-                let mut msg: MSG = unsafe { zeroed() };
                 while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
+                    if msg.hwnd.is_null() {
+                        if msg.message == WM_APP_REHOOK_INPUT_GATE {
+                            INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
+                            let from_starvation = msg.wParam != 0;
+                            let now_ms = unsafe { GetTickCount64() };
+                            if now_ms.saturating_sub(last_rehook_ms)
+                                >= INPUT_GATE_REHOOK_COOLDOWN_MS
+                            {
+                                let reason = if from_starvation {
+                                    "starvation-recovery"
+                                } else {
+                                    "foreground-change"
+                                };
+                                if atomic_rehook_input_gate(&mut kb_hook, &mut ms_hook, reason) {
+                                    last_rehook_ms = now_ms;
+                                }
+                            }
+                            if !from_starvation {
+                                // Apps like `mstsc.exe` / VM consoles often install their own
+                                // `WH_KEYBOARD_LL` hook asynchronously inside `WM_ACTIVATE` /
+                                // `WM_SETFOCUS` shortly after `EVENT_SYSTEM_FOREGROUND`. Arm a
+                                // single self-cancelling follow-up timer (also acts as the
+                                // trailing edge if a rapid foreground burst hit cooldown).
+                                delayed_timer_id = unsafe {
+                                    SetTimer(
+                                        std::ptr::null_mut(),
+                                        delayed_timer_id,
+                                        INPUT_GATE_FOREGROUND_FOLLOWUP_MS,
+                                        None,
+                                    )
+                                };
+                            }
+                            continue;
+                        }
+                        if msg.message == WM_TIMER {
+                            let fired_id = msg.wParam;
+                            if settle_timer_id != 0 && fired_id == settle_timer_id {
+                                unsafe {
+                                    KillTimer(std::ptr::null_mut(), settle_timer_id);
+                                }
+                                settle_timer_id = 0;
+                                if atomic_rehook_input_gate(&mut kb_hook, &mut ms_hook, "post-lock")
+                                {
+                                    last_rehook_ms = unsafe { GetTickCount64() };
+                                }
+                                continue;
+                            }
+                            if delayed_timer_id != 0 && fired_id == delayed_timer_id {
+                                unsafe {
+                                    KillTimer(std::ptr::null_mut(), delayed_timer_id);
+                                }
+                                delayed_timer_id = 0;
+                                if atomic_rehook_input_gate(
+                                    &mut kb_hook,
+                                    &mut ms_hook,
+                                    "foreground-followup",
+                                ) {
+                                    last_rehook_ms = unsafe { GetTickCount64() };
+                                }
+                                continue;
+                            }
+                        }
+                    }
                     unsafe {
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
                 }
 
+                let _ = INPUT_GATE_TID.compare_exchange(tid, 0, Ordering::SeqCst, Ordering::SeqCst);
+                INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
+
                 unsafe {
+                    if settle_timer_id != 0 {
+                        KillTimer(std::ptr::null_mut(), settle_timer_id);
+                    }
+                    if delayed_timer_id != 0 {
+                        KillTimer(std::ptr::null_mut(), delayed_timer_id);
+                    }
+                    if !win_event_hook.is_null() {
+                        UnhookWinEvent(win_event_hook);
+                    }
                     UnhookWindowsHookEx(ms_hook);
                     UnhookWindowsHookEx(kb_hook);
                 }
@@ -868,9 +1005,13 @@ impl PlatformBackend for WindowsBackend {
             .map_err(|_| PlatformError::HookInitFailed("hook thread timed out".into()))?
             .map_err(PlatformError::HookInitFailed)?;
 
+        let now32 = (unsafe { GetTickCount64() } & 0xFFFF_FFFF) as u32;
+        let initial_os_input_tick = query_last_input_tick().unwrap_or(now32);
+
         Ok(Box::new(WindowsInputGateGuard {
             thread_id,
             active: active_flag,
+            last_checked_os_tick: AtomicU32::new(initial_os_input_tick),
             join: Mutex::new(Some(join)),
         }))
     }
@@ -1058,12 +1199,170 @@ impl PlatformBackend for WindowsBackend {
 struct WindowsInputGateGuard {
     thread_id: u32,
     active: Arc<AtomicBool>,
+    last_checked_os_tick: AtomicU32,
     join: Mutex<Option<JoinHandle<()>>>,
+}
+
+fn query_last_input_tick() -> Option<u32> {
+    unsafe {
+        let mut info = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if GetLastInputInfo(&mut info) == 0 {
+            None
+        } else {
+            Some(info.dwTime)
+        }
+    }
+}
+
+/// Pure passive starvation detector comparing Windows' kernel input timestamp
+/// (`GetLastInputInfo().dwTime`) against the latest tick observed inside Veil's own
+/// `WH_KEYBOARD_LL` / `WH_MOUSE_LL` callbacks.
+///
+/// Returns `(should_advance_checked_tick, starved)`:
+/// - Idle (`os_input_tick == last_checked_os_tick`) -> `(false, false)` (zero churn).
+/// - Brand-new event (`< 150ms` old) -> `(false, false)` (avoids cross-thread stamp race).
+/// - Event observed by Veil (`os_input_tick - last_hook_tick < 250ms`) -> `(true, false)`.
+/// - OS input bypassed Veil (`os_input_tick - last_hook_tick >= 250ms`) -> `(true, true)`.
+fn detect_input_gate_starvation(
+    now_tick: u32,
+    os_input_tick: u32,
+    last_checked_os_tick: u32,
+    last_hook_tick: u32,
+) -> (bool, bool) {
+    if os_input_tick == last_checked_os_tick {
+        return (false, false);
+    }
+    let event_age_ms = now_tick.wrapping_sub(os_input_tick) as i32;
+    if event_age_ms < 150 {
+        return (false, false);
+    }
+    let hook_lag_ms = os_input_tick.wrapping_sub(last_hook_tick) as i32;
+    (true, hook_lag_ms >= 250)
+}
+
+/// Atomically moves Veil's `WH_KEYBOARD_LL` and `WH_MOUSE_LL` hooks back to the head of Windows'
+/// LIFO low-level hook chain (`install new -> unhook old`).
+///
+/// Installing the replacement before unhooking the predecessor guarantees zero coverage gap AND
+/// zero duplicate events during the microsecond overlap:
+/// - Physical input is swallowed (`return 1`) by the new head hook before the old hook is reached.
+/// - Agent-injected input in `Ghost` mode passes cleanly through both hooks once via `CallNextHookEx`.
+/// - If `SetWindowsHookExW` transiently fails (e.g. Secure Desktop active), the existing hook stays intact.
+fn atomic_rehook_input_gate(kb_hook: &mut HHOOK, ms_hook: &mut HHOOK, reason: &str) -> bool {
+    let mut swapped_any = false;
+
+    let new_kb = unsafe {
+        SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            Some(low_level_keyboard_proc),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if !new_kb.is_null() {
+        let old_kb = *kb_hook;
+        *kb_hook = new_kb;
+        if !old_kb.is_null() {
+            unsafe {
+                UnhookWindowsHookEx(old_kb);
+            }
+        }
+        swapped_any = true;
+    } else {
+        debug!(
+            reason,
+            err = unsafe { GetLastError() },
+            "atomic WH_KEYBOARD_LL re-hook failed; retaining existing hook"
+        );
+    }
+
+    let new_ms = unsafe {
+        SetWindowsHookExW(
+            WH_MOUSE_LL,
+            Some(low_level_mouse_proc),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if !new_ms.is_null() {
+        let old_ms = *ms_hook;
+        *ms_hook = new_ms;
+        if !old_ms.is_null() {
+            unsafe {
+                UnhookWindowsHookEx(old_ms);
+            }
+        }
+        swapped_any = true;
+    } else {
+        debug!(
+            reason,
+            err = unsafe { GetLastError() },
+            "atomic WH_MOUSE_LL re-hook failed; retaining existing hook"
+        );
+    }
+
+    if swapped_any {
+        INPUT_GATE_REHOOK_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+    swapped_any
+}
+
+unsafe extern "system" fn foreground_win_event_proc(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    _hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _event_time_ms: u32,
+) {
+    if event == EVENT_SYSTEM_FOREGROUND && !INPUT_GATE_REHOOK_PENDING.swap(true, Ordering::AcqRel) {
+        let tid = INPUT_GATE_TID.load(Ordering::Acquire);
+        if tid != 0 {
+            let posted = unsafe { PostThreadMessageW(tid, WM_APP_REHOOK_INPUT_GATE, 0, 0) };
+            if posted == 0 {
+                INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
+            }
+        } else {
+            INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
+        }
+    }
 }
 
 impl InputGateGuard for WindowsInputGateGuard {
     fn is_active(&self) -> bool {
         self.active.load(Ordering::SeqCst)
+    }
+
+    fn ensure_healthy(&self) {
+        if !self.is_active() {
+            return;
+        }
+        let Some(os_input_tick) = query_last_input_tick() else {
+            return;
+        };
+        let now_tick = (unsafe { GetTickCount64() } & 0xFFFF_FFFF) as u32;
+        let prev_checked = self.last_checked_os_tick.load(Ordering::Relaxed);
+        let last_hook_tick = INPUT_GATE_LAST_HOOK_TICK.load(Ordering::Relaxed);
+        let (advance, starved) =
+            detect_input_gate_starvation(now_tick, os_input_tick, prev_checked, last_hook_tick);
+        if advance {
+            self.last_checked_os_tick
+                .store(os_input_tick, Ordering::Relaxed);
+        }
+        if starved {
+            debug!(
+                os_input_tick,
+                last_hook_tick,
+                "Windows input gate detected OS input bypassing hooks; triggering demand-driven atomic re-hook"
+            );
+            unsafe {
+                PostThreadMessageW(self.thread_id, WM_APP_REHOOK_INPUT_GATE, 1, 0);
+            }
+        }
     }
 }
 
@@ -1170,6 +1469,10 @@ unsafe extern "system" fn low_level_mouse_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if code >= 0 {
+        INPUT_GATE_LAST_HOOK_TICK.store(
+            (unsafe { GetTickCount64() } & 0xFFFF_FFFF) as u32,
+            Ordering::Relaxed,
+        );
         let maybe_ctx = hook_slot().lock().ok().and_then(|g| g.clone());
         if let Some(ctx) = maybe_ctx {
             let ms = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
@@ -1194,6 +1497,10 @@ unsafe extern "system" fn low_level_keyboard_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if code >= 0 {
+        INPUT_GATE_LAST_HOOK_TICK.store(
+            (unsafe { GetTickCount64() } & 0xFFFF_FFFF) as u32,
+            Ordering::Relaxed,
+        );
         let maybe_ctx = hook_slot().lock().ok().and_then(|g| g.clone());
         if let Some(ctx) = maybe_ctx {
             let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
@@ -1601,5 +1908,98 @@ mod tests {
         // Dropping the guard must post WM_QUIT, unregister WTS notification, destroy the hidden
         // window, and join the thread without hanging.
         drop(guard);
+    }
+
+    #[test]
+    fn windows_input_gate_starvation_detector_avoids_false_positives_and_catches_hijack() {
+        // 1. Idle (OS input tick unchanged) -> no-op, zero churn.
+        assert_eq!(
+            detect_input_gate_starvation(20_000, 10_000, 10_000, 10_000),
+            (false, false)
+        );
+        // 2. Healthy input (hook observed the same event) -> advance checked tick, not starved.
+        assert_eq!(
+            detect_input_gate_starvation(20_500, 20_000, 10_000, 20_002),
+            (true, false)
+        );
+        // 3. Cross-thread race right as an event arrives (<150ms old) -> defer, zero false positive.
+        assert_eq!(
+            detect_input_gate_starvation(20_005, 20_000, 10_000, 10_000),
+            (false, false)
+        );
+        // 4. Competing hook swallowed input (or Windows evicted hook) -> starved!
+        assert_eq!(
+            detect_input_gate_starvation(20_500, 20_000, 10_000, 10_000),
+            (true, true)
+        );
+        // 5. 32-bit GetTickCount wraparound safety.
+        let prev = u32::MAX - 500;
+        let os_tick = 100;
+        let now = 400;
+        assert_eq!(
+            detect_input_gate_starvation(now, os_tick, prev, prev),
+            (true, true)
+        );
+        assert_eq!(
+            detect_input_gate_starvation(now, os_tick, prev, 102),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn windows_input_gate_rehooks_atomically_with_zero_idle_churn_and_drops_cleanly() {
+        let backend = WindowsBackend::new();
+        let before = INPUT_GATE_REHOOK_COUNT.load(Ordering::Relaxed);
+        let (tx, _rx) = mpsc::unbounded_channel();
+
+        let guard = backend
+            .start_input_gate(LockMode::Ghost, tx)
+            .expect("start_input_gate should succeed on Windows");
+        assert!(guard.is_active(), "input gate should report active");
+
+        let tid = INPUT_GATE_TID.load(Ordering::SeqCst);
+        assert_ne!(tid, 0, "input gate thread id should be published");
+
+        // Wait past the 200ms one-shot post-lock settle timer and confirm it fired once.
+        thread::sleep(Duration::from_millis(280));
+        let after_settle = INPUT_GATE_REHOOK_COUNT.load(Ordering::Relaxed);
+        assert_eq!(
+            after_settle,
+            before + 1,
+            "expected exactly one post-lock settle re-hook (before={before}, after={after_settle})"
+        );
+
+        // Wait past the cooldown window with no foreground changes -> verify ZERO idle churn!
+        thread::sleep(Duration::from_millis(280));
+        let after_idle = INPUT_GATE_REHOOK_COUNT.load(Ordering::Relaxed);
+        assert_eq!(
+            after_idle, after_settle,
+            "idle locked session must perform zero periodic re-hooks (settle={after_settle}, idle={after_idle})"
+        );
+        assert!(
+            guard.is_active(),
+            "input gate must remain active across atomic re-hook"
+        );
+
+        // Simulate a foreground change notification (`EVENT_SYSTEM_FOREGROUND` -> `WM_APP_REHOOK_INPUT_GATE`)
+        // and confirm both the immediate re-hook and the 120ms trailing follow-up fire once each.
+        unsafe {
+            PostThreadMessageW(tid, WM_APP_REHOOK_INPUT_GATE, 0, 0);
+        }
+        thread::sleep(Duration::from_millis(220));
+        let after_fg = INPUT_GATE_REHOOK_COUNT.load(Ordering::Relaxed);
+        assert_eq!(
+            after_fg,
+            after_idle + 2,
+            "expected leading + trailing foreground re-hooks (idle={after_idle}, after_fg={after_fg})"
+        );
+
+        // Dropping the guard must kill timers, unhook WinEvent + LL hooks, clear tid, and join cleanly.
+        drop(guard);
+        assert_eq!(
+            INPUT_GATE_TID.load(Ordering::SeqCst),
+            0,
+            "input gate thread id should be cleared on clean teardown"
+        );
     }
 }

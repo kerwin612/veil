@@ -47,6 +47,12 @@ pub enum PhysicalKeyEvent {
 /// Dropping the guard cleanly uninstalls hooks and joins the hook thread.
 pub trait InputGateGuard: Send + Sync {
     fn is_active(&self) -> bool;
+
+    /// Passive, zero-churn liveness check invoked on the daemon's existing 1 Hz tick while
+    /// locked. Implementations running on LIFO hook chains (Windows) may detect input
+    /// starvation without background polling and trigger a single demand-driven re-hook only
+    /// when OS input bypassed Veil's hooks.
+    fn ensure_healthy(&self) {}
 }
 
 /// RAII guard for a temporary OS virtual display created during Ghost Lock (macOS).

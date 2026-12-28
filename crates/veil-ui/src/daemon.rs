@@ -10,8 +10,8 @@ use crate::design::{
     with_alpha,
 };
 use crate::manager::{
-    LockMonitorTarget, ManagerAction, ManagerFormState, ManagerTab, ManagerViewData, ScopeField,
-    manager_scroll_id, render_manager,
+    LockMonitorTarget, LockScreenSubTab, ManagerAction, ManagerFormState, ManagerTab,
+    ManagerViewData, ScopeField, manager_scroll_id, render_manager,
 };
 use crate::overlay::{
     ActorRuntimeState, GeometryCollector, OverlayCanvasProgram, OverlayRuntimeState,
@@ -1405,7 +1405,7 @@ impl VeilDaemon {
                     .push(space().width(Length::Fill))
                     .push(
                         button(
-                            text("Capture Shot")
+                            text("Capture")
                                 .size(12)
                                 .font(FONT_SEMIBOLD)
                                 .color(pal.on_accent())
@@ -1831,6 +1831,23 @@ impl VeilDaemon {
                     iced::widget::scrollable::RelativeOffset::START,
                 )
             }
+            ManagerAction::SelectLockSubTab(sub) => {
+                self.manager_form.lock_sub_tab = sub;
+                self.manager_form.notice = None;
+                operation::snap_to(
+                    manager_scroll_id(),
+                    iced::widget::scrollable::RelativeOffset::START,
+                )
+            }
+            ManagerAction::OpenLockSecurity => {
+                self.manager_form.tab = ManagerTab::LockScreen;
+                self.manager_form.lock_sub_tab = LockScreenSubTab::Security;
+                self.manager_form.notice = None;
+                operation::snap_to(
+                    manager_scroll_id(),
+                    iced::widget::scrollable::RelativeOffset::START,
+                )
+            }
             ManagerAction::SetLockOpacity(val) => {
                 self.config.display.opacity = val.clamp(0.60, 1.0);
                 let _ = self.config.save(&self.config_path);
@@ -1871,20 +1888,41 @@ impl VeilDaemon {
                 self.manager_form.notice = Some((msg, false));
                 Task::none()
             }
-            ManagerAction::SaveLockBehavior => {
+            ManagerAction::SaveHeadline => {
                 self.config.general.headline = self.manager_form.headline_input.trim().into();
-                let mins: u64 = self
-                    .manager_form
-                    .idle_mins_input
-                    .trim()
-                    .parse()
-                    .unwrap_or(self.config.general.idle_auto_lock_secs / 60);
+                self.manager_form.headline_input = self.config.general.headline.clone();
+                let _ = self.config.save(&self.config_path);
+                self.manager_form.notice = Some(("Saved Lock Screen headline".into(), false));
+                Task::none()
+            }
+            ManagerAction::SaveIdleAutoLock => {
+                let trimmed = self.manager_form.idle_mins_input.trim();
+                let mins = match trimmed.parse::<u64>() {
+                    Ok(v) => v.min(1_440),
+                    Err(_) => {
+                        self.manager_form.notice = Some((
+                            "Enter a whole number of minutes (0 to disable).".into(),
+                            true,
+                        ));
+                        return Task::none();
+                    }
+                };
                 self.config.general.idle_auto_lock_secs = mins.saturating_mul(60);
                 self.manager_form.idle_mins_input = mins.to_string();
                 self.last_unlocked_at = Instant::now();
                 let _ = self.config.save(&self.config_path);
-                self.manager_form.notice =
-                    Some(("Saved Lock Screen headline & idle policy".into(), false));
+                let msg = if mins == 0 {
+                    if self.supports_security_lock() {
+                        "Idle Auto-Lock disabled".into()
+                    } else {
+                        "Idle Auto-Display disabled".into()
+                    }
+                } else if self.supports_security_lock() {
+                    format!("Idle Auto-Lock saved: locks after {mins} min without input")
+                } else {
+                    format!("Idle Auto-Display saved: opens after {mins} min without input")
+                };
+                self.manager_form.notice = Some((msg, false));
                 Task::none()
             }
             ManagerAction::SetScreenCareMode(mode) => {
@@ -1978,12 +2016,12 @@ impl VeilDaemon {
                         Some((format!("Disabled Lock Overlay `{overlay_id}`"), false));
                 } else {
                     self.config.surfaces.lock_overlays.push(overlay_id.clone());
-                    self.manager_form.notice = Some((
-                        format!(
-                            "Enabled Lock Overlay `{overlay_id}` (100% invisible to Remote Desktop)"
-                        ),
-                        false,
-                    ));
+                    let msg = if self.supports_security_lock() {
+                        format!("Enabled Lock Overlay `{overlay_id}` (invisible to Remote Desktop)")
+                    } else {
+                        format!("Enabled Display Overlay `{overlay_id}`")
+                    };
+                    self.manager_form.notice = Some((msg, false));
                 }
                 let _ = self.config.save(&self.config_path);
                 self.hub
@@ -2596,10 +2634,6 @@ impl VeilDaemon {
             }
             ManagerAction::ToggleShareWatermark(enabled) => {
                 self.manager_form.share_watermark = enabled;
-                Task::none()
-            }
-            ManagerAction::ToggleShareOptions => {
-                self.manager_form.share_options_open = !self.manager_form.share_options_open;
                 Task::none()
             }
             ManagerAction::OpenScreenshotsDir => {
@@ -4036,6 +4070,9 @@ impl VeilDaemon {
         }
 
         if self.locked {
+            if let Some(gate) = self.input_gate.as_ref() {
+                gate.ensure_healthy();
+            }
             let now_inst = Instant::now();
             let cur_attention = self.hub.status().attention_count;
             if self.config.display.wake_on_agent_attention
@@ -4736,7 +4773,8 @@ impl VeilDaemon {
 
         if self.config.security.password_hash.is_none() {
             warn!("refusing to lock: no password configured yet");
-            self.manager_form.tab = ManagerTab::Settings;
+            self.manager_form.tab = ManagerTab::LockScreen;
+            self.manager_form.lock_sub_tab = LockScreenSubTab::Security;
             self.manager_form.notice = Some((
                 "Cannot lock yet: set a lock password below first (or run `veil passwd`).".into(),
                 true,
@@ -4746,7 +4784,7 @@ impl VeilDaemon {
                 source: "security".into(),
                 level: LogLevel::Warn,
                 message:
-                    "Cannot lock: no password configured. Set one in Settings or `veil passwd`."
+                    "Cannot lock: no password configured. Set one in Lock Screen → Security & Behavior or `veil passwd`."
                         .into(),
             });
             return self.open_manager_window();
