@@ -4,6 +4,25 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-28
+
+### Fixed
+- **Windows Input Gate Hook-Chain Hijack & Plaintext Keystroke Leak (`crates/veil-platform/src/windows_impl.rs`, `traits.rs`, `crates/veil-ui/src/daemon.rs`)**:
+  - Fixed a Windows OS LIFO `WH_KEYBOARD_LL` race where remote desktop clients (`mstsc.exe`, Parsec, Moonlight, RustDesk), VM consoles (VMware, VirtualBox, Hyper-V), keyboard remappers, or games re-registering their low-level keyboard hook after Veil engages Lock Screen (e.g. when Control Center closes and hands focus back) could jump ahead of Veil in the hook chain, causing unlock lockout and leaking physical keystrokes into the remote session.
+  - Added a **zero-idle-churn** three-layer Windows input-gate defense: (1) pure event-driven `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` with 250ms burst cooldown + 120ms self-cancelling trailing follow-up timer, (2) a single self-cancelling 200ms post-lock settle re-hook, and (3) passive zero-cost starvation recovery (`InputGateGuard::ensure_healthy`) comparing `GetLastInputInfo().dwTime` against Veil's hook timestamps to detect silent hijacks or `LowLevelHooksTimeout` evictions without any periodic polling timer.
+  - All re-hooks swap atomically (`install new -> unhook old`) for zero coverage gaps, zero duplicate keystrokes, and clean resource teardown on unlock.
+- **Control Center Save Actions & Cross-Platform Copy Bugs (`crates/veil-ui/src/manager.rs`, `daemon.rs`)**:
+  - Split `SaveLockBehavior` into independent `SaveHeadline` and `SaveIdleAutoLock` actions (with explicit numeric validation on Idle Auto-Lock instead of silently reverting).
+  - Replaced hardcoded `"Windows display & DWM"` wording in Screen Care and `"invisible to Remote Desktop"` overlay toasts with platform-accurate copy for macOS and Linux.
+
+### Changed
+- **Holistic Control Center Information Architecture Overhaul (`crates/veil-ui/src/manager.rs`, `daemon.rs`)**:
+  - Consolidated the sidebar into two clear groups (**Workspace**: Overview, Lock Screen / Ambient Display, Panels, Plugins; **System**: Settings, Activity Log) and removed the orphaned top-level `Appearance` tab.
+  - Unified 100% of Lock Screen configuration inside **Lock Screen** with two balanced sub-tabs: **Layout & Visuals** (Preview/Capture, Display Content, Style & Overlays) and **Security & Behavior** (Unlock Password, Lock Triggers & Protection, Screen Care & Display Wake).
+  - Reordered **Panels** to put Content & Modules first (matching Lock Screen), split the monolithic 12-row settings card into focused cards (`Placement & Visibility`, `Interaction & Shortcut`), and added progressive disclosure so `Bring to Front On` and `Return Delay` only appear when applicable.
+  - Scoped **Settings** strictly to app-wide preferences: **Appearance & Clock** (Themes + Show Live Seconds), **Startup & Power**, **Global Shortcuts**, **Screenshots & Export** (rescuing global Share Card Frame & Watermark controls from Lock Screen so they govern both Lock and Panel captures), and **Configuration File**.
+  - Cleaned up Overview (moved `Load Demo Data` out of the header into the empty Telemetry state) and scrubbed internal developer jargon (`Microkernel`, `Base Z-Order Layer`, `Live Glass Opacity`, `EPHEMERAL`, `Shot Options`, `std/agents`, `0 GPU`) plus 360 lines of dead code.
+
 ## [0.9.7] - 2026-12-28
 
 ### Added
