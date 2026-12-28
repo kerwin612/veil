@@ -60,7 +60,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK,
     HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsWindowVisible, KBDLLHOOKSTRUCT,
     LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SetLayeredWindowAttributes, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
     SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
     WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
@@ -424,7 +424,7 @@ impl PlatformBackend for WindowsBackend {
         height: u32,
     ) -> Result<(), PlatformError> {
         let hwnd = extract_hwnd(handle)?;
-        unsafe {
+        let ok = unsafe {
             SetWindowPos(
                 hwnd,
                 HWND_TOP,
@@ -432,8 +432,15 @@ impl PlatformBackend for WindowsBackend {
                 y,
                 width as i32,
                 height as i32,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | 4,
-            );
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            )
+        };
+        if ok == 0 {
+            let code = unsafe { GetLastError() };
+            return Err(PlatformError::OsError {
+                api: "SetWindowPos",
+                code,
+            });
         }
         Ok(())
     }

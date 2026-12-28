@@ -294,6 +294,12 @@ pub trait PlatformBackend: Send + Sync {
         policy: SurfaceWindowPolicy,
     ) -> Result<(), PlatformError>;
 
+    /// Move and resize a native surface window using **physical screen pixels**
+    /// (as opposed to `get_window_bounds`, which returns logical coordinates).
+    ///
+    /// Used on Windows to snap full-screen Lock windows onto exact physical
+    /// monitor bounds across mixed-DPI or portrait secondary monitors without
+    /// altering Z-order. Non-Windows backends default to a no-op.
     fn set_window_bounds(
         &self,
         _handle: RawWindowHandle,

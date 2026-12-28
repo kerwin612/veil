@@ -793,6 +793,8 @@ impl VeilDaemon {
                 self.sync_unlocked_surfaces()
             }
             Message::SetPreviewRole(id, is_primary, monitor_name) => {
+                let target_size =
+                    preview_dimensions_for_monitors(&self.monitors, is_primary, &monitor_name);
                 if let Some(WindowRole::LockPreview {
                     is_primary: slot,
                     monitor_name: name_slot,
@@ -800,6 +802,7 @@ impl VeilDaemon {
                 {
                     *slot = is_primary;
                     *name_slot = monitor_name;
+                    return window::resize(id, Size::new(target_size.0, target_size.1));
                 }
                 Task::none()
             }
@@ -998,15 +1001,29 @@ impl VeilDaemon {
             Message::WindowOpened(id) => {
                 let backend = Arc::clone(&self.backend);
                 match self.windows.get(&id).cloned() {
-                    Some(WindowRole::Surface { policy, .. }) => {
-                        let is_macos_lock =
-                            cfg!(target_os = "macos") && policy.surface == SurfaceKind::Lock;
+                    Some(WindowRole::Surface {
+                        policy, monitor, ..
+                    }) => {
+                        let is_lock = policy.surface == SurfaceKind::Lock;
+                        let is_macos_lock = cfg!(target_os = "macos") && is_lock;
                         let cfg_task = window::run(id, move |win| {
-                            if let Ok(handle) = win.window_handle()
-                                && let Err(err) =
+                            if let Ok(handle) = win.window_handle() {
+                                if let Err(err) =
                                     backend.configure_surface_window(handle.as_raw(), policy)
-                            {
-                                warn!(%err, ?policy, "failed to configure surface window");
+                                {
+                                    warn!(%err, ?policy, "failed to configure surface window");
+                                }
+                                if is_lock
+                                    && let Err(err) = backend.set_window_bounds(
+                                        handle.as_raw(),
+                                        monitor.x,
+                                        monitor.y,
+                                        monitor.width,
+                                        monitor.height,
+                                    )
+                                {
+                                    warn!(?err, "failed to enforce physical lock window bounds");
+                                }
                             }
                             Message::WindowConfigured(id)
                         });
@@ -1171,14 +1188,8 @@ impl VeilDaemon {
                         .get(&(SurfaceKind::Lock, true))
                         .expect("primary lock layout")
                 };
-                let (preview_w, preview_h) = self
-                    .monitors
-                    .iter()
-                    .find(|m| {
-                        (!is_primary && m.name == *monitor_name) || (is_primary && m.is_primary)
-                    })
-                    .map(preview_dimensions)
-                    .unwrap_or((1220.0, 760.0));
+                let (preview_w, preview_h) =
+                    preview_dimensions_for_monitors(&self.monitors, is_primary, monitor_name);
                 let ctx = ViewContext {
                     surface: SurfaceKind::Lock,
                     snapshot: &self.snapshot,
@@ -3279,6 +3290,9 @@ impl VeilDaemon {
                 })
         });
 
+        let (w, h) = preview_dimensions_for_monitors(&self.monitors, is_primary, &monitor_name);
+        let target_size = Size::new(w, h);
+
         for (&id, role) in &mut self.windows {
             if let WindowRole::LockPreview {
                 is_primary: slot,
@@ -3287,12 +3301,12 @@ impl VeilDaemon {
             {
                 *slot = is_primary;
                 *name_slot = monitor_name;
-                return window::gain_focus(id);
+                return Task::batch([window::resize(id, target_size), window::gain_focus(id)]);
             }
         }
         let settings = window::Settings {
-            size: Size::new(1240.0, 760.0),
-            min_size: Some(Size::new(900.0, 560.0)),
+            size: target_size,
+            min_size: Some(PREVIEW_MIN_SIZE),
             position: window::Position::Centered,
             decorations: true,
             transparent: false,
@@ -3324,14 +3338,13 @@ impl VeilDaemon {
 
         for monitor in monitors {
             let logical = logical_monitor_rect(&monitor);
-            let w = (logical.width as f32 * 0.82).clamp(720.0, 1440.0);
-            let h = (logical.height as f32 * 0.82).clamp(480.0, 900.0);
+            let (w, h) = preview_dimensions(&monitor);
             let x = logical.x as f32 + (logical.width as f32 - w) * 0.5;
             let y = logical.y as f32 + (logical.height as f32 - h) * 0.5;
 
             let settings = window::Settings {
                 size: Size::new(w, h),
-                min_size: Some(Size::new(900.0, 560.0)),
+                min_size: Some(PREVIEW_MIN_SIZE),
                 position: window::Position::Specific(Point::new(x, y)),
                 decorations: true,
                 transparent: false,
@@ -3527,6 +3540,7 @@ impl VeilDaemon {
                     .iter_mut()
                     .find(|(_, r)| matches!(r, WindowRole::LockPreview { .. }))
                 {
+                    let mut switched_monitor = false;
                     if override_style.is_some() || monitor_override.is_some() {
                         *is_primary = want_primary;
                         if let Some(name) = monitor_override.clone() {
@@ -3537,8 +3551,11 @@ impl VeilDaemon {
                         {
                             *monitor_name = primary_m.name.clone();
                         }
+                        switched_monitor = true;
                     }
-                    let actual_slug = if *is_primary {
+                    let target_primary = *is_primary;
+                    let target_name = monitor_name.clone();
+                    let actual_slug = if target_primary {
                         "lock-primary"
                     } else {
                         "lock-secondary"
@@ -3554,13 +3571,22 @@ impl VeilDaemon {
                         expected_revision,
                         rendered_at,
                     });
-                    return self.schedule_window_capture(
+                    let cap_task = self.schedule_window_capture(
                         id,
                         actual_slug.into(),
                         job_id,
-                        160,
+                        if switched_monitor { 240 } else { 160 },
                         false,
                     );
+                    if switched_monitor {
+                        let (w, h) = preview_dimensions_for_monitors(
+                            &self.monitors,
+                            target_primary,
+                            &target_name,
+                        );
+                        return Task::batch([window::resize(id, Size::new(w, h)), cap_task]);
+                    }
+                    return cap_task;
                 }
 
                 // Open Safe Lock Preview first, then auto-capture cleanly after fresh GPU frame.
@@ -4303,9 +4329,10 @@ impl VeilDaemon {
     }
 
     fn open_lock_window(&mut self, monitor: MonitorRect, mode: LockMode) -> Task<Message> {
+        let logical = logical_monitor_rect(&monitor);
         let settings = window::Settings {
-            size: Size::new(monitor.width as f32, monitor.height as f32),
-            position: window::Position::Specific(Point::new(monitor.x as f32, monitor.y as f32)),
+            size: Size::new(logical.width as f32, logical.height as f32),
+            position: window::Position::Specific(Point::new(logical.x as f32, logical.y as f32)),
             decorations: false,
             transparent: !cfg!(target_os = "macos"),
             resizable: false,
@@ -4322,26 +4349,11 @@ impl VeilDaemon {
             WindowRole::Surface {
                 surface: SurfaceKind::Lock,
                 instance_id: None,
-                monitor: monitor.clone(),
+                monitor,
                 policy: SurfaceWindowPolicy::lock(mode),
             },
         );
-        let backend = Arc::clone(&self.backend);
         let mut tasks = vec![task.map(Message::WindowOpened)];
-        tasks.push(window::run(id, move |win| {
-            if let Ok(handle) = win.window_handle() {
-                if let Err(err) = backend.set_window_bounds(
-                    handle.as_raw(),
-                    monitor.x,
-                    monitor.y,
-                    monitor.width,
-                    monitor.height,
-                ) {
-                    warn!(?err, "failed to enforce physical lock window bounds");
-                }
-            }
-            Message::Noop
-        }));
         // On Linux Wayland (no bottom-layer / X11 EWMH full-screen hints), request native
         // compositor Fullscreen so the Lock surface covers GNOME top bar and Ubuntu Dock.
         if cfg!(target_os = "linux") && !self.snapshot.status.capabilities.panel_bottom_layer {
@@ -5404,8 +5416,13 @@ impl VeilDaemon {
                         ("panel", monitor.name.clone(), 390.0, 320.0)
                     }
                 }
-                WindowRole::LockPreview { monitor_name, .. } => {
-                    ("lock", format!("preview:{monitor_name}"), 1240.0, 760.0)
+                WindowRole::LockPreview {
+                    is_primary,
+                    monitor_name,
+                } => {
+                    let (vw, vh) =
+                        preview_dimensions_for_monitors(&self.monitors, *is_primary, monitor_name);
+                    ("lock", format!("preview:{monitor_name}"), vw, vh)
                 }
                 _ => continue,
             };
@@ -5680,15 +5697,35 @@ const DEMO_WIDGET_IDS: &[&str] = &["gpu-vram", "tokens"];
 const DEMO_CHANNEL_NS: &str = "agent-radar";
 const DEMO_CHANNEL_KEY: &str = "demo_status";
 
+const PREVIEW_MIN_SIZE: Size = Size::new(320.0, 240.0);
+const PREVIEW_FALLBACK_SIZE: (f32, f32) = (1220.0, 760.0);
+
 fn preview_dimensions(m: &MonitorRect) -> (f32, f32) {
     let logical = logical_monitor_rect(m);
     let scale = 0.82_f32
         .min(1440.0 / logical.width.max(1) as f32)
         .min(900.0 / logical.height.max(1) as f32);
     (
-        (logical.width as f32 * scale).clamp(320.0, 1440.0),
-        (logical.height as f32 * scale).clamp(240.0, 900.0),
+        (logical.width as f32 * scale).clamp(PREVIEW_MIN_SIZE.width, 1440.0),
+        (logical.height as f32 * scale).clamp(PREVIEW_MIN_SIZE.height, 900.0),
     )
+}
+
+fn preview_dimensions_for_monitors(
+    monitors: &[MonitorRect],
+    is_primary: bool,
+    monitor_name: &str,
+) -> (f32, f32) {
+    monitors
+        .iter()
+        .find(|m| (!is_primary && m.name == monitor_name) || (is_primary && m.is_primary))
+        .or_else(|| {
+            (!is_primary)
+                .then(|| monitors.iter().find(|m| !m.is_primary))
+                .flatten()
+        })
+        .map(preview_dimensions)
+        .unwrap_or(PREVIEW_FALLBACK_SIZE)
 }
 
 fn logical_monitor_rect(m: &MonitorRect) -> MonitorRect {
@@ -6172,6 +6209,49 @@ mod tests {
         });
         assert!(ultrawide.0 <= 1440.0 && ultrawide.1 <= 900.0);
         assert!((ultrawide.0 / ultrawide.1 - 5120.0 / 2160.0).abs() < 0.0001);
+
+        // Portrait preview width stays well above PREVIEW_MIN_SIZE so window min_size never stretches it.
+        assert!(portrait.0 >= PREVIEW_MIN_SIZE.width && portrait.1 >= PREVIEW_MIN_SIZE.height);
+
+        // Lookup by explicit name, primary flag, and generic "SECONDARY" fallback all pick the right aspect ratio.
+        let monitors = vec![
+            MonitorRect {
+                index: 0,
+                name: "DISPLAY1".into(),
+                x: 0,
+                y: 0,
+                width: 2880,
+                height: 1800,
+                is_primary: true,
+                scale_factor: 2.0,
+            },
+            MonitorRect {
+                index: 1,
+                name: "DISPLAY2".into(),
+                x: -1440,
+                y: -480,
+                width: 1440,
+                height: 2560,
+                is_primary: false,
+                scale_factor: 1.0,
+            },
+        ];
+        assert_eq!(
+            preview_dimensions_for_monitors(&monitors, true, "DISPLAY1"),
+            (1180.8, 738.0)
+        );
+        assert_eq!(
+            preview_dimensions_for_monitors(&monitors, false, "DISPLAY2"),
+            (506.25, 900.0)
+        );
+        assert_eq!(
+            preview_dimensions_for_monitors(&monitors, false, "SECONDARY"),
+            (506.25, 900.0)
+        );
+        assert_eq!(
+            preview_dimensions_for_monitors(&monitors[..1], false, "SECONDARY"),
+            PREVIEW_FALLBACK_SIZE
+        );
     }
 
     struct MockAutostartBackend {

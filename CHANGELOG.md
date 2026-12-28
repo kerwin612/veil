@@ -5,7 +5,9 @@ All notable changes to **Veil** will be documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- **Portrait / Vertical Monitor Safe Preview**: use one shared scale factor for both width and height when sizing Lock Preview, preserving the physical monitor aspect ratio instead of clamping portrait monitors into a landscape frame. Capture dimensions and unit tests now cover portrait, standard landscape, and ultrawide displays.
+- **Portrait / Vertical Monitor Safe Preview & Physical Lock Bounds (#25)**:
+  - Use one shared scale factor for both width and height when sizing Lock Preview windows, viewports, and geometry snapshots, preserving the physical monitor aspect ratio (and allowing portrait widths down to `320×240`) instead of clamping portrait monitors into a landscape frame.
+  - Enforce exact physical Win32 lock-window bounds via `SetWindowPos(..., SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW)` after surface configuration in `WindowOpened` while keeping `iced::window::Settings` in logical coordinates so Retina/HiDPI macOS and mixed-DPI Windows displays both size accurately.
 
 ## [0.9.5] - 2026-12-25
 
