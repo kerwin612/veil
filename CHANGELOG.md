@@ -4,6 +4,23 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-28
+
+### Added
+- **Platform-Level Orientation Safeguards for Custom & Plugin Lock Layouts (`crates/veil-ui/src/view.rs`, `daemon.rs`)**:
+  - Decoupled live display orientation & resolution adaptation completely from remote desktop — local monitor rotations, hot-plugs, and cross-orientation RDP sessions all reconcile Lock surfaces and open Panels uniformly across Windows, macOS, and Linux.
+  - Added kernel-level safety guarantees for arbitrary custom / plugin Lock layouts (`busy-coder`, `away-notice`, `cyber-stage`, and user/AI-authored TOML):
+    - **Pinned Unlock HUD**: always extracts `SlotUnlockHud` from the custom body, clips the body inside a bounded `Length::Fill` stage, and pins the kernel Unlock HUD at the bottom so oversized or rotated custom layouts can never push the unlock bar off-screen.
+    - **Automatic Portrait / Narrow Row Reflow**: structural multi-pane horizontal `Row` containers (e.g. 58/42 split dashboards or clock+meta headers) automatically reflow into vertical full-width `Column`s on portrait or narrow (`< 780px`) viewports while preserving lightweight inline micro-rows.
+    - **Viewport-Safe Fixed Dimensions, Padding & Clock Scaling**: clamps oversized `Fixed` widths/heights (`PixelCanvas`, `Sparkline`, fixed-width columns like `780px`), shrinks outer padding, and scales `SlotClock` smoothly so narrow/portrait screens never clip.
+    - **Responsive Status Bar & Unlock HUD**: automatically switches `SlotStatusBar` (`< 920px`) and `SlotUnlockHud` (`< 760px`) into clean 2-line compact layouts on portrait screens, and clips every BentoGrid tile to prevent overflow bleed.
+
+### Changed
+- **Control Center Information Architecture & Settings Overhaul (`crates/veil-ui/src/manager.rs`, `daemon.rs`)**:
+  - Replaced internal `"Surfaces"` jargon and nested sub-tabs with clear top-level sidebar destinations: **Overview**, **Lock Screen** (or **Ambient Display** on Linux), **Panels**, **Appearance**, **Plugins**, **Settings**, and **Activity Log**.
+  - Replaced the mismatched `"Security & Hotkeys"` / `"Security, Startup & Hotkeys"` tab with **Settings**, cleanly organized into four cohesive sections: **Unlock Password**, **Lock Protection & Automation** (reuniting *Idle Auto-Lock* right below Unlock Password alongside Watchdog, Ctrl+Alt+Del, Windows RDP Policy, and OS Permissions), **Startup & Power** (reuniting *Keep Workstation Awake* and *Allow OS Hardware Display Sleep*), and **Global Shortcuts**.
+  - Focused **Lock Screen** strictly on per-display layouts/modules, spatial overlays, headline & opacity, and Screen Care / OLED protection.
+
 ## [0.9.6] - 2026-12-28
 
 ### Added
