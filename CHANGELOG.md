@@ -4,6 +4,8 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.6] - 2026-12-28
+
 ### Added
 - **Windows Remote Desktop (RDP) Native Ghost Session Yielding (`crates/veil-platform`, `crates/veil-core`, `crates/veil-ui`, `crates/veil`)**:
   - Added an authoritative Win32 WTS session classifier (`WTSQuerySessionInformationW` + `SM_REMOTESESSION`) and an event-driven `WTSRegisterSessionNotification` (`WM_WTSSESSION_CHANGE`) listener that distinguishes `Console`, `RemoteDesktop`, and `Disconnected` states in real time.
