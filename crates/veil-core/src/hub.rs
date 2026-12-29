@@ -476,6 +476,10 @@ impl StateHub {
         self.inner.read().expect("hub lock").locked
     }
 
+    pub fn is_rdp_lock_suspended(&self) -> bool {
+        self.inner.read().expect("hub lock").rdp_lock_suspended
+    }
+
     // ---- Well-known semantic channels (`std/agents`, `std/widgets`, `std/logs`) ----
 
     pub fn upsert_agent(&self, mut report: AgentReport) {

@@ -4837,16 +4837,24 @@ impl VeilDaemon {
                         level: LogLevel::Info,
                         message: "Windows RDP session active — physical display is locked by Windows; Ghost Lock is armed and will engage automatically on physical console return".into(),
                     });
+                    self.manager_form.tab = ManagerTab::Overview;
                     self.manager_form.notice = Some((
                         "Windows RDP active — Ghost Lock armed for physical console return (physical screen is locked by Windows).".into(),
                         false,
                     ));
                     self.refresh_cached_state();
+                    // When invoked interactively inside an active RDP desktop (e.g. from the
+                    // system tray or hotkey), surface Control Center on Overview so the user
+                    // gets immediate visible confirmation instead of silent inaction.
+                    if session == DesktopSessionKind::RemoteDesktop {
+                        return self.open_manager_window();
+                    }
                     return Task::none();
                 }
                 RdpSessionPolicy::Unlock if session == DesktopSessionKind::RemoteDesktop => {
+                    self.manager_form.tab = ManagerTab::Overview;
                     self.manager_form.notice = Some((
-                        "Windows RDP session active — Ghost Lock skipped (rdp_session_policy = unlock); use Strict mode to lock over RDP.".into(),
+                        "Windows RDP session active — Ghost Lock skipped (policy = Auto-Unlock). Change RDP policy in Lock Screen → Security & Behavior to lock over RDP.".into(),
                         false,
                     ));
                     self.hub.push_log(LogEntry {
@@ -4856,7 +4864,7 @@ impl VeilDaemon {
                         message: "Skipped Ghost Lock while Windows RDP session is active (policy = unlock)".into(),
                     });
                     self.refresh_cached_state();
-                    return Task::none();
+                    return self.open_manager_window();
                 }
                 _ => {}
             }
@@ -5306,10 +5314,17 @@ impl VeilDaemon {
         self.remote_unlock_input.clear();
         self.remote_unlock_show_password = false;
         self.remote_unlock_is_error = false;
+        let rdp_armed_only = !self.locked && self.rdp_suspended_lock.is_some();
         let prompt_msg = match intent {
+            UnlockIntent::UnlockOnly if rdp_armed_only => {
+                "Ghost Lock is armed for physical console return — enter your password to disarm."
+            }
             UnlockIntent::UnlockOnly => "Enter your password to unlock this workspace.",
             UnlockIntent::OpenManager => {
                 "Screen is locked — enter your password to unlock and open Control Center."
+            }
+            UnlockIntent::Quit if rdp_armed_only => {
+                "Ghost Lock is armed — enter your password to disarm and quit Veil."
             }
             UnlockIntent::Quit => {
                 "Cannot quit while locked — enter your password to unlock and quit Veil."

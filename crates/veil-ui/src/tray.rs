@@ -98,6 +98,7 @@ fn escape_menu_label(label: &str) -> String {
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 fn build_tray_menu(
     locked: bool,
+    rdp_lock_suspended: bool,
     panels: &[PanelMenuSnapshot],
     permissions_missing: bool,
 ) -> (Menu, TrayMenuIds, String) {
@@ -141,23 +142,53 @@ fn build_tray_menu(
         None
     };
 
+    let (unlock_now, lock_ghost_id) = if rdp_lock_suspended {
+        let status_item = MenuItem::new(
+            "[RDP YIELDED] Ghost Lock Armed (Re-locks on Console)",
+            false,
+            None,
+        );
+        let item_disarm = MenuItem::new(escape_menu_label("Unlock & Disarm Lock..."), true, None);
+        let disarm_id = item_disarm.id().clone();
+        let _ = menu.append(&status_item);
+        let _ = menu.append(&item_disarm);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        (Some(disarm_id), None)
+    } else {
+        (None, None)
+    };
+
     let item_open_manager = MenuItem::new("Open Veil Control Center", true, None);
     let item_preview_lock = MenuItem::new("Safe Preview Lock Screen", true, None);
-    let lock_label = if permissions_missing {
-        "Lock Screen · Setup Needed"
-    } else {
-        "Lock Screen"
-    };
-    let item_lock_ghost = MenuItem::new(lock_label, true, None);
     let _ = menu.append(&item_open_manager);
     let _ = menu.append(&item_preview_lock);
     let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&item_lock_ghost);
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let lock_ghost_id = Some(item_lock_ghost.id().clone());
+
+    let lock_ghost_id = if rdp_lock_suspended {
+        lock_ghost_id
+    } else {
+        let lock_label = if permissions_missing {
+            "Lock Screen · Setup Needed"
+        } else {
+            "Lock Screen"
+        };
+        let item_lock_ghost = MenuItem::new(lock_label, true, None);
+        let id = item_lock_ghost.id().clone();
+        let _ = menu.append(&item_lock_ghost);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        Some(id)
+    };
     let item_toggle_awake = MenuItem::new("Toggle Keep Awake", true, None);
     let item_reload = MenuItem::new(escape_menu_label("Reload Config & Theme"), true, None);
-    let item_quit = MenuItem::new("Quit Veil", true, None);
+    let item_quit = MenuItem::new(
+        if rdp_lock_suspended {
+            "Quit Veil (Unlock First)"
+        } else {
+            "Quit Veil"
+        },
+        true,
+        None,
+    );
 
     let mut panel_toggles = Vec::new();
     let mut toggle_all_panels = None;
@@ -209,7 +240,7 @@ fn build_tray_menu(
 
     let ids = TrayMenuIds {
         setup_permissions,
-        unlock_now: None,
+        unlock_now,
         open_manager: item_open_manager.id().clone(),
         preview_lock: Some(item_preview_lock.id().clone()),
         lock_ghost: lock_ghost_id,
@@ -220,10 +251,18 @@ fn build_tray_menu(
         reload: Some(item_reload.id().clone()),
         quit: item_quit.id().clone(),
     };
-    #[cfg(target_os = "macos")]
-    let tooltip = "Veil · Click for Menu".to_string();
-    #[cfg(not(target_os = "macos"))]
-    let tooltip = "Veil · Left-click for Control Center · Right-click for Menu".to_string();
+    let tooltip = if rdp_lock_suspended {
+        "Veil · Ghost Lock Armed (RDP Yielded · Re-locks on Console)".to_string()
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            "Veil · Click for Menu".to_string()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            "Veil · Left-click for Control Center · Right-click for Menu".to_string()
+        }
+    };
     (menu, ids, tooltip)
 }
 
@@ -340,7 +379,7 @@ impl MainThreadTrayHost {
         let last_lock_mode = initial_status.lock_mode;
         let last_panels = snapshot_panels(&hub.list_panels());
         let (initial_menu, ids, initial_tooltip) =
-            build_tray_menu(last_locked, &last_panels, permissions_missing);
+            build_tray_menu(last_locked, false, &last_panels, permissions_missing);
 
         let icon = build_shield_icon(last_locked);
         let tray = match TrayIconBuilder::new()
@@ -404,6 +443,7 @@ impl MainThreadTrayHost {
             self.last_permissions_missing = permissions_missing;
             let (next_menu, next_ids, next_tooltip) = build_tray_menu(
                 self.last_locked,
+                false,
                 &self.last_panels,
                 self.last_permissions_missing,
             );
@@ -504,13 +544,14 @@ impl MainThreadTrayHost {
 fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_mode: LockMode) {
     let initial_status = hub.status();
     let mut last_locked = initial_status.locked;
+    let mut last_rdp_suspended = initial_status.rdp_lock_suspended;
     let mut last_lock_mode = initial_status.lock_mode;
     let mut last_panels = snapshot_panels(&hub.list_panels());
     let mut current_hotkeys = initial_hotkeys;
     let (initial_menu, mut ids, initial_tooltip) =
-        build_tray_menu(last_locked, &last_panels, false);
+        build_tray_menu(last_locked, last_rdp_suspended, &last_panels, false);
 
-    let icon = build_shield_icon(last_locked);
+    let icon = build_shield_icon(last_locked || last_rdp_suspended);
     let tray: Option<TrayIcon> = match TrayIconBuilder::new()
         .with_menu(Box::new(initial_menu))
         .with_menu_on_left_click(false)
@@ -565,7 +606,7 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
                     state_sync_needed = true;
                 }
                 Ok(HubEvent::ShutdownRequested) => {
-                    if !hub.is_locked() {
+                    if !hub.is_locked() && !hub.is_rdp_lock_suspended() {
                         return;
                     }
                 }
@@ -579,7 +620,9 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
                     state_sync_needed = true;
                 }
                 Ok(HubEvent::SnapshotChanged { .. }) => {
-                    if hub.is_locked() != last_locked {
+                    if hub.is_locked() != last_locked
+                        || hub.is_rdp_lock_suspended() != last_rdp_suspended
+                    {
                         state_sync_needed = true;
                     }
                 }
@@ -602,21 +645,25 @@ fn run_windows_tray_thread(hub: StateHub, initial_hotkeys: TrayHotkeys, default_
                 .map(|p| (&p.id, &p.hotkey))
                 .ne(last_panels.iter().map(|p| (&p.id, &p.hotkey)));
             if cur_status.locked != last_locked
+                || cur_status.rdp_lock_suspended != last_rdp_suspended
                 || cur_status.lock_mode != last_lock_mode
                 || cur_panels != last_panels
             {
-                let locked_changed = cur_status.locked != last_locked;
+                let prev_badge = last_locked || last_rdp_suspended;
+                let next_badge = cur_status.locked || cur_status.rdp_lock_suspended;
+                let icon_changed = prev_badge != next_badge;
                 last_locked = cur_status.locked;
+                last_rdp_suspended = cur_status.rdp_lock_suspended;
                 last_lock_mode = cur_status.lock_mode;
                 last_panels = cur_panels;
                 let (next_menu, next_ids, next_tooltip) =
-                    build_tray_menu(last_locked, &last_panels, false);
+                    build_tray_menu(last_locked, last_rdp_suspended, &last_panels, false);
                 ids = next_ids;
                 if let Some(t) = tray.as_ref() {
                     t.set_menu(Some(Box::new(next_menu)));
                     let _ = t.set_tooltip(Some(next_tooltip));
-                    if locked_changed {
-                        let _ = t.set_icon(Some(build_shield_icon(last_locked)));
+                    if icon_changed {
+                        let _ = t.set_icon(Some(build_shield_icon(next_badge)));
                     }
                 }
                 if panel_hotkeys_changed {
@@ -1214,4 +1261,33 @@ pub fn parse_hotkey(spec: &str) -> Option<HotKey> {
         if mods.is_empty() { None } else { Some(mods) },
         key,
     ))
+}
+
+#[cfg(all(test, any(target_os = "windows", target_os = "macos")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_menu_aligns_with_unlocked_rdp_yielded_and_locked_states() {
+        let (_m_open, ids_open, tip_open) = build_tray_menu(false, false, &[], false);
+        assert!(ids_open.lock_ghost.is_some());
+        assert!(ids_open.unlock_now.is_none());
+        assert!(!tip_open.contains("RDP Yielded"));
+
+        let (_m_rdp, ids_rdp, tip_rdp) = build_tray_menu(false, true, &[], false);
+        assert!(
+            ids_rdp.lock_ghost.is_none(),
+            "RDP-yielded tray menu should hide Lock Screen once Ghost Lock is armed"
+        );
+        assert!(
+            ids_rdp.unlock_now.is_some(),
+            "RDP-yielded tray menu must expose Unlock & Disarm Lock"
+        );
+        assert!(tip_rdp.contains("RDP Yielded"));
+
+        let (_m_locked, ids_locked, tip_locked) = build_tray_menu(true, false, &[], false);
+        assert!(ids_locked.lock_ghost.is_none());
+        assert!(ids_locked.unlock_now.is_some());
+        assert!(tip_locked.contains("LOCKED"));
+    }
 }
