@@ -4,6 +4,13 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.10] - 2026-12-29
+
+### Fixed
+- **Windows RDP Tray Feedback & Armed-State Parity (`crates/veil-core/src/hub.rs`, `crates/veil-ui/src/tray.rs`, `daemon.rs`)**:
+  - Aligned the Windows system tray icon, tooltip, and context menu 1:1 with `rdp_lock_suspended`: when Ghost Lock is armed/yielded during a Windows RDP session, the tray immediately switches to the armed shield badge, updates its tooltip (`Veil · Ghost Lock Armed (RDP Yielded · Re-locks on Console)`), replaces `Lock Screen` with `[RDP YIELDED] Ghost Lock Armed (Re-locks on Console)` + `Unlock & Disarm Lock...`, and marks `Quit Veil (Unlock First)`.
+  - Clicking Lock (via tray or hotkey) while inside an active Windows RDP session under `Yield & Re-Lock` or `Auto-Unlock` now surfaces Control Center on `Overview` with a clear toast notice instead of silently doing nothing when Control Center is closed, and uses tailored disarm copy in the unlock dialog.
+
 ## [0.9.9] - 2026-12-29
 
 ### Fixed
