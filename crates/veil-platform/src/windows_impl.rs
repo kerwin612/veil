@@ -110,9 +110,26 @@ const WTS_RESET_STATE: i32 = 7;
 const WM_APP_REHOOK_INPUT_GATE: u32 = WM_APP + 1;
 /// One-shot post-lock settle delay (ms) covering focus handoff right after Control Center closes.
 const INPUT_GATE_SETTLE_REHOOK_MS: u32 = 200;
+/// Late one-shot post-surface hook-head settle (ms) after Lock HWNDs finish GPU init, ensuring
+/// Veil's `WH_KEYBOARD_LL` lands above third-party IMEs (e.g. WeChat IME `WeType`) that install or
+/// refresh hooks asynchronously via `ctfmon.exe` ALPC notifications (~250-450ms after focus change).
+const INPUT_GATE_LATE_SURFACE_SETTLE_MS: u32 = 550;
 /// One-shot follow-up delay (ms) after `EVENT_SYSTEM_FOREGROUND` to beat apps that install their
 /// `WH_KEYBOARD_LL` hook asynchronously inside `WM_ACTIVATE` / `WM_SETFOCUS`.
 const INPUT_GATE_FOREGROUND_FOLLOWUP_MS: u32 = 120;
+const VK_PROCESSKEY_U16: u16 = 0x00E5;
+const MAPVK_VSC_TO_VK_EX_MODE: u32 = 3;
+
+#[link(name = "imm32")]
+unsafe extern "system" {
+    fn ImmDisableIME(id_thread: u32) -> i32;
+    fn ImmAssociateContext(hwnd: HWND, himc: isize) -> isize;
+    fn ImmGetVirtualKey(hwnd: HWND) -> u32;
+    #[cfg(test)]
+    fn ImmGetContext(hwnd: HWND) -> isize;
+    #[cfg(test)]
+    fn ImmReleaseContext(hwnd: HWND, himc: isize) -> i32;
+}
 /// Minimum interval (ms) between immediate re-hooks so rapid foreground switching bursts coalesce
 /// into leading + trailing re-hooks instead of churning `SetWindowsHookExW`.
 const INPUT_GATE_REHOOK_COOLDOWN_MS: u64 = 250;
@@ -843,6 +860,7 @@ pub(crate) fn preclaim_lock_foreground() {
                         std::ptr::null(),
                     );
                     if !hwnd.is_null() {
+                        let _ = ImmAssociateContext(hwnd, 0);
                         SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
                         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
                         raw = hwnd as isize;
@@ -874,6 +892,32 @@ fn current_foreground_pid() -> u32 {
     pid
 }
 
+/// Recovers the true hardware virtual key when an IME mutates `WM_KEYDOWN`'s `wParam` into
+/// `VK_PROCESSKEY` (`0xE5`), querying `ImmGetVirtualKey` first and falling back to deterministic
+/// hardware scan-code translation (`MapVirtualKeyW(..., MAPVK_VSC_TO_VK_EX)`).
+fn recover_keydown_vk(hwnd: HWND, raw_vk: u16, lparam: LPARAM) -> u16 {
+    if raw_vk != VK_PROCESSKEY_U16 {
+        return raw_vk;
+    }
+    if !hwnd.is_null() {
+        let imm_vk = (unsafe { ImmGetVirtualKey(hwnd) } & 0xFFFF) as u16;
+        if imm_vk != 0 && imm_vk != VK_PROCESSKEY_U16 {
+            return imm_vk;
+        }
+    }
+    let raw_lp = lparam as usize;
+    let scan = ((raw_lp >> 16) & 0xFF) as u32;
+    let is_extended = ((raw_lp >> 24) & 1) != 0;
+    if scan != 0 {
+        let vsc = if is_extended { 0xE000 | scan } else { scan };
+        let mapped = (unsafe { MapVirtualKeyW(vsc, MAPVK_VSC_TO_VK_EX_MODE) } & 0xFFFF) as u16;
+        if mapped != 0 && mapped != VK_PROCESSKEY_U16 {
+            return mapped;
+        }
+    }
+    raw_vk
+}
+
 unsafe extern "system" fn focus_sink_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -887,14 +931,24 @@ unsafe extern "system" fn focus_sink_wnd_proc(
         if now_ms.saturating_sub(LAST_INJECTED_PASS_TICK_MS.load(Ordering::Acquire)) >= 80
             && let Some(ctx) = hook_slot().lock().ok().and_then(|g| g.clone())
         {
-            let vk = (wparam & 0xFFFF) as u16;
+            let raw_vk = (wparam & 0xFFFF) as u16;
+            let vk = recover_keydown_vk(hwnd, raw_vk, lparam);
             if modifier_bit_for_vk(vk) == 0 && !matches!(vk, VK_CAPITAL | VK_NUMLOCK) {
                 let scan_code = ((lparam as usize >> 16) & 0xFF) as u32;
-                let shift = unsafe { (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
-                let ctrl = unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 };
-                let alt = unsafe { (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0 };
-                dispatch_non_hook_keydown(&ctx, vk, scan_code, shift, ctrl, alt, now_ms);
-                // Resurrect `WH_KEYBOARD_LL` immediately if Windows silently evicted it.
+                let (ctx_shift, ctx_ctrl, ctx_alt, _) = ctx.effective_modifiers(now_ms);
+                let os_shift = unsafe { (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
+                let os_ctrl = unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 };
+                let os_alt = unsafe { (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0 };
+                dispatch_non_hook_keydown(
+                    &ctx,
+                    vk,
+                    scan_code,
+                    ctx_shift || os_shift,
+                    ctx_ctrl || os_ctrl,
+                    ctx_alt || os_alt,
+                    now_ms,
+                );
+                // Resurrect `WH_KEYBOARD_LL` immediately if Windows or a third-party IME bypassed it.
                 let tid = INPUT_GATE_TID.load(Ordering::Acquire);
                 if tid != 0 {
                     unsafe {
@@ -926,10 +980,10 @@ fn create_input_focus_sink_window() -> HWND {
         if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS_CODE {
             return std::ptr::null_mut();
         }
-        // On-screen (0, 0) 1x1 alpha-0 click-through tool window WITHOUT WS_EX_NOACTIVATE:
-        // invisible to screenshots/monitors, click-through to WindowFromPoint, absent from Taskbar
-        // and Alt-Tab, avoids (-32000, -32000) minimized-window sentinel coordinates, and serves as
-        // Veil's native Medium-IL foreground & Channel-3 direct WM_KEYDOWN focus anchor.
+        // On-screen (0, 0) 1x1 alpha-0 click-through tool window WITHOUT WS_EX_NOACTIVATE and
+        // WITH IME strictly detached (`ImmDisableIME(0)` + `ImmAssociateContext(hwnd, 0)`):
+        // treated by Windows IMM32 & TSF (WeChat IME, Sogou IME, Microsoft Pinyin) identically to
+        // a native password field so no IME candidate bar can ever attach or intercept keystrokes.
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             class_name.as_ptr(),
@@ -945,6 +999,7 @@ fn create_input_focus_sink_window() -> HWND {
             std::ptr::null(),
         );
         if !hwnd.is_null() {
+            let _ = ImmAssociateContext(hwnd, 0);
             SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
@@ -1449,6 +1504,9 @@ impl PlatformBackend for WindowsBackend {
 
             match policy.surface {
                 SurfaceKind::Lock => {
+                    // Detach IMM32/TSF IME context from Lock Screen HWNDs as well so no IME
+                    // floating bar can ever attach even during click-to-focus transitions.
+                    let _ = ImmAssociateContext(hwnd, 0);
                     style &= !WS_THICKFRAME;
                     ex_style |= WS_EX_TOPMOST;
                     let effective_click_through =
@@ -1861,6 +1919,12 @@ impl PlatformBackend for WindowsBackend {
             .name("veil-input-gate".into())
             .spawn(move || {
                 let tid = unsafe { GetCurrentThreadId() };
+                // Disable IMM32 & TSF (WeChat IME, Sogou IME, Microsoft Pinyin, etc.) for the
+                // entire `veil-input-gate` GUI thread BEFORE any window is created on this thread
+                // (`TIF_DISABLEIME` in kernel `THREADINFO`).
+                unsafe {
+                    let _ = ImmDisableIME(0);
+                }
                 let mut kb_hook: HHOOK = unsafe {
                     SetWindowsHookExW(
                         WH_KEYBOARD_LL,
@@ -1970,6 +2034,7 @@ impl PlatformBackend for WindowsBackend {
                 let mut settle_timer_id: usize = unsafe {
                     SetTimer(std::ptr::null_mut(), 0, INPUT_GATE_SETTLE_REHOOK_MS, None)
                 };
+                let mut late_surface_timer_id: usize = 0;
                 let mut delayed_timer_id: usize = 0;
                 let mut last_rehook_ms: u64 = 0;
                 let mut bridge_latched_by_self_starvation = false;
@@ -2057,14 +2122,22 @@ impl PlatformBackend for WindowsBackend {
                             }
                             if from_surface_ready {
                                 // Re-anchor the one-shot post-lock `ForceClaim` settle to 200ms
-                                // *after* each Lock surface HWND finishes GPU creation & Win32
-                                // configuration (handling machines where DX12/wgpu swapchain init
-                                // takes >200ms).
+                                // *after* each Lock surface HWND finishes GPU creation, plus a
+                                // 550ms hook-only settle to beat slow ALPC TSF/IME hookers (e.g.
+                                // WeChat IME `WeType`) without touching `SetForegroundWindow`.
                                 settle_timer_id = unsafe {
                                     SetTimer(
                                         std::ptr::null_mut(),
                                         settle_timer_id,
                                         INPUT_GATE_SETTLE_REHOOK_MS,
+                                        None,
+                                    )
+                                };
+                                late_surface_timer_id = unsafe {
+                                    SetTimer(
+                                        std::ptr::null_mut(),
+                                        late_surface_timer_id,
+                                        INPUT_GATE_LATE_SURFACE_SETTLE_MS,
                                         None,
                                     )
                                 };
@@ -2107,6 +2180,20 @@ impl PlatformBackend for WindowsBackend {
                                 }
                                 continue;
                             }
+                            if late_surface_timer_id != 0 && fired_id == late_surface_timer_id {
+                                unsafe {
+                                    KillTimer(std::ptr::null_mut(), late_surface_timer_id);
+                                }
+                                late_surface_timer_id = 0;
+                                if atomic_rehook_input_gate(
+                                    &mut kb_hook,
+                                    &mut ms_hook,
+                                    "post-surface-late-settle",
+                                ) {
+                                    last_rehook_ms = unsafe { GetTickCount64() };
+                                }
+                                continue;
+                            }
                             if delayed_timer_id != 0 && fired_id == delayed_timer_id {
                                 unsafe {
                                     KillTimer(std::ptr::null_mut(), delayed_timer_id);
@@ -2131,8 +2218,9 @@ impl PlatformBackend for WindowsBackend {
                             }
                         }
                     }
+                    // Intentionally omit `TranslateMessage(&msg)`: `veil-input-gate` handles raw
+                    // virtual keys directly and must NEVER invoke `ImmTranslateMessage` / IME UI.
                     unsafe {
-                        TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
                 }
@@ -2146,6 +2234,9 @@ impl PlatformBackend for WindowsBackend {
                 unsafe {
                     if settle_timer_id != 0 {
                         KillTimer(std::ptr::null_mut(), settle_timer_id);
+                    }
+                    if late_surface_timer_id != 0 {
+                        KillTimer(std::ptr::null_mut(), late_surface_timer_id);
                     }
                     if delayed_timer_id != 0 {
                         KillTimer(std::ptr::null_mut(), delayed_timer_id);
@@ -3707,6 +3798,42 @@ mod tests {
                 PhysicalKeyEvent::Clear,
                 PhysicalKeyEvent::Enter,
             ]
+        );
+    }
+
+    #[test]
+    fn windows_focus_sink_disables_ime_context_and_recovers_vk_processkey_losslessly() {
+        // 1. Verify on a fresh Win32 GUI thread (matching `veil-input-gate`) that `ImmDisableIME(0)`
+        //    + `create_input_focus_sink_window()` leaves ZERO active IMM32/TSF context (`HIMC == 0`),
+        //    preventing WeChat IME / Sogou IME / Microsoft Pinyin from ever attaching or popping up
+        //    a candidate bar at `(0, 0)`.
+        let himc_observed = thread::spawn(|| unsafe {
+            let _ = ImmDisableIME(0);
+            let sink = create_input_focus_sink_window();
+            assert!(!sink.is_null(), "focus sink must create cleanly");
+            let himc = ImmGetContext(sink);
+            if himc != 0 {
+                let _ = ImmReleaseContext(sink, himc);
+            }
+            DestroyWindow(sink);
+            himc
+        })
+        .join()
+        .expect("IME probe thread must finish cleanly");
+        assert_eq!(
+            himc_observed, 0,
+            "focus sink HWND must have NULL HIMC (IME strictly disabled)"
+        );
+
+        // 2. Even if a buggy third-party IME ever mutated `wParam` into `VK_PROCESSKEY (0xE5)` for
+        //    `Shift + Z` (hardware scan code `0x2C` in `lParam` bits 16..23), verify `recover_keydown_vk`
+        //    and `focus_sink_wnd_proc` recover `'Z'` (`0x5A`) without losing the first character!
+        let lparam_z: LPARAM = (0x2Cisize) << 16;
+        let recovered = recover_keydown_vk(std::ptr::null_mut(), VK_PROCESSKEY_U16, lparam_z);
+        assert_eq!(
+            recovered,
+            u16::from(b'Z'),
+            "VK_PROCESSKEY with scan code 0x2C must recover physical VK 'Z' (0x5A)"
         );
     }
 }

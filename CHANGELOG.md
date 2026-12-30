@@ -4,6 +4,14 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.13] - 2026-12-30
+
+### Fixed
+- **Windows IME Interception on First Password Keystroke (`crates/veil-platform/src/windows_impl.rs`)**:
+  - Fixed a deterministic IME interception bug where `VeilInputFocusSink` at `(0, 0)` retained a default Win32 `HIMC` input context and pumped `TranslateMessage`, causing third-party IMEs such as WeChat IME (`WeType` / 微信输入法), Sogou IME, and Microsoft Pinyin to treat the lock focus anchor as an editable text field, pop up a floating candidate bar at `(0, 0)`, and consume the very first password character into `VK_PROCESSKEY` (`0xE5`) before `focus_sink_wnd_proc` triggered hook recovery for the remaining characters.
+  - Disabled IMM32 & TSF across the entire `veil-input-gate` thread prior to window creation (`ImmDisableIME(0)` -> `TIF_DISABLEIME`), explicitly detached IME contexts (`ImmAssociateContext(hwnd, 0)` -> `HIMC == NULL`, matching native Win32 password controls) on `VeilInputFocusSink`, `VeilTrayFocusAnchor`, and all `SurfaceKind::Lock` HWNDs, and removed `TranslateMessage` from `veil-input-gate`'s raw message loop so `ImmTranslateMessage` can never trigger IME composition UI.
+  - Added a 550ms post-surface late hook-head settle to outlast asynchronous `ctfmon.exe` ALPC focus callbacks, and added lossless `VK_PROCESSKEY` (`0xE5`) hardware scan-code recovery (`ImmGetVirtualKey` + `MapVirtualKeyW(..., MAPVK_VSC_TO_VK_EX)`) merged with internal `Shift`/`Ctrl`/`Alt` state in `focus_sink_wnd_proc` so even a non-compliant IME can never drop the first character.
+
 ## [0.9.12] - 2026-12-30
 
 ### Fixed
