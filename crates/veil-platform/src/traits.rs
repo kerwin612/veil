@@ -39,6 +39,8 @@ pub enum PhysicalKeyEvent {
     Enter,
     Clear,
     BlockedShortcut(String),
+    /// Non-error HUD status hint (e.g. CapsLock/NumLock state, Tab prompt confirmation, UIPI click-to-focus prompt).
+    InputHint(String),
     /// Throttled physical mouse movement or modifier tap (wakes Soft Blackout without altering password buffer).
     PhysicalActivity,
 }

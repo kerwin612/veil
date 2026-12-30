@@ -4011,6 +4011,12 @@ impl VeilDaemon {
                 if has_remote_unlock {
                     self.remote_unlock_input.pop();
                 }
+                self.feedback = if self.password_buf.is_empty() {
+                    "Input cleared".into()
+                } else {
+                    "Enter to unlock · Esc to clear".into()
+                };
+                self.feedback_is_error = false;
                 Task::none()
             }
             PhysicalKeyEvent::Clear => {
@@ -4025,6 +4031,11 @@ impl VeilDaemon {
             PhysicalKeyEvent::BlockedShortcut(name) => {
                 self.feedback = format!("Shortcut blocked: {name}");
                 self.feedback_is_error = true;
+                Task::none()
+            }
+            PhysicalKeyEvent::InputHint(hint) => {
+                self.feedback = hint;
+                self.feedback_is_error = false;
                 Task::none()
             }
             PhysicalKeyEvent::Enter => {

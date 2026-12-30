@@ -12,7 +12,7 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -20,8 +20,8 @@ use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 use veil_protocol::{LockMode, PanelZOrder, PlatformCapabilitiesDto, SurfaceKind};
 use windows_sys::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError, GlobalFree, HWND, LPARAM, LRESULT, POINT,
-    RECT, TRUE, WPARAM,
+    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, GetLastError,
+    GlobalFree, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, TRUE, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_DISALLOW_PEEK, DWMWA_EXCLUDED_FROM_PEEK,
@@ -32,6 +32,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC,
     DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, HDC, HMONITOR,
     MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject,
+};
+use windows_sys::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel, TokenUIAccess,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -54,31 +58,39 @@ use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop};
 const DESKTOP_READOBJECTS: u32 = 0x0001;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
-use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetLastInputInfo, LASTINPUTINFO,
-    MAPVK_VK_TO_VSC, MapVirtualKeyW, ToUnicodeEx, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_ESCAPE,
-    VK_F4, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RETURN,
-    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetLastInputInfo, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO,
+    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, ToUnicodeEx, VK_ADD, VK_BACK, VK_CAPITAL,
+    VK_CONTROL, VK_DECIMAL, VK_DIVIDE, VK_ESCAPE, VK_F4, VK_LBUTTON, VK_LCONTROL, VK_LMENU,
+    VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_MULTIPLY, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD9,
+    VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_102, VK_OEM_COMMA,
+    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RBUTTON, VK_RCONTROL, VK_RETURN, VK_RMENU,
+    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    EVENT_SYSTEM_FOREGROUND, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetMessageW,
-    GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK,
-    HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST, IsWindowVisible, KBDLLHOOKSTRUCT,
-    KillTimer, LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SM_REMOTESESSION,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HWND_BOTTOM, HWND_NOTOPMOST,
+    HWND_TOP, HWND_TOPMOST, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED,
+    LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
+    PostThreadMessageW, RegisterClassW, SM_REMOTESESSION, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE,
-    WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP, WM_KEYDOWN, WM_KEYUP,
-    WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW,
-    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME, WTS_CONSOLE_CONNECT,
-    WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
-    WTS_SESSION_UNLOCK,
+    SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP,
+    WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_WTSSESSION_CHANGE,
+    WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
+    WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
+    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
@@ -102,11 +114,30 @@ const INPUT_GATE_FOREGROUND_FOLLOWUP_MS: u32 = 120;
 /// Minimum interval (ms) between immediate re-hooks so rapid foreground switching bursts coalesce
 /// into leading + trailing re-hooks instead of churning `SetWindowsHookExW`.
 const INPUT_GATE_REHOOK_COOLDOWN_MS: u64 = 250;
+/// Maximum duration (ms) a pre-lock hotkey modifier (`Ctrl+Alt` from `Ctrl+Alt+L`) may remain
+/// logically asserted inside Veil without fresh `WM_KEYDOWN` events before auto-clearing.
+const PRE_HELD_MODIFIER_STALE_MS: u64 = 2_500;
+/// Default Windows Medium Integrity Level RID (`SECURITY_MANDATORY_MEDIUM_RID`).
+const SECURITY_MANDATORY_MEDIUM_RID_FALLBACK: u32 = 0x2000;
+
+const MOD_LSHIFT: u8 = 1 << 0;
+const MOD_RSHIFT: u8 = 1 << 1;
+const MOD_LCTRL: u8 = 1 << 2;
+const MOD_RCTRL: u8 = 1 << 3;
+const MOD_LALT: u8 = 1 << 4;
+const MOD_RALT: u8 = 1 << 5;
+const MOD_LWIN: u8 = 1 << 6;
+const MOD_RWIN: u8 = 1 << 7;
+const MOD_SHIFT_ANY: u8 = MOD_LSHIFT | MOD_RSHIFT;
+const MOD_CTRL_ANY: u8 = MOD_LCTRL | MOD_RCTRL;
+const MOD_ALT_ANY: u8 = MOD_LALT | MOD_RALT;
 
 static INPUT_GATE_TID: AtomicU32 = AtomicU32::new(0);
 static INPUT_GATE_REHOOK_PENDING: AtomicBool = AtomicBool::new(false);
 static INPUT_GATE_LAST_HOOK_TICK: AtomicU32 = AtomicU32::new(0);
 static INPUT_GATE_REHOOK_COUNT: AtomicU64 = AtomicU64::new(0);
+static INPUT_GATE_FOCUS_SINK_HWND: AtomicIsize = AtomicIsize::new(0);
+static INPUT_GATE_UIPI_SHIELD_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 fn session_tx_slot() -> &'static Mutex<Option<mpsc::UnboundedSender<DesktopSessionKind>>> {
     static SLOT: OnceLock<Mutex<Option<mpsc::UnboundedSender<DesktopSessionKind>>>> =
@@ -234,16 +265,275 @@ impl Drop for WindowsSessionMonitorGuard {
 
 // ---- Global hook state (Win32 LL hooks require extern "system" callbacks) ----
 
+fn modifier_bit_for_vk(vk: u16) -> u8 {
+    match vk {
+        VK_LSHIFT => MOD_LSHIFT,
+        VK_RSHIFT => MOD_RSHIFT,
+        VK_SHIFT => MOD_SHIFT_ANY,
+        VK_LCONTROL => MOD_LCTRL,
+        VK_RCONTROL => MOD_RCTRL,
+        VK_CONTROL => MOD_CTRL_ANY,
+        VK_LMENU => MOD_LALT,
+        VK_RMENU => MOD_RALT,
+        VK_MENU => MOD_ALT_ANY,
+        VK_LWIN => MOD_LWIN,
+        VK_RWIN => MOD_RWIN,
+        _ => 0,
+    }
+}
+
+fn live_async_modifier_mask() -> u8 {
+    let mut mask = 0u8;
+    for (vk, bit) in [
+        (VK_LSHIFT, MOD_LSHIFT),
+        (VK_RSHIFT, MOD_RSHIFT),
+        (VK_LCONTROL, MOD_LCTRL),
+        (VK_RCONTROL, MOD_RCTRL),
+        (VK_LMENU, MOD_LALT),
+        (VK_RMENU, MOD_RALT),
+        (VK_LWIN, MOD_LWIN),
+        (VK_RWIN, MOD_RWIN),
+    ] {
+        if unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 } {
+            mask |= bit;
+        }
+    }
+    mask
+}
+
+/// Pure self-healing modifier reconciler preventing stuck `Ctrl`/`Alt` from poisoning password
+/// entry:
+/// 1. Any modifier bit originating *before* lock (`pre_held_mod_mask`) whose OS async key state
+///    (`live_async_mask`) is already `0` was released in `win32k` — clear immediately (`0ms`).
+/// 2. Any pre-held modifier bit still remaining after `PRE_HELD_MODIFIER_STALE_MS` without fresh
+///    `WM_KEYDOWN` events (e.g. `WM_KEYUP` lost across UIPI / Secure Desktop) is cleared so
+///    typing works immediately (while post-lock held `Shift` on non-repeating keyboards stays
+///    intact!).
+fn reconcile_modifier_mask(
+    stored_mask: u8,
+    last_mod_down_ms: u64,
+    now_ms: u64,
+    live_async_mask: u8,
+    pre_held_mod_mask: u8,
+) -> u8 {
+    let released_in_os = pre_held_mod_mask & !live_async_mask;
+    let mut mask = stored_mask & !released_in_os;
+    if (mask & pre_held_mod_mask) != 0
+        && now_ms.saturating_sub(last_mod_down_ms) >= PRE_HELD_MODIFIER_STALE_MS
+    {
+        mask &= !pre_held_mod_mask;
+    }
+    mask
+}
+
 struct ActiveHookContext {
     mode: LockMode,
     tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
-    shift_down: AtomicBool,
-    ctrl_down: AtomicBool,
-    alt_down: AtomicBool,
+    modifier_mask: AtomicU8,
+    last_modifier_down_ms: AtomicU64,
+    /// Keys physically held down at the instant `WH_KEYBOARD_LL` installed (e.g. `Ctrl + Alt + L`).
+    /// Passing their single matching `WM_KEYUP` / `WM_SYSKEYUP` through `CallNextHookEx` lets
+    /// `win32k` clear `gafAsyncKeyState` naturally so modifiers never stick after unlock.
+    pre_held_keys: [AtomicBool; 256],
     last_activity_ms: AtomicU64,
 }
 
 impl ActiveHookContext {
+    fn new(mode: LockMode, tx: mpsc::UnboundedSender<PhysicalKeyEvent>) -> Self {
+        Self {
+            mode,
+            tx,
+            modifier_mask: AtomicU8::new(0),
+            last_modifier_down_ms: AtomicU64::new(0),
+            pre_held_keys: std::array::from_fn(|_| AtomicBool::new(false)),
+            last_activity_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn snapshot_pre_held_keys(&self) {
+        let now_ms = unsafe { GetTickCount64() };
+        let mut init_mods = 0u8;
+        for vk in 1u16..256 {
+            if matches!(
+                vk,
+                VK_LBUTTON | VK_RBUTTON | VK_MBUTTON | VK_XBUTTON1 | VK_XBUTTON2
+            ) {
+                continue;
+            }
+            let down = unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
+            self.pre_held_keys[vk as usize].store(down, Ordering::Release);
+            if down {
+                init_mods |= match vk {
+                    VK_LSHIFT => MOD_LSHIFT,
+                    VK_RSHIFT => MOD_RSHIFT,
+                    VK_LCONTROL => MOD_LCTRL,
+                    VK_RCONTROL => MOD_RCTRL,
+                    VK_LMENU => MOD_LALT,
+                    VK_RMENU => MOD_RALT,
+                    VK_LWIN => MOD_LWIN,
+                    VK_RWIN => MOD_RWIN,
+                    _ => 0,
+                };
+            }
+        }
+        // Fallback if a driver asserted generic VK_SHIFT/VK_CONTROL/VK_MENU without L/R bit yet.
+        for (generic, left, right, lbit, rbit) in [
+            (VK_SHIFT, VK_LSHIFT, VK_RSHIFT, MOD_LSHIFT, MOD_RSHIFT),
+            (VK_CONTROL, VK_LCONTROL, VK_RCONTROL, MOD_LCTRL, MOD_RCTRL),
+            (VK_MENU, VK_LMENU, VK_RMENU, MOD_LALT, MOD_RALT),
+        ] {
+            if self.pre_held_keys[generic as usize].load(Ordering::Relaxed)
+                && !self.pre_held_keys[left as usize].load(Ordering::Relaxed)
+                && !self.pre_held_keys[right as usize].load(Ordering::Relaxed)
+            {
+                self.pre_held_keys[left as usize].store(true, Ordering::Release);
+                self.pre_held_keys[right as usize].store(true, Ordering::Release);
+                init_mods |= lbit | rbit;
+            }
+        }
+        self.modifier_mask.store(init_mods, Ordering::Release);
+        if init_mods != 0 {
+            self.last_modifier_down_ms.store(now_ms, Ordering::Release);
+        }
+    }
+
+    fn pre_held_modifier_mask(&self) -> u8 {
+        let mut mask = 0u8;
+        for (vk, bit) in [
+            (VK_LSHIFT, MOD_LSHIFT),
+            (VK_RSHIFT, MOD_RSHIFT),
+            (VK_LCONTROL, MOD_LCTRL),
+            (VK_RCONTROL, MOD_RCTRL),
+            (VK_LMENU, MOD_LALT),
+            (VK_RMENU, MOD_RALT),
+            (VK_LWIN, MOD_LWIN),
+            (VK_RWIN, MOD_RWIN),
+        ] {
+            if self.pre_held_keys[vk as usize].load(Ordering::Acquire) {
+                mask |= bit;
+            }
+        }
+        mask
+    }
+
+    fn is_pre_held(&self, vk: u16) -> bool {
+        (vk as usize) < 256 && self.pre_held_keys[vk as usize].load(Ordering::Acquire)
+    }
+
+    fn take_pre_held_release(&self, vk: u16) -> bool {
+        if (vk as usize) >= 256 {
+            return false;
+        }
+        let was_pre_held = self.pre_held_keys[vk as usize].swap(false, Ordering::AcqRel);
+        if was_pre_held {
+            match vk {
+                VK_LSHIFT | VK_RSHIFT
+                    if !self.is_pre_held(VK_LSHIFT) && !self.is_pre_held(VK_RSHIFT) =>
+                {
+                    self.pre_held_keys[VK_SHIFT as usize].store(false, Ordering::Release);
+                }
+                VK_LCONTROL | VK_RCONTROL
+                    if !self.is_pre_held(VK_LCONTROL) && !self.is_pre_held(VK_RCONTROL) =>
+                {
+                    self.pre_held_keys[VK_CONTROL as usize].store(false, Ordering::Release);
+                }
+                VK_LMENU | VK_RMENU
+                    if !self.is_pre_held(VK_LMENU) && !self.is_pre_held(VK_RMENU) =>
+                {
+                    self.pre_held_keys[VK_MENU as usize].store(false, Ordering::Release);
+                }
+                _ => {}
+            }
+        }
+        was_pre_held
+    }
+
+    fn update_modifier(&self, vk: u16, is_down: bool, now_ms: u64) {
+        let bit = modifier_bit_for_vk(vk);
+        if bit == 0 {
+            return;
+        }
+        if is_down {
+            // Once we receive a fresh post-lock KEYDOWN on a modifier that isn't pre-held, update timestamp.
+            if !self.is_pre_held(vk) {
+                self.last_modifier_down_ms.store(now_ms, Ordering::Release);
+            }
+            self.modifier_mask.fetch_or(bit, Ordering::AcqRel);
+        } else {
+            self.modifier_mask.fetch_and(!bit, Ordering::AcqRel);
+        }
+    }
+
+    /// Reconciles internal modifier bits across focus / UIPI / Secure Desktop discontinuities
+    /// where an external process or desktop could have consumed a physical `WM_KEYUP`.
+    fn on_focus_discontinuity(&self) {
+        let live = live_async_modifier_mask();
+        let pre = self.pre_held_modifier_mask();
+        // Post-lock modifiers swallowed by Veil won't appear in `live`; clear any modifier that
+        // is no longer held in OS async state during a focus/rehook boundary.
+        let keep = live & pre;
+        self.modifier_mask.fetch_and(keep, Ordering::AcqRel);
+        for (vk, bit) in [
+            (VK_LSHIFT, MOD_LSHIFT),
+            (VK_RSHIFT, MOD_RSHIFT),
+            (VK_LCONTROL, MOD_LCTRL),
+            (VK_RCONTROL, MOD_RCTRL),
+            (VK_LMENU, MOD_LALT),
+            (VK_RMENU, MOD_RALT),
+            (VK_LWIN, MOD_LWIN),
+            (VK_RWIN, MOD_RWIN),
+        ] {
+            if (live & bit) == 0 {
+                let _ = self.take_pre_held_release(vk);
+            }
+        }
+    }
+
+    /// Returns `(shift, ctrl, alt, altgr)` after self-healing any stale pre-held modifier bits.
+    fn effective_modifiers(&self, now_ms: u64) -> (bool, bool, bool, bool) {
+        let stored = self.modifier_mask.load(Ordering::Acquire);
+        if stored == 0 {
+            return (false, false, false, false);
+        }
+        let pre = self.pre_held_modifier_mask();
+        let mask = if pre != 0 {
+            let live = live_async_modifier_mask();
+            let last_ms = self.last_modifier_down_ms.load(Ordering::Acquire);
+            let next = reconcile_modifier_mask(stored, last_ms, now_ms, live, pre);
+            if next != stored {
+                self.modifier_mask.store(next, Ordering::Release);
+                let cleared = (stored & !next) & pre;
+                for (vk, bit) in [
+                    (VK_LSHIFT, MOD_LSHIFT),
+                    (VK_RSHIFT, MOD_RSHIFT),
+                    (VK_LCONTROL, MOD_LCTRL),
+                    (VK_RCONTROL, MOD_RCTRL),
+                    (VK_LMENU, MOD_LALT),
+                    (VK_RMENU, MOD_RALT),
+                    (VK_LWIN, MOD_LWIN),
+                    (VK_RWIN, MOD_RWIN),
+                ] {
+                    if (cleared & bit) != 0 && (live & bit) == 0 {
+                        let _ = self.take_pre_held_release(vk);
+                    }
+                }
+            }
+            next
+        } else {
+            stored
+        };
+
+        let shift = (mask & MOD_SHIFT_ANY) != 0;
+        let lctrl = (mask & MOD_LCTRL) != 0;
+        let rctrl = (mask & MOD_RCTRL) != 0;
+        let lalt = (mask & MOD_LALT) != 0;
+        let ralt = (mask & MOD_RALT) != 0;
+        let ctrl = lctrl || rctrl;
+        let alt = lalt || ralt;
+        let altgr = lctrl && ralt && !rctrl && !lalt;
+        (shift, ctrl, alt, altgr)
+    }
+
     fn notify_physical_activity(&self) {
         let now = unsafe { GetTickCount64() };
         let prev = self.last_activity_ms.load(Ordering::Relaxed);
@@ -254,6 +544,401 @@ impl ActiveHookContext {
                 .is_ok()
         {
             let _ = self.tx.send(PhysicalKeyEvent::PhysicalActivity);
+        }
+    }
+}
+
+fn release_orphaned_pre_held_modifiers(ctx: &ActiveHookContext) {
+    for vk in [
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_LMENU,
+        VK_RMENU,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_LWIN,
+        VK_RWIN,
+    ] {
+        let had_pre_held = ctx.take_pre_held_release(vk);
+        let os_still_down = unsafe { (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0 };
+        if had_pre_held && os_still_down {
+            let is_extended = matches!(vk, VK_RCONTROL | VK_RMENU | VK_LWIN | VK_RWIN);
+            let flags = KEYEVENTF_KEYUP
+                | if is_extended {
+                    KEYEVENTF_EXTENDEDKEY
+                } else {
+                    0
+                };
+            let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 };
+            let input = INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        wScan: scan,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            };
+            unsafe {
+                let _ = SendInput(1, &input, size_of::<INPUT>() as i32);
+            }
+            debug!(
+                vk,
+                "synthesized KEYUP for orphaned pre-lock modifier on unlock"
+            );
+        }
+    }
+}
+
+// ---- Windows UIPI (User Interface Privilege Isolation) foreground defense ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProcessUipiProfile {
+    integrity_rid: u32,
+    ui_access: bool,
+}
+
+impl Default for ProcessUipiProfile {
+    fn default() -> Self {
+        Self {
+            integrity_rid: SECURITY_MANDATORY_MEDIUM_RID_FALLBACK,
+            ui_access: false,
+        }
+    }
+}
+
+/// Pure UIPI isolation classifier: returns `true` when `win32k` will suppress a Medium-IL
+/// `WH_KEYBOARD_LL` / `WH_MOUSE_LL` hook while `target` owns `GetForegroundWindow()`.
+fn is_target_uipi_isolated(
+    self_profile: ProcessUipiProfile,
+    target: Result<ProcessUipiProfile, u32>,
+) -> bool {
+    match target {
+        Ok(t) => {
+            t.integrity_rid > self_profile.integrity_rid || (t.ui_access && !self_profile.ui_access)
+        }
+        // `ERROR_ACCESS_DENIED` means a protected / SYSTEM / elevated process blocked token query.
+        // Dead PIDs (`ERROR_INVALID_PARAMETER`) return `false`.
+        Err(code) => code == ERROR_ACCESS_DENIED,
+    }
+}
+
+fn query_process_uipi_profile(pid: u32) -> Result<ProcessUipiProfile, u32> {
+    unsafe {
+        let proc_handle: HANDLE = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if proc_handle.is_null() {
+            return Err(GetLastError());
+        }
+        let mut token: HANDLE = std::ptr::null_mut();
+        let opened = OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token);
+        let open_err = if opened == 0 { GetLastError() } else { 0 };
+        CloseHandle(proc_handle);
+        if opened == 0 || token.is_null() {
+            return Err(open_err);
+        }
+
+        let mut needed: u32 = 0;
+        let _ = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            std::ptr::null_mut(),
+            0,
+            &mut needed,
+        );
+        let mut integrity_rid = SECURITY_MANDATORY_MEDIUM_RID_FALLBACK;
+        if needed > 0 && needed <= 512 {
+            let mut buf = vec![0u8; needed as usize];
+            if GetTokenInformation(
+                token,
+                TokenIntegrityLevel,
+                buf.as_mut_ptr() as *mut c_void,
+                needed,
+                &mut needed,
+            ) != 0
+            {
+                let label = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+                let sid = label.Label.Sid;
+                if !sid.is_null() {
+                    let count_ptr = GetSidSubAuthorityCount(sid);
+                    if !count_ptr.is_null() && *count_ptr > 0 {
+                        let rid_ptr = GetSidSubAuthority(sid, u32::from(*count_ptr) - 1);
+                        if !rid_ptr.is_null() {
+                            integrity_rid = *rid_ptr;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut ui_access_raw: u32 = 0;
+        let mut ret_len: u32 = 0;
+        let ui_access = GetTokenInformation(
+            token,
+            TokenUIAccess,
+            &mut ui_access_raw as *mut _ as *mut c_void,
+            size_of::<u32>() as u32,
+            &mut ret_len,
+        ) != 0
+            && ui_access_raw != 0;
+
+        CloseHandle(token);
+        Ok(ProcessUipiProfile {
+            integrity_rid,
+            ui_access,
+        })
+    }
+}
+
+fn is_pid_uipi_blocked(pid: u32, self_profile: ProcessUipiProfile) -> bool {
+    is_target_uipi_isolated(self_profile, query_process_uipi_profile(pid))
+}
+
+#[derive(Clone, Copy)]
+struct LockSurfaceEntry {
+    hwnd: isize,
+    wants_click_through: bool,
+}
+
+fn lock_surface_hwnds() -> &'static Mutex<Vec<LockSurfaceEntry>> {
+    static LOCK_HWNDS: OnceLock<Mutex<Vec<LockSurfaceEntry>>> = OnceLock::new();
+    LOCK_HWNDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn register_lock_surface_hwnd(hwnd: HWND, wants_click_through: bool) -> bool {
+    let raw = hwnd as isize;
+    if let Ok(mut list) = lock_surface_hwnds().lock() {
+        list.retain(|entry| unsafe { IsWindow(entry.hwnd as HWND) != 0 });
+        if let Some(existing) = list.iter_mut().find(|e| e.hwnd == raw) {
+            existing.wants_click_through = wants_click_through;
+        } else {
+            list.push(LockSurfaceEntry {
+                hwnd: raw,
+                wants_click_through,
+            });
+        }
+    }
+    wants_click_through && !INPUT_GATE_UIPI_SHIELD_ACTIVE.load(Ordering::Acquire)
+}
+
+fn set_lock_hwnds_uipi_shield(shield_active: bool) -> bool {
+    let prev = INPUT_GATE_UIPI_SHIELD_ACTIVE.swap(shield_active, Ordering::AcqRel);
+    if prev == shield_active {
+        return false;
+    }
+    if let Ok(mut list) = lock_surface_hwnds().lock() {
+        list.retain(|entry| unsafe { IsWindow(entry.hwnd as HWND) != 0 });
+        for entry in list.iter().copied() {
+            if !entry.wants_click_through {
+                continue;
+            }
+            let hwnd = entry.hwnd as HWND;
+            unsafe {
+                let mut ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                let uses_direct_comp = (ex_style & WS_EX_NOREDIRECTIONBITMAP) != 0;
+                if shield_active {
+                    ex_style &= !(WS_EX_TRANSPARENT | WS_EX_NOACTIVATE);
+                } else {
+                    ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+                    if !uses_direct_comp {
+                        ex_style |= WS_EX_LAYERED;
+                    }
+                }
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style as isize);
+                if !shield_active && (ex_style & WS_EX_LAYERED) != 0 && !uses_direct_comp {
+                    SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
+                }
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
+        }
+    }
+    true
+}
+
+fn clear_lock_hwnds_uipi_state() {
+    INPUT_GATE_UIPI_SHIELD_ACTIVE.store(false, Ordering::Release);
+    if let Ok(mut list) = lock_surface_hwnds().lock() {
+        list.clear();
+    }
+}
+
+fn create_input_focus_sink_window() -> HWND {
+    let class_name: Vec<u16> = "VeilInputFocusSinkClass\0".encode_utf16().collect();
+    let wc = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(DefWindowProcW),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: std::ptr::null_mut(),
+        hIcon: std::ptr::null_mut(),
+        hCursor: std::ptr::null_mut(),
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: class_name.as_ptr(),
+    };
+    unsafe {
+        if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS_CODE {
+            return std::ptr::null_mut();
+        }
+        // Off-screen 1x1 alpha-0 tool window WITHOUT WS_EX_NOACTIVATE: invisible on all monitors,
+        // absent from Taskbar and Alt-Tab, yet eligible to hold Medium-IL foreground focus whenever
+        // an Elevated (High-IL / UIAccess) window would otherwise blind WH_KEYBOARD_LL via UIPI.
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            class_name.as_ptr(),
+            class_name.as_ptr(),
+            WS_POPUP,
+            -32_000,
+            -32_000,
+            1,
+            1,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+        );
+        if !hwnd.is_null() {
+            SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        hwnd
+    }
+}
+
+/// Checks whether the first visible activatable external window in Z-order (the window Windows
+/// would activate as soon as Veil's Control Center closes) is UIPI-isolated above `self_profile`.
+fn has_uipi_blocked_window_next_in_z_order(
+    self_pid: u32,
+    self_profile: ProcessUipiProfile,
+) -> bool {
+    unsafe {
+        let mut cur = GetTopWindow(std::ptr::null_mut());
+        let mut steps = 0usize;
+        while !cur.is_null() && steps < 64 {
+            steps += 1;
+            if IsWindowVisible(cur) != 0 {
+                let ex_style = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
+                if (ex_style & WS_EX_NOACTIVATE) == 0 {
+                    let mut rc: RECT = zeroed();
+                    if GetWindowRect(cur, &mut rc) != 0 && rc.right > rc.left && rc.bottom > rc.top
+                    {
+                        let mut pid: u32 = 0;
+                        GetWindowThreadProcessId(cur, &mut pid);
+                        if pid != 0 && pid != self_pid {
+                            return is_pid_uipi_blocked(pid, self_profile);
+                        }
+                    }
+                }
+            }
+            cur = GetWindow(cur, GW_HWNDNEXT);
+        }
+    }
+    false
+}
+
+fn send_input_gate_hint(hint: &str) {
+    if let Some(ctx) = hook_slot().lock().ok().and_then(|g| g.clone()) {
+        let _ = ctx.tx.send(PhysicalKeyEvent::InputHint(hint.to_string()));
+    }
+}
+
+/// Event-driven UIPI foreground defense:
+/// - Leaves normal Medium-IL foreground windows 100% untouched (preserving Ghost Mode CUA agents).
+/// - When an Elevated (High-IL / SYSTEM / UIAccess) window holds foreground (or sits directly
+///   beneath Veil's closing Control Center), transfers foreground to Veil's invisible Medium-IL
+///   focus sink so `win32k` delivers physical keystrokes to `WH_KEYBOARD_LL`.
+/// - If an Elevated window pops up asynchronously mid-lock while `ForegroundLockTimeout` blocks
+///   background `SetForegroundWindow`, temporarily makes Veil's topmost Lock Screen clickable so
+///   a single physical click reclaims Medium-IL focus and restores Ghost click-through.
+fn defuse_uipi_foreground(
+    focus_sink_hwnd: HWND,
+    self_pid: u32,
+    self_profile: ProcessUipiProfile,
+    at_lock_entry: bool,
+) {
+    let fg = unsafe { GetForegroundWindow() };
+    let mut fg_pid: u32 = 0;
+    if !fg.is_null() {
+        unsafe {
+            GetWindowThreadProcessId(fg, &mut fg_pid);
+        }
+    }
+
+    if fg_pid != 0 && fg_pid != self_pid {
+        if !is_pid_uipi_blocked(fg_pid, self_profile) {
+            if set_lock_hwnds_uipi_shield(false) {
+                send_input_gate_hint("Ready · type your password and press Enter to unlock");
+            }
+            return;
+        }
+
+        if !focus_sink_hwnd.is_null() {
+            unsafe {
+                ShowWindow(focus_sink_hwnd, SW_SHOWNOACTIVATE);
+                let _ = BringWindowToTop(focus_sink_hwnd);
+                let _ = SetForegroundWindow(focus_sink_hwnd);
+            }
+        }
+
+        let new_fg = unsafe { GetForegroundWindow() };
+        let mut new_pid: u32 = 0;
+        if !new_fg.is_null() {
+            unsafe {
+                GetWindowThreadProcessId(new_fg, &mut new_pid);
+            }
+        }
+        let still_blocked =
+            new_pid != 0 && new_pid != self_pid && is_pid_uipi_blocked(new_pid, self_profile);
+        if !still_blocked {
+            debug!(
+                prev_fg_pid = fg_pid,
+                "parked foreground focus on Medium-IL sink to prevent UIPI keyboard hook starvation"
+            );
+            let _ = set_lock_hwnds_uipi_shield(false);
+        } else if set_lock_hwnds_uipi_shield(true) {
+            debug!(
+                fg_pid,
+                "UIPI foreground window resisted SetForegroundWindow; armed topmost click-to-focus shield"
+            );
+            send_input_gate_hint(
+                "Elevated window active · click anywhere on screen, then type password",
+            );
+        }
+        return;
+    }
+
+    if fg_pid == self_pid {
+        if INPUT_GATE_UIPI_SHIELD_ACTIVE.load(Ordering::Acquire) {
+            if !focus_sink_hwnd.is_null() && fg != focus_sink_hwnd {
+                unsafe {
+                    ShowWindow(focus_sink_hwnd, SW_SHOWNOACTIVATE);
+                    let _ = SetForegroundWindow(focus_sink_hwnd);
+                }
+            }
+            if set_lock_hwnds_uipi_shield(false) {
+                send_input_gate_hint("Ready · type your password and press Enter to unlock");
+            }
+        } else if at_lock_entry
+            && !focus_sink_hwnd.is_null()
+            && has_uipi_blocked_window_next_in_z_order(self_pid, self_profile)
+        {
+            unsafe {
+                ShowWindow(focus_sink_hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetForegroundWindow(focus_sink_hwnd);
+            }
+            debug!(
+                "pre-parked foreground on Medium-IL sink before closing Veil window over elevated app"
+            );
         }
     }
 }
@@ -431,7 +1116,9 @@ impl PlatformBackend for WindowsBackend {
                 SurfaceKind::Lock => {
                     style &= !WS_THICKFRAME;
                     ex_style |= WS_EX_TOPMOST;
-                    if policy.click_through {
+                    let effective_click_through =
+                        register_lock_surface_hwnd(hwnd, policy.click_through);
+                    if effective_click_through {
                         ex_style |= WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
                         if !uses_direct_comp {
                             ex_style |= WS_EX_LAYERED;
@@ -811,19 +1498,16 @@ impl PlatformBackend for WindowsBackend {
         mode: LockMode,
         tx: mpsc::UnboundedSender<PhysicalKeyEvent>,
     ) -> Result<Box<dyn InputGateGuard>, PlatformError> {
-        let ctx = Arc::new(ActiveHookContext {
-            mode,
-            tx,
-            shift_down: AtomicBool::new(false),
-            ctrl_down: AtomicBool::new(false),
-            alt_down: AtomicBool::new(false),
-            last_activity_ms: AtomicU64::new(0),
-        });
+        let ctx = Arc::new(ActiveHookContext::new(mode, tx));
+        let ctx_for_thread = Arc::clone(&ctx);
 
         {
             let mut slot = hook_slot().lock().expect("hook mutex");
             *slot = Some(Arc::clone(&ctx));
         }
+
+        let self_pid = unsafe { GetCurrentProcessId() };
+        let self_uipi = query_process_uipi_profile(self_pid).unwrap_or_default();
 
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
         let active_flag = Arc::new(AtomicBool::new(true));
@@ -847,6 +1531,9 @@ impl PlatformBackend for WindowsBackend {
                     let _ = ready_tx.send(Err(format!("SetWindowsHookExW(KB) failed: {err}")));
                     return;
                 }
+                // Snapshot pre-held physical keys (e.g. `Ctrl + Alt + L`) immediately upon
+                // installing `WH_KEYBOARD_LL` so their matching `WM_KEYUP` passes cleanly to `win32k`.
+                ctx_for_thread.snapshot_pre_held_keys();
 
                 let mut ms_hook: HHOOK = unsafe {
                     SetWindowsHookExW(
@@ -870,6 +1557,13 @@ impl PlatformBackend for WindowsBackend {
                 unsafe {
                     PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
                 }
+
+                let focus_sink_hwnd = create_input_focus_sink_window();
+                INPUT_GATE_FOCUS_SINK_HWND.store(focus_sink_hwnd as isize, Ordering::Release);
+                // Defuse UIPI-blocking foreground windows immediately while Veil still holds its
+                // `WM_HOTKEY` / Tray / Control Center foreground activation right (and before
+                // registering `SetWinEventHook` so initial focus parking causes zero self-echo).
+                defuse_uipi_foreground(focus_sink_hwnd, self_pid, self_uipi, true);
 
                 INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
                 let init_tick = (unsafe { GetTickCount64() } & 0xFFFF_FFFF) as u32;
@@ -914,6 +1608,8 @@ impl PlatformBackend for WindowsBackend {
                         if msg.message == WM_APP_REHOOK_INPUT_GATE {
                             INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
                             let from_starvation = msg.wParam != 0;
+                            ctx_for_thread.on_focus_discontinuity();
+                            defuse_uipi_foreground(focus_sink_hwnd, self_pid, self_uipi, false);
                             let now_ms = unsafe { GetTickCount64() };
                             if now_ms.saturating_sub(last_rehook_ms)
                                 >= INPUT_GATE_REHOOK_COOLDOWN_MS
@@ -951,6 +1647,8 @@ impl PlatformBackend for WindowsBackend {
                                     KillTimer(std::ptr::null_mut(), settle_timer_id);
                                 }
                                 settle_timer_id = 0;
+                                ctx_for_thread.on_focus_discontinuity();
+                                defuse_uipi_foreground(focus_sink_hwnd, self_pid, self_uipi, false);
                                 if atomic_rehook_input_gate(&mut kb_hook, &mut ms_hook, "post-lock")
                                 {
                                     last_rehook_ms = unsafe { GetTickCount64() };
@@ -962,6 +1660,7 @@ impl PlatformBackend for WindowsBackend {
                                     KillTimer(std::ptr::null_mut(), delayed_timer_id);
                                 }
                                 delayed_timer_id = 0;
+                                defuse_uipi_foreground(focus_sink_hwnd, self_pid, self_uipi, false);
                                 if atomic_rehook_input_gate(
                                     &mut kb_hook,
                                     &mut ms_hook,
@@ -981,6 +1680,8 @@ impl PlatformBackend for WindowsBackend {
 
                 let _ = INPUT_GATE_TID.compare_exchange(tid, 0, Ordering::SeqCst, Ordering::SeqCst);
                 INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
+                INPUT_GATE_FOCUS_SINK_HWND.store(0, Ordering::Release);
+                clear_lock_hwnds_uipi_state();
 
                 unsafe {
                     if settle_timer_id != 0 {
@@ -994,6 +1695,12 @@ impl PlatformBackend for WindowsBackend {
                     }
                     UnhookWindowsHookEx(ms_hook);
                     UnhookWindowsHookEx(kb_hook);
+                }
+                release_orphaned_pre_held_modifiers(&ctx_for_thread);
+                if !focus_sink_hwnd.is_null() {
+                    unsafe {
+                        DestroyWindow(focus_sink_hwnd);
+                    }
                 }
                 active_clone.store(false, Ordering::SeqCst);
                 info!("Windows LL input gate hooks uninstalled");
@@ -1313,13 +2020,21 @@ fn atomic_rehook_input_gate(kb_hook: &mut HHOOK, ms_hook: &mut HHOOK, reason: &s
 unsafe extern "system" fn foreground_win_event_proc(
     _hook: HWINEVENTHOOK,
     event: u32,
-    _hwnd: HWND,
+    hwnd: HWND,
     _id_object: i32,
     _id_child: i32,
     _id_event_thread: u32,
     _event_time_ms: u32,
 ) {
-    if event == EVENT_SYSTEM_FOREGROUND && !INPUT_GATE_REHOOK_PENDING.swap(true, Ordering::AcqRel) {
+    if event != EVENT_SYSTEM_FOREGROUND {
+        return;
+    }
+    let sink = INPUT_GATE_FOCUS_SINK_HWND.load(Ordering::Acquire);
+    if !hwnd.is_null() && sink != 0 && (hwnd as isize) == sink {
+        // Ignore self-echo when Veil parks foreground on its own Medium-IL focus sink.
+        return;
+    }
+    if !INPUT_GATE_REHOOK_PENDING.swap(true, Ordering::AcqRel) {
         let tid = INPUT_GATE_TID.load(Ordering::Acquire);
         if tid != 0 {
             let posted = unsafe { PostThreadMessageW(tid, WM_APP_REHOOK_INPUT_GATE, 0, 0) };
@@ -1497,10 +2212,8 @@ unsafe extern "system" fn low_level_keyboard_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if code >= 0 {
-        INPUT_GATE_LAST_HOOK_TICK.store(
-            (unsafe { GetTickCount64() } & 0xFFFF_FFFF) as u32,
-            Ordering::Relaxed,
-        );
+        let now_ms = unsafe { GetTickCount64() };
+        INPUT_GATE_LAST_HOOK_TICK.store((now_ms & 0xFFFF_FFFF) as u32, Ordering::Relaxed);
         let maybe_ctx = hook_slot().lock().ok().and_then(|g| g.clone());
         if let Some(ctx) = maybe_ctx {
             let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
@@ -1516,41 +2229,63 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
             let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
-            // Track physical modifier keys in our isolated context.
-            match vk {
-                VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
-                    ctx.shift_down.store(is_down, Ordering::Relaxed);
-                    if is_down {
-                        ctx.notify_physical_activity();
-                    }
-                    return 1;
-                }
-                VK_CONTROL | VK_LCONTROL | VK_RCONTROL => {
-                    ctx.ctrl_down.store(is_down, Ordering::Relaxed);
-                    if is_down {
-                        ctx.notify_physical_activity();
-                    }
-                    return 1;
-                }
-                VK_MENU | VK_LMENU | VK_RMENU => {
-                    ctx.alt_down.store(is_down, Ordering::Relaxed);
-                    if is_down {
-                        ctx.notify_physical_activity();
-                    }
-                    return 1;
-                }
-                _ => {}
+            if is_down {
+                ctx.notify_physical_activity();
             }
 
-            if is_down && !is_up {
-                let alt = ctx.alt_down.load(Ordering::Relaxed);
-                let ctrl = ctx.ctrl_down.load(Ordering::Relaxed);
-                let shift = ctx.shift_down.load(Ordering::Relaxed);
-
-                if vk == VK_LWIN || vk == VK_RWIN {
+            // Track physical modifier keys per left/right key and pass through the single matching
+            // `WM_KEYUP` of any modifier that was already held BEFORE lock (e.g. `Ctrl+Alt` from
+            // `Ctrl+Alt+L`), so `win32k` clears `gafAsyncKeyState` naturally.
+            if modifier_bit_for_vk(vk) != 0 {
+                ctx.update_modifier(vk, is_down, now_ms);
+                if is_down && matches!(vk, VK_LWIN | VK_RWIN) && !ctx.is_pre_held(vk) {
                     let _ = ctx.tx.send(PhysicalKeyEvent::BlockedShortcut("Win".into()));
+                }
+                if is_up && ctx.take_pre_held_release(vk) {
+                    return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+                }
+                return 1;
+            }
+
+            // Allow CapsLock & NumLock hardware toggle keys through `win32k` so users are never
+            // trapped in accidental uppercase or disabled numpad digits while locked.
+            if matches!(vk, VK_CAPITAL | VK_NUMLOCK) {
+                let _ = ctx.take_pre_held_release(vk);
+                if is_down {
+                    let currently_on = unsafe { (GetKeyState(vk as i32) & 1) != 0 };
+                    let next_on = !currently_on;
+                    let label = if vk == VK_CAPITAL {
+                        if next_on {
+                            "Caps Lock ON"
+                        } else {
+                            "Caps Lock OFF"
+                        }
+                    } else if next_on {
+                        "Num Lock ON"
+                    } else {
+                        "Num Lock OFF"
+                    };
+                    let _ = ctx.tx.send(PhysicalKeyEvent::InputHint(label.into()));
+                }
+                return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+            }
+
+            if is_up {
+                if ctx.take_pre_held_release(vk) {
+                    return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
+                }
+                return 1;
+            }
+
+            if is_down {
+                // Suppress hardware auto-repeat of non-modifier keys held across lock entry
+                // (e.g. holding `'L'` in `Ctrl+Alt+L` for 300ms while locking).
+                if ctx.is_pre_held(vk) {
                     return 1;
                 }
+
+                let (shift, ctrl, alt, altgr) = ctx.effective_modifiers(now_ms);
+
                 if alt && vk == VK_TAB {
                     let _ = ctx
                         .tx
@@ -1575,17 +2310,49 @@ unsafe extern "system" fn low_level_keyboard_proc(
                         let _ = ctx.tx.send(PhysicalKeyEvent::Enter);
                     }
                     VK_BACK => {
-                        let _ = ctx.tx.send(PhysicalKeyEvent::Backspace);
+                        let ev = if ctrl {
+                            PhysicalKeyEvent::Clear
+                        } else {
+                            PhysicalKeyEvent::Backspace
+                        };
+                        let _ = ctx.tx.send(ev);
                     }
                     VK_ESCAPE => {
                         let _ = ctx.tx.send(PhysicalKeyEvent::Clear);
                     }
+                    VK_TAB => {
+                        let _ = ctx.tx.send(PhysicalKeyEvent::InputHint(
+                            "Password prompt ready · type password and press Enter".into(),
+                        ));
+                    }
                     _ if !ctrl && !alt => {
-                        if let Some(ch) = translate_physical_key(vk, kb.scanCode, shift) {
-                            let _ = ctx.tx.send(PhysicalKeyEvent::Char(ch));
+                        match translate_physical_key(vk, kb.scanCode, shift, false) {
+                            PhysicalKeyTranslation::Char(ch) => {
+                                let _ = ctx.tx.send(PhysicalKeyEvent::Char(ch));
+                            }
+                            PhysicalKeyTranslation::NumLockOffHint => {
+                                let _ = ctx.tx.send(PhysicalKeyEvent::InputHint(
+                                    "Num Lock is OFF · press Num Lock to type numpad digits".into(),
+                                ));
+                            }
+                            PhysicalKeyTranslation::None => {}
                         }
                     }
-                    _ => {}
+                    _ if altgr => match translate_physical_key(vk, kb.scanCode, shift, true) {
+                        PhysicalKeyTranslation::Char(ch) => {
+                            let _ = ctx.tx.send(PhysicalKeyEvent::Char(ch));
+                        }
+                        _ => {
+                            let _ = ctx.tx.send(PhysicalKeyEvent::BlockedShortcut(
+                                format_modifier_shortcut(ctrl, alt, shift, vk),
+                            ));
+                        }
+                    },
+                    _ => {
+                        let _ = ctx.tx.send(PhysicalKeyEvent::BlockedShortcut(
+                            format_modifier_shortcut(ctrl, alt, shift, vk),
+                        ));
+                    }
                 }
             }
 
@@ -1596,14 +2363,134 @@ unsafe extern "system" fn low_level_keyboard_proc(
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
 
-fn translate_physical_key(vk: u16, scan_code: u32, shift_down: bool) -> Option<char> {
+fn format_modifier_shortcut(ctrl: bool, alt: bool, shift: bool, vk: u16) -> String {
+    let mut parts: Vec<&'static str> = Vec::with_capacity(4);
+    if ctrl {
+        parts.push("Ctrl");
+    }
+    if alt {
+        parts.push("Alt");
+    }
+    if shift {
+        parts.push("Shift");
+    }
+    let mut out = parts.join("+");
+    if let Some(ch) = translate_vk_fallback(vk, false, true)
+        && !ch.is_whitespace()
+    {
+        if !out.is_empty() {
+            out.push('+');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhysicalKeyTranslation {
+    Char(char),
+    NumLockOffHint,
+    None,
+}
+
+/// Deterministic ANSI US hardware virtual-key fallback ensuring letters, digits, space, and
+/// standard punctuation ALWAYS translate even when an IME, dead-key state, or non-Latin keyboard
+/// layout causes `ToUnicodeEx` to return `<= 0`.
+fn translate_vk_fallback(vk: u16, shift_down: bool, caps_on: bool) -> Option<char> {
+    match vk {
+        0x41..=0x5A => {
+            let upper = shift_down ^ caps_on;
+            let offset = (vk as u8) - b'A';
+            let ch = if upper { b'A' + offset } else { b'a' + offset };
+            Some(ch as char)
+        }
+        0x30..=0x39 => {
+            if !shift_down {
+                Some((vk as u8) as char)
+            } else {
+                Some(match vk as u8 {
+                    b'1' => '!',
+                    b'2' => '@',
+                    b'3' => '#',
+                    b'4' => '$',
+                    b'5' => '%',
+                    b'6' => '^',
+                    b'7' => '&',
+                    b'8' => '*',
+                    b'9' => '(',
+                    b'0' => ')',
+                    _ => unreachable!(),
+                })
+            }
+        }
+        VK_SPACE => Some(' '),
+        VK_MULTIPLY => Some('*'),
+        VK_ADD => Some('+'),
+        VK_SUBTRACT => Some('-'),
+        VK_DIVIDE => Some('/'),
+        VK_OEM_MINUS => Some(if shift_down { '_' } else { '-' }),
+        VK_OEM_PLUS => Some(if shift_down { '+' } else { '=' }),
+        VK_OEM_4 => Some(if shift_down { '{' } else { '[' }),
+        VK_OEM_6 => Some(if shift_down { '}' } else { ']' }),
+        VK_OEM_5 | VK_OEM_102 => Some(if shift_down { '|' } else { '\\' }),
+        VK_OEM_1 => Some(if shift_down { ':' } else { ';' }),
+        VK_OEM_7 => Some(if shift_down { '"' } else { '\'' }),
+        VK_OEM_COMMA => Some(if shift_down { '<' } else { ',' }),
+        VK_OEM_PERIOD => Some(if shift_down { '>' } else { '.' }),
+        VK_OEM_2 => Some(if shift_down { '?' } else { '/' }),
+        VK_OEM_3 => Some(if shift_down { '~' } else { '`' }),
+        _ => None,
+    }
+}
+
+fn translate_physical_key(
+    vk: u16,
+    scan_code: u32,
+    shift_down: bool,
+    altgr_down: bool,
+) -> PhysicalKeyTranslation {
+    let numlock_on = unsafe { (GetKeyState(VK_NUMLOCK as i32) & 1) != 0 };
+
+    // Handle dedicated Numpad digits & operators deterministically (fixes `key_state[VK_NUMLOCK]`
+    // omission where `ToUnicodeEx` previously treated `VK_NUMPAD0..9` as navigation keys!).
+    if !altgr_down {
+        match vk {
+            VK_MULTIPLY => return PhysicalKeyTranslation::Char('*'),
+            VK_ADD => return PhysicalKeyTranslation::Char('+'),
+            VK_SUBTRACT => return PhysicalKeyTranslation::Char('-'),
+            VK_DIVIDE => return PhysicalKeyTranslation::Char('/'),
+            vk if (VK_NUMPAD0..=VK_NUMPAD9).contains(&vk) => {
+                return if numlock_on && !shift_down {
+                    let digit = (b'0' + (vk - VK_NUMPAD0) as u8) as char;
+                    PhysicalKeyTranslation::Char(digit)
+                } else if !numlock_on {
+                    PhysicalKeyTranslation::NumLockOffHint
+                } else {
+                    PhysicalKeyTranslation::None
+                };
+            }
+            VK_DECIMAL if !numlock_on => return PhysicalKeyTranslation::NumLockOffHint,
+            _ => {}
+        }
+    }
+
     let mut key_state = [0u8; 256];
     if shift_down {
         key_state[VK_SHIFT as usize] = 0x80;
+        key_state[VK_LSHIFT as usize] = 0x80;
     }
     let caps_on = unsafe { (GetKeyState(VK_CAPITAL as i32) & 1) != 0 };
     if caps_on {
         key_state[VK_CAPITAL as usize] = 0x01;
+    }
+    if numlock_on {
+        key_state[VK_NUMLOCK as usize] = 0x01;
+    }
+    if altgr_down {
+        key_state[VK_CONTROL as usize] = 0x80;
+        key_state[VK_LCONTROL as usize] = 0x80;
+        key_state[VK_MENU as usize] = 0x80;
+        key_state[VK_RMENU as usize] = 0x80;
     }
 
     let mut buf = [0u16; 8];
@@ -1614,7 +2501,16 @@ fn translate_physical_key(vk: u16, scan_code: u32, shift_down: bool) -> Option<c
     };
 
     let len = unsafe {
-        let layout = GetKeyboardLayout(0);
+        let fg_hwnd = GetForegroundWindow();
+        let fg_tid = if !fg_hwnd.is_null() {
+            GetWindowThreadProcessId(fg_hwnd, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let mut layout = GetKeyboardLayout(fg_tid);
+        if layout.is_null() {
+            layout = GetKeyboardLayout(0);
+        }
         ToUnicodeEx(
             vk as u32,
             sc,
@@ -1628,12 +2524,29 @@ fn translate_physical_key(vk: u16, scan_code: u32, shift_down: bool) -> Option<c
 
     if len > 0 {
         let s = String::from_utf16_lossy(&buf[..len as usize]);
-        let ch = s.chars().next()?;
-        if !ch.is_control() {
-            return Some(ch);
+        if let Some(ch) = s.chars().find(|c| !c.is_control()) {
+            return PhysicalKeyTranslation::Char(ch);
+        }
+    } else if len < 0 {
+        // Dead key on US-International / European layouts (e.g. `'`, `"`, `^`, `` ` ``, `~`):
+        // `buf[0]` holds the spacing dead-key glyph when available; otherwise fall back to VK map.
+        if buf[0] != 0
+            && let Some(ch) = char::from_u32(u32::from(buf[0]))
+            && ch.is_ascii_graphic()
+        {
+            return PhysicalKeyTranslation::Char(ch);
         }
     }
-    None
+
+    if !altgr_down {
+        if vk == VK_DECIMAL && numlock_on && !shift_down {
+            return PhysicalKeyTranslation::Char('.');
+        }
+        if let Some(ch) = translate_vk_fallback(vk, shift_down, caps_on) {
+            return PhysicalKeyTranslation::Char(ch);
+        }
+    }
+    PhysicalKeyTranslation::None
 }
 
 const WINDOWS_RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -2001,5 +2914,266 @@ mod tests {
             0,
             "input gate thread id should be cleared on clean teardown"
         );
+        assert_eq!(
+            INPUT_GATE_FOCUS_SINK_HWND.load(Ordering::SeqCst),
+            0,
+            "focus sink HWND should be destroyed and cleared on clean teardown"
+        );
+        assert!(
+            !INPUT_GATE_UIPI_SHIELD_ACTIVE.load(Ordering::SeqCst),
+            "UIPI click shield should be reset on clean teardown"
+        );
+    }
+
+    #[test]
+    fn windows_vk_fallback_covers_all_ascii_letters_digits_and_shifted_punctuation() {
+        // Letters obey `shift_down ^ caps_on`.
+        assert_eq!(translate_vk_fallback(b'A' as u16, false, false), Some('a'));
+        assert_eq!(translate_vk_fallback(b'A' as u16, true, false), Some('A'));
+        assert_eq!(translate_vk_fallback(b'A' as u16, false, true), Some('A'));
+        assert_eq!(translate_vk_fallback(b'A' as u16, true, true), Some('a'));
+        assert_eq!(translate_vk_fallback(b'Z' as u16, false, false), Some('z'));
+        assert_eq!(translate_vk_fallback(b'Z' as u16, true, false), Some('Z'));
+
+        // Number row unshifted and shifted symbols.
+        let shifted_digits = [
+            (b'1', '!'),
+            (b'2', '@'),
+            (b'3', '#'),
+            (b'4', '$'),
+            (b'5', '%'),
+            (b'6', '^'),
+            (b'7', '&'),
+            (b'8', '*'),
+            (b'9', '('),
+            (b'0', ')'),
+        ];
+        for (vk, shifted) in shifted_digits {
+            assert_eq!(
+                translate_vk_fallback(vk as u16, false, false),
+                Some(vk as char)
+            );
+            assert_eq!(
+                translate_vk_fallback(vk as u16, true, true),
+                Some(shifted),
+                "CapsLock must not affect shifted top-row digits"
+            );
+        }
+
+        // Standard ANSI US punctuation & Numpad operators.
+        let oem_pairs = [
+            (VK_OEM_MINUS, '-', '_'),
+            (VK_OEM_PLUS, '=', '+'),
+            (VK_OEM_4, '[', '{'),
+            (VK_OEM_6, ']', '}'),
+            (VK_OEM_5, '\\', '|'),
+            (VK_OEM_102, '\\', '|'),
+            (VK_OEM_1, ';', ':'),
+            (VK_OEM_7, '\'', '"'),
+            (VK_OEM_COMMA, ',', '<'),
+            (VK_OEM_PERIOD, '.', '>'),
+            (VK_OEM_2, '/', '?'),
+            (VK_OEM_3, '`', '~'),
+        ];
+        for (vk, unshifted, shifted) in oem_pairs {
+            assert_eq!(translate_vk_fallback(vk, false, false), Some(unshifted));
+            assert_eq!(translate_vk_fallback(vk, true, false), Some(shifted));
+        }
+        assert_eq!(translate_vk_fallback(VK_SPACE, false, false), Some(' '));
+        assert_eq!(translate_vk_fallback(VK_MULTIPLY, false, false), Some('*'));
+        assert_eq!(translate_vk_fallback(VK_ADD, false, false), Some('+'));
+        assert_eq!(translate_vk_fallback(VK_SUBTRACT, false, false), Some('-'));
+        assert_eq!(translate_vk_fallback(VK_DIVIDE, false, false), Some('/'));
+    }
+
+    #[test]
+    fn windows_translate_physical_key_handles_numpad_and_printable_keys_deterministically() {
+        // Numpad operators work regardless of NumLock state.
+        assert_eq!(
+            translate_physical_key(VK_MULTIPLY, 0, false, false),
+            PhysicalKeyTranslation::Char('*')
+        );
+        assert_eq!(
+            translate_physical_key(VK_ADD, 0, false, false),
+            PhysicalKeyTranslation::Char('+')
+        );
+        assert_eq!(
+            translate_physical_key(VK_SUBTRACT, 0, false, false),
+            PhysicalKeyTranslation::Char('-')
+        );
+        assert_eq!(
+            translate_physical_key(VK_DIVIDE, 0, false, false),
+            PhysicalKeyTranslation::Char('/')
+        );
+
+        let numlock_on = unsafe { (GetKeyState(VK_NUMLOCK as i32) & 1) != 0 };
+        for i in 0u16..=9 {
+            let vk = VK_NUMPAD0 + i;
+            let got = translate_physical_key(vk, 0, false, false);
+            if numlock_on {
+                let expected = (b'0' + i as u8) as char;
+                assert_eq!(
+                    got,
+                    PhysicalKeyTranslation::Char(expected),
+                    "Numpad {i} must translate to '{expected}' when NumLock is ON"
+                );
+            } else {
+                assert_eq!(
+                    got,
+                    PhysicalKeyTranslation::NumLockOffHint,
+                    "Numpad {i} must emit NumLockOffHint (never silent None) when NumLock is OFF"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn windows_modifier_reconciler_heals_pre_held_ctrl_alt_without_dropping_post_lock_shift() {
+        let pre_ctrl_alt = MOD_LCTRL | MOD_LALT;
+
+        // 1. OS async key state already shows Left Ctrl released -> cleared in 0ms!
+        assert_eq!(
+            reconcile_modifier_mask(pre_ctrl_alt, 1_000, 1_020, MOD_LALT, pre_ctrl_alt),
+            MOD_LALT
+        );
+        assert_eq!(
+            reconcile_modifier_mask(pre_ctrl_alt, 1_000, 1_020, 0, pre_ctrl_alt),
+            0
+        );
+
+        // 2. Pre-held Ctrl+Alt missed WM_KEYUP across UIPI/Secure Desktop -> auto-cleared after timeout
+        //    so password characters are never silently blocked.
+        assert_eq!(
+            reconcile_modifier_mask(
+                pre_ctrl_alt,
+                1_000,
+                1_000 + PRE_HELD_MODIFIER_STALE_MS,
+                pre_ctrl_alt,
+                pre_ctrl_alt
+            ),
+            0
+        );
+
+        // 3. Post-lock Shift (`pre_held_mod_mask == 0`) held for 10s on a non-repeating laptop keyboard
+        //    must NOT be cleared prematurely.
+        assert_eq!(
+            reconcile_modifier_mask(MOD_LSHIFT, 1_000, 11_000, 0, 0),
+            MOD_LSHIFT
+        );
+    }
+
+    #[test]
+    fn windows_pre_held_hotkey_lifecycle_passes_single_keyup_and_suppresses_autorepeat() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ctx = ActiveHookContext::new(LockMode::Ghost, tx);
+
+        // Simulate `Ctrl + Alt + L` held down at lock entry.
+        let vk_l = b'L' as u16;
+        ctx.pre_held_keys[VK_LCONTROL as usize].store(true, Ordering::Release);
+        ctx.pre_held_keys[VK_CONTROL as usize].store(true, Ordering::Release);
+        ctx.pre_held_keys[VK_LMENU as usize].store(true, Ordering::Release);
+        ctx.pre_held_keys[VK_MENU as usize].store(true, Ordering::Release);
+        ctx.pre_held_keys[vk_l as usize].store(true, Ordering::Release);
+        ctx.modifier_mask
+            .store(MOD_LCTRL | MOD_LALT, Ordering::Release);
+
+        // Pre-lock `'L'` is still marked pre-held (suppresses auto-repeat KEYDOWN).
+        assert!(ctx.is_pre_held(vk_l));
+
+        // First physical KEYUP for `'L'`, `Alt`, `Ctrl` returns `true` (pass through to `win32k`).
+        assert!(ctx.take_pre_held_release(vk_l));
+        assert!(!ctx.is_pre_held(vk_l));
+        assert!(
+            !ctx.take_pre_held_release(vk_l),
+            "post-lock L KEYUP must be swallowed"
+        );
+
+        ctx.update_modifier(VK_LMENU, false, 100);
+        assert!(ctx.take_pre_held_release(VK_LMENU));
+        assert!(
+            !ctx.is_pre_held(VK_MENU),
+            "generic VK_MENU must clear when L/R clear"
+        );
+        assert!(!ctx.take_pre_held_release(VK_LMENU));
+
+        ctx.update_modifier(VK_LCONTROL, false, 110);
+        assert!(ctx.take_pre_held_release(VK_LCONTROL));
+        assert!(
+            !ctx.is_pre_held(VK_CONTROL),
+            "generic VK_CONTROL must clear when L/R clear"
+        );
+        assert!(!ctx.take_pre_held_release(VK_LCONTROL));
+
+        assert_eq!(ctx.effective_modifiers(120), (false, false, false, false));
+
+        // AltGr (`LCtrl + RAlt`) is recognized cleanly for international password symbols.
+        ctx.update_modifier(VK_LCONTROL, true, 200);
+        ctx.update_modifier(VK_RMENU, true, 200);
+        assert_eq!(ctx.effective_modifiers(210), (false, true, true, true));
+    }
+
+    #[test]
+    fn windows_uipi_isolation_classifier_and_live_process_profile_work_cleanly() {
+        let medium = ProcessUipiProfile {
+            integrity_rid: 0x2000,
+            ui_access: false,
+        };
+        // Low & standard Medium-IL windows do NOT block WH_KEYBOARD_LL (leave focus untouched for Ghost Mode).
+        assert!(!is_target_uipi_isolated(
+            medium,
+            Ok(ProcessUipiProfile {
+                integrity_rid: 0x1000,
+                ui_access: false
+            })
+        ));
+        assert!(!is_target_uipi_isolated(medium, Ok(medium)));
+
+        // Medium+UIAccess (osk.exe / Magnifier), High-IL (Admin), and System-IL DO block Medium-IL WH_KEYBOARD_LL.
+        assert!(is_target_uipi_isolated(
+            medium,
+            Ok(ProcessUipiProfile {
+                integrity_rid: 0x2000,
+                ui_access: true
+            })
+        ));
+        assert!(is_target_uipi_isolated(
+            medium,
+            Ok(ProcessUipiProfile {
+                integrity_rid: 0x3000,
+                ui_access: false
+            })
+        ));
+        assert!(is_target_uipi_isolated(
+            medium,
+            Ok(ProcessUipiProfile {
+                integrity_rid: 0x4000,
+                ui_access: false
+            })
+        ));
+
+        // Access-denied protected processes count as UIPI-isolated; exited PIDs (87) do not.
+        assert!(is_target_uipi_isolated(medium, Err(ERROR_ACCESS_DENIED)));
+        assert!(!is_target_uipi_isolated(medium, Err(87)));
+
+        // Live Windows token query on current process + hidden focus-sink window lifecycle.
+        let self_pid = unsafe { GetCurrentProcessId() };
+        let profile = query_process_uipi_profile(self_pid)
+            .expect("query_process_uipi_profile on current process must succeed");
+        assert!(
+            profile.integrity_rid >= 0x2000,
+            "expected at least Medium-IL (0x2000), got {:#x}",
+            profile.integrity_rid
+        );
+
+        let sink = create_input_focus_sink_window();
+        assert!(!sink.is_null(), "focus sink HWND should create cleanly");
+        unsafe {
+            assert_ne!(
+                IsWindow(sink),
+                0,
+                "focus sink HWND must be a valid Win32 window"
+            );
+            DestroyWindow(sink);
+        }
     }
 }

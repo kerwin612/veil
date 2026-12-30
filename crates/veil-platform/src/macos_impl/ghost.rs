@@ -37,11 +37,25 @@ const K_CG_ANNOTATED_SESSION_EVENT_TAP: u32 = 2;
 const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
 const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
 const K_CG_EVENT_TAP_OPTION_LISTEN_ONLY: u32 = 1;
+const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM: i32 = 1;
 const K_CG_EVENT_SOURCE_UNIX_PROCESS_ID: u32 = 41;
+const K_CG_KEYBOARD_EVENT_AUTOREPEAT: u32 = 8;
 const K_CG_KEYBOARD_EVENT_KEYCODE: u32 = 9;
 const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
 const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
 const K_CG_CONFIGURE_FOR_APP_ONLY: u32 = 0;
+
+const K_CG_EVENT_FLAG_MASK_ALPHASHIFT: u64 = 0x0001_0000;
+const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x0002_0000;
+const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 0x0004_0000;
+const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 0x0008_0000;
+const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x0010_0000;
+/// Generic + device-dependent Shift/Ctrl/Option/Command modifier bits (excluding CapsLock).
+const PRE_HELD_MODIFIER_MASK: u64 = K_CG_EVENT_FLAG_MASK_SHIFT
+    | K_CG_EVENT_FLAG_MASK_CONTROL
+    | K_CG_EVENT_FLAG_MASK_ALTERNATE
+    | K_CG_EVENT_FLAG_MASK_COMMAND
+    | 0x0000_FFFF;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
@@ -88,6 +102,8 @@ unsafe extern "C" {
         user_info: *mut c_void,
     ) -> *mut c_void;
     fn CGEventTapEnable(tap: *mut c_void, enable: bool);
+    fn CGEventGetFlags(event: CGEventRef) -> u64;
+    fn CGEventSourceFlagsState(state_id: i32) -> u64;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     fn CGEventKeyboardGetUnicodeString(
         event: CGEventRef,
@@ -567,11 +583,69 @@ struct TapState {
     tap_port: AtomicPtr<c_void>,
     last_activity_ms: AtomicU64,
     started_at: Instant,
+    /// Modifier flags physically held down at the instant the lock tap enabled (e.g. `Ctrl+Option`
+    /// or `Cmd+Ctrl` from the global lock shortcut). Their matching release `FlagsChanged` events
+    /// are allowed through to WindowServer so macOS never keeps modifiers stuck after unlock.
+    pre_held_modifiers: AtomicU64,
+    /// 128-bit bitset of physical keycodes (`0..128`) whose `KeyDown` occurred *after* lock engaged.
+    /// A `KeyUp` for a keycode outside this set (e.g. the `'L'` key from `Ctrl+Option+L`) is passed
+    /// through once so the OS releases the pre-lock key cleanly.
+    locked_keydown_lo: AtomicU64,
+    locked_keydown_hi: AtomicU64,
 }
 
-fn translate_keycode_fallback(keycode: i64) -> Option<char> {
+impl TapState {
+    fn record_locked_keydown(&self, keycode: i64, is_autorepeat: bool) -> bool {
+        if !(0..128).contains(&keycode) {
+            return !is_autorepeat;
+        }
+        let (slot, bit) = if keycode < 64 {
+            (&self.locked_keydown_lo, 1u64 << (keycode as u32))
+        } else {
+            (&self.locked_keydown_hi, 1u64 << ((keycode - 64) as u32))
+        };
+        if is_autorepeat && (slot.load(Ordering::Acquire) & bit) == 0 {
+            return false;
+        }
+        slot.fetch_or(bit, Ordering::AcqRel);
+        true
+    }
+
+    fn take_locked_keydown_on_keyup(&self, keycode: i64) -> bool {
+        if !(0..128).contains(&keycode) {
+            return true;
+        }
+        let (slot, bit) = if keycode < 64 {
+            (&self.locked_keydown_lo, 1u64 << (keycode as u32))
+        } else {
+            (&self.locked_keydown_hi, 1u64 << ((keycode - 64) as u32))
+        };
+        (slot.fetch_and(!bit, Ordering::AcqRel) & bit) != 0
+    }
+
+    fn should_passthrough_pre_held_flags_changed(&self, flags: u64) -> bool {
+        let masked = flags & PRE_HELD_MODIFIER_MASK;
+        let mut prev = self.pre_held_modifiers.load(Ordering::Acquire);
+        while prev != 0 {
+            let remaining = prev & masked;
+            let newly_added = masked & !prev;
+            match self.pre_held_modifiers.compare_exchange_weak(
+                prev,
+                remaining,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return remaining != prev && newly_added == 0,
+                Err(actual) => prev = actual,
+            }
+        }
+        false
+    }
+}
+
+fn translate_keycode_fallback(keycode: i64, shift_down: bool, caps_on: bool) -> Option<char> {
     // Fallback ANSI US mapping only when `CGEventKeyboardGetUnicodeString` returns empty.
-    let ch = match keycode {
+    let base = match keycode {
         0 => 'a',
         1 => 's',
         2 => 'd',
@@ -589,40 +663,185 @@ fn translate_keycode_fallback(keycode: i64) -> Option<char> {
         15 => 'r',
         16 => 'y',
         17 => 't',
-        18 => '1',
-        19 => '2',
-        20 => '3',
-        21 => '4',
-        22 => '6',
-        23 => '5',
-        24 => '=',
-        25 => '9',
-        26 => '7',
-        27 => '-',
-        28 => '8',
-        29 => '0',
-        30 => ']',
+        18 => {
+            if shift_down {
+                '!'
+            } else {
+                '1'
+            }
+        }
+        19 => {
+            if shift_down {
+                '@'
+            } else {
+                '2'
+            }
+        }
+        20 => {
+            if shift_down {
+                '#'
+            } else {
+                '3'
+            }
+        }
+        21 => {
+            if shift_down {
+                '$'
+            } else {
+                '4'
+            }
+        }
+        22 => {
+            if shift_down {
+                '^'
+            } else {
+                '6'
+            }
+        }
+        23 => {
+            if shift_down {
+                '%'
+            } else {
+                '5'
+            }
+        }
+        24 => {
+            if shift_down {
+                '+'
+            } else {
+                '='
+            }
+        }
+        25 => {
+            if shift_down {
+                '('
+            } else {
+                '9'
+            }
+        }
+        26 => {
+            if shift_down {
+                '&'
+            } else {
+                '7'
+            }
+        }
+        27 => {
+            if shift_down {
+                '_'
+            } else {
+                '-'
+            }
+        }
+        28 => {
+            if shift_down {
+                '*'
+            } else {
+                '8'
+            }
+        }
+        29 => {
+            if shift_down {
+                ')'
+            } else {
+                '0'
+            }
+        }
+        30 => {
+            if shift_down {
+                '}'
+            } else {
+                ']'
+            }
+        }
         31 => 'o',
         32 => 'u',
-        33 => '[',
+        33 => {
+            if shift_down {
+                '{'
+            } else {
+                '['
+            }
+        }
         34 => 'i',
         35 => 'p',
         37 => 'l',
         38 => 'j',
-        39 => '\'',
+        39 => {
+            if shift_down {
+                '"'
+            } else {
+                '\''
+            }
+        }
         40 => 'k',
-        41 => ';',
-        42 => '\\',
-        43 => ',',
-        44 => '/',
+        41 => {
+            if shift_down {
+                ':'
+            } else {
+                ';'
+            }
+        }
+        42 => {
+            if shift_down {
+                '|'
+            } else {
+                '\\'
+            }
+        }
+        43 => {
+            if shift_down {
+                '<'
+            } else {
+                ','
+            }
+        }
+        44 => {
+            if shift_down {
+                '?'
+            } else {
+                '/'
+            }
+        }
         45 => 'n',
         46 => 'm',
-        47 => '.',
+        47 => {
+            if shift_down {
+                '>'
+            } else {
+                '.'
+            }
+        }
         49 => ' ',
-        50 => '`',
+        50 => {
+            if shift_down {
+                '~'
+            } else {
+                '`'
+            }
+        }
+        65 => '.',
+        67 => '*',
+        69 => '+',
+        75 => '/',
+        78 => '-',
+        82 => '0',
+        83 => '1',
+        84 => '2',
+        85 => '3',
+        86 => '4',
+        87 => '5',
+        88 => '6',
+        89 => '7',
+        91 => '8',
+        92 => '9',
         _ => return None,
     };
-    Some(ch)
+    if base.is_ascii_lowercase() && (shift_down ^ caps_on) {
+        Some(base.to_ascii_uppercase())
+    } else {
+        Some(base)
+    }
 }
 
 extern "C" fn ghost_tap_callback(
@@ -672,18 +891,88 @@ extern "C" fn ghost_tap_callback(
         }
     }
 
+    // KeyUp (11): allow release of keys held from BEFORE lock (e.g. 'L' in Ctrl+Option+L)
+    // so WindowServer/AppKit never retains stuck pre-lock key state after unlock.
+    if event_type == 11 {
+        let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
+        if !state.take_locked_keydown_on_keyup(keycode) {
+            return event;
+        }
+        return null_mut();
+    }
+
+    // FlagsChanged (12): allow CapsLock toggle + release of pre-held hotkey modifiers
+    // (Ctrl / Option / Cmd / Shift) so macOS never exhibits stuck modifiers after unlock.
+    if event_type == 12 {
+        let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
+        let flags = unsafe { CGEventGetFlags(event) };
+        if keycode == 57 {
+            let caps_on = (flags & K_CG_EVENT_FLAG_MASK_ALPHASHIFT) != 0;
+            let _ = state.tx.send(PhysicalKeyEvent::InputHint(
+                if caps_on {
+                    "Caps Lock ON"
+                } else {
+                    "Caps Lock OFF"
+                }
+                .into(),
+            ));
+            return event;
+        }
+        if state.should_passthrough_pre_held_flags_changed(flags) {
+            return event;
+        }
+        return null_mut();
+    }
+
     // KeyDown (10): capture unlock password keystrokes and swallow them from background apps.
     if event_type == 10 {
         let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
+        let is_autorepeat =
+            unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_AUTOREPEAT) } != 0;
+        if !state.record_locked_keydown(keycode, is_autorepeat) {
+            return null_mut();
+        }
+        let flags = unsafe { CGEventGetFlags(event) };
+        let shift_down = (flags & K_CG_EVENT_FLAG_MASK_SHIFT) != 0;
+        let caps_on = (flags & K_CG_EVENT_FLAG_MASK_ALPHASHIFT) != 0;
+        let ctrl_down = (flags & K_CG_EVENT_FLAG_MASK_CONTROL) != 0;
+        let cmd_down = (flags & K_CG_EVENT_FLAG_MASK_COMMAND) != 0;
+
         match keycode {
             36 | 76 => {
                 let _ = state.tx.send(PhysicalKeyEvent::Enter);
             }
             51 => {
-                let _ = state.tx.send(PhysicalKeyEvent::Backspace);
+                let ev = if cmd_down || ctrl_down {
+                    PhysicalKeyEvent::Clear
+                } else {
+                    PhysicalKeyEvent::Backspace
+                };
+                let _ = state.tx.send(ev);
             }
             53 => {
                 let _ = state.tx.send(PhysicalKeyEvent::Clear);
+            }
+            48 => {
+                if cmd_down {
+                    let _ = state
+                        .tx
+                        .send(PhysicalKeyEvent::BlockedShortcut("Cmd+Tab".into()));
+                } else {
+                    let _ = state.tx.send(PhysicalKeyEvent::InputHint(
+                        "Password prompt ready · type password and press Return".into(),
+                    ));
+                }
+            }
+            _ if cmd_down || ctrl_down => {
+                let label = if cmd_down {
+                    "Cmd shortcut"
+                } else {
+                    "Ctrl shortcut"
+                };
+                let _ = state
+                    .tx
+                    .send(PhysicalKeyEvent::BlockedShortcut(label.into()));
             }
             _ => {
                 let mut len: c_ulong = 0;
@@ -701,7 +990,8 @@ extern "C" fn ghost_tap_callback(
                         }
                     }
                 }
-                if !sent && let Some(ch) = translate_keycode_fallback(keycode) {
+                if !sent && let Some(ch) = translate_keycode_fallback(keycode, shift_down, caps_on)
+                {
                     let _ = state.tx.send(PhysicalKeyEvent::Char(ch));
                 }
             }
@@ -762,12 +1052,18 @@ pub fn start_input_gate(
     let handle = thread::Builder::new()
         .name("veil-macos-input-gate".into())
         .spawn(move || {
+            let initial_mods = unsafe {
+                CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM) & PRE_HELD_MODIFIER_MASK
+            };
             let state = Box::new(TapState {
                 mode,
                 tx,
                 tap_port: AtomicPtr::new(null_mut()),
                 last_activity_ms: AtomicU64::new(0),
                 started_at: Instant::now(),
+                pre_held_modifiers: AtomicU64::new(initial_mods),
+                locked_keydown_lo: AtomicU64::new(0),
+                locked_keydown_hi: AtomicU64::new(0),
             });
             let state_ptr = Box::into_raw(state);
 
@@ -851,5 +1147,51 @@ pub fn start_input_gate(
                 code: 2,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_tap_state_passes_pre_held_hotkey_releases_and_blocks_post_lock_keys() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let pre_mods = K_CG_EVENT_FLAG_MASK_CONTROL | K_CG_EVENT_FLAG_MASK_ALTERNATE;
+        let state = TapState {
+            mode: LockMode::Ghost,
+            tx,
+            tap_port: AtomicPtr::new(null_mut()),
+            last_activity_ms: AtomicU64::new(0),
+            started_at: Instant::now(),
+            pre_held_modifiers: AtomicU64::new(pre_mods),
+            locked_keydown_lo: AtomicU64::new(0),
+            locked_keydown_hi: AtomicU64::new(0),
+        };
+
+        // Pre-lock hotkey key 'L' (keycode 37): auto-repeat KeyDown is ignored, first KeyUp passes through!
+        assert!(!state.record_locked_keydown(37, true));
+        assert!(
+            !state.take_locked_keydown_on_keyup(37),
+            "pre-lock 'L' KeyUp should report not-locked-keydown so callback passes it through"
+        );
+
+        // Releasing Option then Control passes both FlagsChanged releases through to WindowServer.
+        assert!(state.should_passthrough_pre_held_flags_changed(K_CG_EVENT_FLAG_MASK_CONTROL));
+        assert!(state.should_passthrough_pre_held_flags_changed(0));
+        // Subsequent modifier presses/releases while locked are swallowed.
+        assert!(!state.should_passthrough_pre_held_flags_changed(K_CG_EVENT_FLAG_MASK_SHIFT));
+        assert!(!state.should_passthrough_pre_held_flags_changed(0));
+
+        // Normal post-lock typing ('a' = keycode 0) records KeyDown and swallows KeyUp.
+        assert!(state.record_locked_keydown(0, false));
+        assert!(state.take_locked_keydown_on_keyup(0));
+
+        // Shifted & CapsLock fallback translation.
+        assert_eq!(translate_keycode_fallback(0, false, false), Some('a'));
+        assert_eq!(translate_keycode_fallback(0, true, false), Some('A'));
+        assert_eq!(translate_keycode_fallback(0, false, true), Some('A'));
+        assert_eq!(translate_keycode_fallback(0, true, true), Some('a'));
+        assert_eq!(translate_keycode_fallback(18, true, false), Some('!'));
     }
 }

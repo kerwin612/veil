@@ -4,6 +4,17 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.11] - 2026-12-30
+
+### Fixed
+- **Stuck `Ctrl+Alt` Modifiers After Global Shortcut Lock + Unlock (`crates/veil-platform/src/windows_impl.rs`, `macos_impl/ghost.rs`)**:
+  - Fixed a kernel key-state desynchronization on both Windows (`win32k` `gafAsyncKeyState`) and macOS (`CGEventTap` `FlagsChanged` / `KeyUp`) when engaging Lock Screen via a global hotkey such as `Ctrl+Alt+L`: installing `WH_KEYBOARD_LL` / `CGEventTap` while the user's fingers were still holding `Ctrl+Alt+L` previously swallowed the subsequent `WM_KEYUP` / `FlagsChanged` release events, leaving the OS convinced `Ctrl` and `Alt` were permanently held down even after unlocking until manually tapped again.
+  - Veil now snapshots pre-held physical keys and modifiers upon input-gate activation, passes through their single matching key-up / modifier-release event to the OS while suppressing pre-lock hotkey auto-repeat, and synthesizes a clean `KEYUP` on teardown if any pre-held modifier remained stuck across a desktop transition.
+- **Unresponsive Password Typing Under Elevated Windows (UIPI), Stale Modifiers & Numpad/Dead-Key Layouts (`crates/veil-platform/src/windows_impl.rs`, `traits.rs`, `crates/veil-ui/src/daemon.rs`)**:
+  - **Windows UIPI Foreground Defense**: Under Windows User Interface Privilege Isolation, `win32k` silently skips Medium-IL `WH_KEYBOARD_LL` hooks whenever an Elevated (`High-IL` / Administrator / `UIAccess`) window holds foreground focus (or inherits focus when Veil's Control Center closes), previously causing dead keyboard input on the Lock Screen unless focus shifted (`Tab`) or unlocked via Remote Desktop. Veil now detects UIPI-isolated foreground/underlying windows via process token integrity & `TokenUIAccess` checks (leaving normal Medium-IL app focus untouched for Ghost Mode CUA agents), automatically parks foreground on an invisible Medium-IL focus sink, and arms a temporary click-to-focus Lock Screen shield with clear HUD guidance if an elevated popup resists background `SetForegroundWindow`.
+  - **Self-Healing Modifier State & `AltGr` Support**: Replaced single-boolean `ctrl_down`/`alt_down` flags (which permanently silenced all printable password typing if a modifier `WM_KEYUP` was lost across UIPI or Secure Desktop) with per-side modifier bitmasks, zero-delay OS async release reconciliation, focus-discontinuity cleanup, international `AltGr` (`LCtrl+RAlt`) symbol support, and explicit HUD feedback on blocked modifier chords (`Ctrl+...` / `Alt+...`) and `Tab`.
+  - **Bulletproof Key Translation & Hardware Lock Toggles**: Fixed Numpad `0–9` and operators (previously broken because `VK_NUMLOCK` was omitted from `ToUnicodeEx` key state), queried the active foreground thread's `HKL`, handled dead-key spacing glyphs (`'`, `"`, `^`, `` ` ``, `~`), added a complete ANSI US `VK_*` hardware fallback, and allowed `CapsLock`/`NumLock` hardware toggles through `win32k` with live HUD status hints (`Caps Lock ON/OFF`, `Num Lock ON/OFF`).
+
 ## [0.9.10] - 2026-12-29
 
 ### Fixed
