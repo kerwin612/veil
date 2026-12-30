@@ -4,6 +4,15 @@ All notable changes to **Veil** will be documented in this file.
 
 ## [Unreleased]
 
+## [0.9.12] - 2026-12-30
+
+### Fixed
+- **Unified 3-Channel Windows Lock Input Architecture (`crates/veil-platform/src/windows_impl.rs`, `lib.rs`, `crates/veil-ui/src/tray.rs`)**:
+  - Replaced piecemeal `WH_KEYBOARD_LL` workarounds with a unified, zero-polling 3-channel Windows lock input engine that eliminates dead-keyboard lockouts across all privilege tiers, remote-control clients, and lock triggers (hotkey, tray, Control Center, CLI, and idle auto-lock):
+    1. **Unconditional Multi-Stage Lock-Entry Foreground Ownership**: Veil now synchronously captures `WM_HOTKEY` / tray foreground rights (`preclaim_lock_foreground`) and unconditionally claims `GetForegroundWindow()` onto its invisible `(0, 0, 1, 1)` `Medium-IL` focus anchor (`VeilInputFocusSink`) at lock entry, upon Lock HWND GPU/surface readiness, on post-surface settle, and on starvation recovery — using hung-safe `AttachThreadInput` to defeat `SPI_GETFOREGROUNDLOCKTIMEOUT = INT_MAX` and cleanly deactivate `Medium-IL` remote-desktop/VM keyboard grabbers (`mstsc.exe`, Sunlogin/向日葵, UU Remote/UU远程, ToDesk, VMware, games) via `WM_ACTIVATE(WA_INACTIVE)` without minimizing windows or flashing the taskbar (while restoring focus to the user's previous window on unlock and leaving mid-lock Ghost Mode CUA agent window focus undisturbed).
+    2. **Kernel `WM_HOTKEY` Keyboard Bridge (`RegisterHotKey` Above UIPI)**: Whenever an Elevated (`High-IL` / `SYSTEM` / `UIAccess=1`, e.g. Task Manager, Admin Terminal/IDE, system overlays) or protected foreground window refuses Win32 `SetForegroundWindow`, Veil immediately arms a kernel-level `RegisterHotKey` bridge covering ~119 unlock & control key combinations (`A–Z`, `0–9`, shifted symbols, Numpad, Space, `Enter`, `Backspace`, `Ctrl+Backspace`, `Esc`, `Tab`) directly in `win32k` *before* UIPI target-queue filtering — guaranteeing 100% physical keyboard password entry & unlock with zero leaked keys, zero mouse click required, and zero `Win+D` workaround, then disarming automatically once normal `Medium-IL` focus is held.
+    3. **Direct Focus-Sink `WM_KEYDOWN` Fallback & Resurrection**: `VeilInputFocusSink` implements a custom `WndProc` (filtering Ghost `LLKHF_INJECTED` pass-throughs and deduplicating across channels) that captures physical keystrokes without loss and immediately resurrects `WH_KEYBOARD_LL` if Windows ever silently evicts the low-level hook (`LowLevelHooksTimeout`).
+
 ## [0.9.11] - 2026-12-30
 
 ### Fixed

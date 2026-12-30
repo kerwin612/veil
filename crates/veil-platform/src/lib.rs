@@ -26,6 +26,16 @@ pub use traits::{
     format_launch_at_startup_command,
 };
 
+/// Synchronously captures Win32 foreground activation permission on the thread receiving a global
+/// lock hotkey (`WM_HOTKEY`) or system-tray lock action before handing off across async channels.
+/// Zero-cost no-op on non-Windows platforms.
+pub fn preclaim_lock_foreground() {
+    #[cfg(target_os = "windows")]
+    {
+        windows_impl::preclaim_lock_foreground();
+    }
+}
+
 /// Create the platform-native backend for the current OS.
 pub fn default_backend() -> Arc<dyn PlatformBackend> {
     #[cfg(target_os = "windows")]

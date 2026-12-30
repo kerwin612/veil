@@ -285,6 +285,7 @@ fn handle_menu_event(ev_id: &MenuId, ids: &TrayMenuIds, hub: &StateHub) -> bool 
     } else if ids.preview_lock.as_ref().is_some_and(|id| id == ev_id) {
         hub.emit(HubEvent::PreviewLockRequested);
     } else if ids.lock_ghost.as_ref().is_some_and(|id| id == ev_id) {
+        veil_platform::preclaim_lock_foreground();
         hub.emit(HubEvent::LockRequested {
             mode: LockMode::Ghost,
         });
@@ -1091,6 +1092,7 @@ fn dispatch_hotkey_event(
         return;
     }
     if bound.lock.is_some_and(|h| h.id() == ev.id) {
+        veil_platform::preclaim_lock_foreground();
         hub.emit(HubEvent::LockRequested { mode: default_mode });
     } else if bound.panels.is_some_and(|h| h.id() == ev.id) {
         hub.toggle_all_panels();

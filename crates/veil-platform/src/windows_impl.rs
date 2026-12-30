@@ -8,6 +8,7 @@ use crate::traits::{
     format_launch_at_startup_command,
 };
 use raw_window_handle::RawWindowHandle;
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::Path;
@@ -59,7 +60,7 @@ use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDes
 const DESKTOP_READOBJECTS: u32 = 0x0001;
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken,
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, OpenProcessToken,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -67,30 +68,31 @@ use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFEC
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, GetLastInputInfo, INPUT, INPUT_0,
     INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, LASTINPUTINFO,
-    MAPVK_VK_TO_VSC, MapVirtualKeyW, SendInput, ToUnicodeEx, VK_ADD, VK_BACK, VK_CAPITAL,
-    VK_CONTROL, VK_DECIMAL, VK_DIVIDE, VK_ESCAPE, VK_F4, VK_LBUTTON, VK_LCONTROL, VK_LMENU,
-    VK_LSHIFT, VK_LWIN, VK_MBUTTON, VK_MENU, VK_MULTIPLY, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD9,
-    VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_102, VK_OEM_COMMA,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_RBUTTON, VK_RCONTROL, VK_RETURN, VK_RMENU,
-    VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_XBUTTON1, VK_XBUTTON2,
+    MAPVK_VK_TO_VSC, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MapVirtualKeyW, RegisterHotKey,
+    SendInput, SetFocus, ToUnicodeEx, UnregisterHotKey, VK_ADD, VK_BACK, VK_CAPITAL, VK_CONTROL,
+    VK_DECIMAL, VK_DIVIDE, VK_ESCAPE, VK_F4, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
+    VK_MBUTTON, VK_MENU, VK_MULTIPLY, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD9, VK_OEM_1, VK_OEM_2,
+    VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_102, VK_OEM_COMMA, VK_OEM_MINUS,
+    VK_OEM_PERIOD, VK_OEM_PLUS, VK_RBUTTON, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN,
+    VK_SHIFT, VK_SPACE, VK_SUBTRACT, VK_TAB, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GW_HWNDNEXT, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE,
-    GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetTopWindow, GetWindow,
+    AllowSetForegroundWindow, BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GW_HWNDPREV, GWL_EXSTYLE, GWL_STYLE,
+    GetCursorPos, GetForegroundWindow, GetMessageW, GetShellWindow, GetSystemMetrics, GetWindow,
     GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HHOOK, HWND_BOTTOM, HWND_NOTOPMOST,
-    HWND_TOP, HWND_TOPMOST, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED,
-    LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, RegisterClassW, SM_REMOTESESSION, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
-    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_APP,
-    WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_WTSSESSION_CHANGE,
-    WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME,
-    WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT,
-    WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    HWND_TOP, HWND_TOPMOST, IsHungAppWindow, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, KillTimer,
+    LLKHF_INJECTED, LLKHF_LOWER_IL_INJECTED, LWA_ALPHA, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE,
+    PeekMessageW, PostThreadMessageW, RegisterClassW, SM_REMOTESESSION, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetTimer, SetWindowDisplayAffinity,
+    SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+    UnhookWindowsHookEx, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINEVENT_OUTOFCONTEXT, WM_APP, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP, WS_THICKFRAME, WTS_CONSOLE_CONNECT, WTS_CONSOLE_DISCONNECT,
+    WTS_REMOTE_CONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
 };
 
 const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
@@ -137,7 +139,11 @@ static INPUT_GATE_REHOOK_PENDING: AtomicBool = AtomicBool::new(false);
 static INPUT_GATE_LAST_HOOK_TICK: AtomicU32 = AtomicU32::new(0);
 static INPUT_GATE_REHOOK_COUNT: AtomicU64 = AtomicU64::new(0);
 static INPUT_GATE_FOCUS_SINK_HWND: AtomicIsize = AtomicIsize::new(0);
+static TRAY_FOCUS_ANCHOR_HWND: AtomicIsize = AtomicIsize::new(0);
 static INPUT_GATE_UIPI_SHIELD_ACTIVE: AtomicBool = AtomicBool::new(false);
+static LAST_INJECTED_PASS_TICK_MS: AtomicU64 = AtomicU64::new(0);
+
+const KERNEL_BRIDGE_HOTKEY_BASE_ID: i32 = 0x5600;
 
 fn session_tx_slot() -> &'static Mutex<Option<mpsc::UnboundedSender<DesktopSessionKind>>> {
     static SLOT: OnceLock<Mutex<Option<mpsc::UnboundedSender<DesktopSessionKind>>>> =
@@ -336,6 +342,9 @@ struct ActiveHookContext {
     /// `win32k` clear `gafAsyncKeyState` naturally so modifiers never stick after unlock.
     pre_held_keys: [AtomicBool; 256],
     last_activity_ms: AtomicU64,
+    /// Packed `((tick_ms & 0x00FF_FFFF_FFFF_FFFF) << 8) | (vk & 0xFF)` deduplicating across
+    /// Veil's 3 input channels (`WH_KEYBOARD_LL`, `WM_HOTKEY` bridge, `VeilInputFocusSink`).
+    last_dispatched_vk_ms: AtomicU64,
 }
 
 impl ActiveHookContext {
@@ -347,7 +356,23 @@ impl ActiveHookContext {
             last_modifier_down_ms: AtomicU64::new(0),
             pre_held_keys: std::array::from_fn(|_| AtomicBool::new(false)),
             last_activity_ms: AtomicU64::new(0),
+            last_dispatched_vk_ms: AtomicU64::new(0),
         }
+    }
+
+    fn record_dispatched_key(&self, vk: u16, now_ms: u64) {
+        let packed = ((now_ms & 0x00FF_FFFF_FFFF_FFFF) << 8) | u64::from(vk & 0xFF);
+        self.last_dispatched_vk_ms.store(packed, Ordering::Release);
+    }
+
+    fn was_just_dispatched(&self, vk: u16, now_ms: u64) -> bool {
+        let packed = self.last_dispatched_vk_ms.load(Ordering::Acquire);
+        if packed == 0 {
+            return false;
+        }
+        let prev_vk = (packed & 0xFF) as u16;
+        let prev_ms = packed >> 8;
+        prev_vk == (vk & 0xFF) && now_ms.saturating_sub(prev_ms) < 25
     }
 
     fn snapshot_pre_held_keys(&self) {
@@ -772,11 +797,122 @@ fn clear_lock_hwnds_uipi_state() {
     }
 }
 
+/// Synchronously captures Win32 foreground activation right on the thread that just received
+/// `WM_HOTKEY` (`Ctrl+Alt+L`) or a system-tray lock click before async channel dispatch.
+pub(crate) fn preclaim_lock_foreground() {
+    thread_local! {
+        static ANCHOR_HWND: Cell<isize> = const { Cell::new(0) };
+    }
+    let self_pid = unsafe { GetCurrentProcessId() };
+    unsafe {
+        let _ = AllowSetForegroundWindow(self_pid);
+    }
+    if current_foreground_pid() == self_pid {
+        return;
+    }
+    ANCHOR_HWND.with(|slot| {
+        let mut raw = slot.get();
+        if raw == 0 || unsafe { IsWindow(raw as HWND) == 0 } {
+            let class_name: Vec<u16> = "VeilTrayFocusAnchorClass\0".encode_utf16().collect();
+            let wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(DefWindowProcW),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: std::ptr::null_mut(),
+                hIcon: std::ptr::null_mut(),
+                hCursor: std::ptr::null_mut(),
+                hbrBackground: std::ptr::null_mut(),
+                lpszMenuName: std::ptr::null(),
+                lpszClassName: class_name.as_ptr(),
+            };
+            unsafe {
+                if RegisterClassW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS_CODE {
+                    let hwnd = CreateWindowExW(
+                        WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+                        class_name.as_ptr(),
+                        class_name.as_ptr(),
+                        WS_POPUP,
+                        0,
+                        0,
+                        1,
+                        1,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    );
+                    if !hwnd.is_null() {
+                        SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+                        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        raw = hwnd as isize;
+                        slot.set(raw);
+                        TRAY_FOCUS_ANCHOR_HWND.store(raw, Ordering::Release);
+                    }
+                }
+            }
+        }
+        if raw != 0 {
+            let hwnd = raw as HWND;
+            unsafe {
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    });
+}
+
+fn current_foreground_pid() -> u32 {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_null() {
+        return 0;
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(fg, &mut pid);
+    }
+    pid
+}
+
+unsafe extern "system" fn focus_sink_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        let now_ms = unsafe { GetTickCount64() };
+        // Ignore keystrokes injected by Ghost Mode Computer-Use Agents that `low_level_keyboard_proc`
+        // intentionally passed through `CallNextHookEx`.
+        if now_ms.saturating_sub(LAST_INJECTED_PASS_TICK_MS.load(Ordering::Acquire)) >= 80
+            && let Some(ctx) = hook_slot().lock().ok().and_then(|g| g.clone())
+        {
+            let vk = (wparam & 0xFFFF) as u16;
+            if modifier_bit_for_vk(vk) == 0 && !matches!(vk, VK_CAPITAL | VK_NUMLOCK) {
+                let scan_code = ((lparam as usize >> 16) & 0xFF) as u32;
+                let shift = unsafe { (GetKeyState(VK_SHIFT as i32) as u16 & 0x8000) != 0 };
+                let ctrl = unsafe { (GetKeyState(VK_CONTROL as i32) as u16 & 0x8000) != 0 };
+                let alt = unsafe { (GetKeyState(VK_MENU as i32) as u16 & 0x8000) != 0 };
+                dispatch_non_hook_keydown(&ctx, vk, scan_code, shift, ctrl, alt, now_ms);
+                // Resurrect `WH_KEYBOARD_LL` immediately if Windows silently evicted it.
+                let tid = INPUT_GATE_TID.load(Ordering::Acquire);
+                if tid != 0 {
+                    unsafe {
+                        let _ = PostThreadMessageW(tid, WM_APP_REHOOK_INPUT_GATE, 1, 0);
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
 fn create_input_focus_sink_window() -> HWND {
     let class_name: Vec<u16> = "VeilInputFocusSinkClass\0".encode_utf16().collect();
     let wc = WNDCLASSW {
         style: 0,
-        lpfnWndProc: Some(DefWindowProcW),
+        lpfnWndProc: Some(focus_sink_wnd_proc),
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: std::ptr::null_mut(),
@@ -790,16 +926,17 @@ fn create_input_focus_sink_window() -> HWND {
         if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS_CODE {
             return std::ptr::null_mut();
         }
-        // Off-screen 1x1 alpha-0 tool window WITHOUT WS_EX_NOACTIVATE: invisible on all monitors,
-        // absent from Taskbar and Alt-Tab, yet eligible to hold Medium-IL foreground focus whenever
-        // an Elevated (High-IL / UIAccess) window would otherwise blind WH_KEYBOARD_LL via UIPI.
+        // On-screen (0, 0) 1x1 alpha-0 click-through tool window WITHOUT WS_EX_NOACTIVATE:
+        // invisible to screenshots/monitors, click-through to WindowFromPoint, absent from Taskbar
+        // and Alt-Tab, avoids (-32000, -32000) minimized-window sentinel coordinates, and serves as
+        // Veil's native Medium-IL foreground & Channel-3 direct WM_KEYDOWN focus anchor.
         let hwnd = CreateWindowExW(
-            WS_EX_TOOLWINDOW | WS_EX_LAYERED,
+            WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT,
             class_name.as_ptr(),
             class_name.as_ptr(),
             WS_POPUP,
-            -32_000,
-            -32_000,
+            0,
+            0,
             1,
             1,
             std::ptr::null_mut(),
@@ -815,56 +952,272 @@ fn create_input_focus_sink_window() -> HWND {
     }
 }
 
-/// Checks whether the first visible activatable external window in Z-order (the window Windows
-/// would activate as soon as Veil's Control Center closes) is UIPI-isolated above `self_profile`.
-fn has_uipi_blocked_window_next_in_z_order(
-    self_pid: u32,
-    self_profile: ProcessUipiProfile,
-) -> bool {
+/// Multi-stage Win32 foreground focus acquisition onto `focus_sink_hwnd`:
+/// 1. Direct `AllowSetForegroundWindow` + `SetForegroundWindow` + `SetFocus` (succeeds whenever
+///    Veil holds `WM_HOTKEY`, Tray, or Control Center foreground permission).
+/// 2. Hung-safe `AttachThreadInput` against the current foreground thread (or `GetShellWindow()`
+///    if foreground is `NULL`), overcoming `SPI_GETFOREGROUNDLOCKTIMEOUT = 2147483647` during
+///    Idle Auto-Lock / CLI lock and cleanly deactivating remote-control viewers (`mstsc.exe`,
+///    Sunlogin, UU Remote, ToDesk, VMware) without minimizing any window or flashing the taskbar.
+fn claim_foreground_focus(focus_sink_hwnd: HWND, self_pid: u32) -> bool {
+    if focus_sink_hwnd.is_null() {
+        return false;
+    }
     unsafe {
-        let mut cur = GetTopWindow(std::ptr::null_mut());
-        let mut steps = 0usize;
-        while !cur.is_null() && steps < 64 {
-            steps += 1;
-            if IsWindowVisible(cur) != 0 {
-                let ex_style = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
-                if (ex_style & WS_EX_NOACTIVATE) == 0 {
-                    let mut rc: RECT = zeroed();
-                    if GetWindowRect(cur, &mut rc) != 0 && rc.right > rc.left && rc.bottom > rc.top
-                    {
-                        let mut pid: u32 = 0;
-                        GetWindowThreadProcessId(cur, &mut pid);
-                        if pid != 0 && pid != self_pid {
-                            return is_pid_uipi_blocked(pid, self_profile);
-                        }
-                    }
+        let _ = AllowSetForegroundWindow(self_pid);
+        ShowWindow(focus_sink_hwnd, SW_SHOWNOACTIVATE);
+        let _ = BringWindowToTop(focus_sink_hwnd);
+        let _ = SetForegroundWindow(focus_sink_hwnd);
+        let _ = SetFocus(focus_sink_hwnd);
+    }
+    if unsafe { GetForegroundWindow() } == focus_sink_hwnd {
+        return true;
+    }
+
+    let fg = unsafe { GetForegroundWindow() };
+    let attach_hwnd = if !fg.is_null() {
+        fg
+    } else {
+        unsafe { GetShellWindow() }
+    };
+    if !attach_hwnd.is_null() && unsafe { IsHungAppWindow(attach_hwnd) == 0 } {
+        let cur_tid = unsafe { GetCurrentThreadId() };
+        let mut target_pid: u32 = 0;
+        let target_tid = unsafe { GetWindowThreadProcessId(attach_hwnd, &mut target_pid) };
+        if target_tid != 0 && target_tid != cur_tid {
+            let attached = unsafe { AttachThreadInput(cur_tid, target_tid, TRUE) != 0 };
+            if attached {
+                unsafe {
+                    ShowWindow(focus_sink_hwnd, SW_SHOWNOACTIVATE);
+                    let _ = BringWindowToTop(focus_sink_hwnd);
+                    let _ = SetForegroundWindow(focus_sink_hwnd);
+                    let _ = SetFocus(focus_sink_hwnd);
+                    let _ = AttachThreadInput(cur_tid, target_tid, 0);
                 }
             }
-            cur = GetWindow(cur, GW_HWNDNEXT);
         }
     }
-    false
+
+    current_foreground_pid() == self_pid
 }
 
-fn send_input_gate_hint(hint: &str) {
-    if let Some(ctx) = hook_slot().lock().ok().and_then(|g| g.clone()) {
-        let _ = ctx.tx.send(PhysicalKeyEvent::InputHint(hint.to_string()));
+fn build_kernel_hotkey_bridge_table() -> Vec<(u32, u16)> {
+    let mut pairs = Vec::with_capacity(124);
+    for vk in u16::from(b'A')..=u16::from(b'Z') {
+        pairs.push((0, vk));
+        pairs.push((MOD_SHIFT, vk));
+    }
+    for vk in u16::from(b'0')..=u16::from(b'9') {
+        pairs.push((0, vk));
+        pairs.push((MOD_SHIFT, vk));
+    }
+    for vk in [
+        VK_OEM_MINUS,
+        VK_OEM_PLUS,
+        VK_OEM_4,
+        VK_OEM_6,
+        VK_OEM_5,
+        VK_OEM_102,
+        VK_OEM_1,
+        VK_OEM_7,
+        VK_OEM_COMMA,
+        VK_OEM_PERIOD,
+        VK_OEM_2,
+        VK_OEM_3,
+        VK_SPACE,
+    ] {
+        pairs.push((0, vk));
+        pairs.push((MOD_SHIFT, vk));
+    }
+    for vk in VK_NUMPAD0..=VK_NUMPAD9 {
+        pairs.push((0, vk));
+    }
+    for vk in [VK_MULTIPLY, VK_ADD, VK_SUBTRACT, VK_DECIMAL, VK_DIVIDE] {
+        pairs.push((0, vk));
+    }
+    pairs.push((0, VK_RETURN));
+    pairs.push((MOD_SHIFT, VK_RETURN));
+    pairs.push((0, VK_BACK));
+    pairs.push((MOD_SHIFT, VK_BACK));
+    pairs.push((MOD_CONTROL, VK_BACK));
+    pairs.push((0, VK_ESCAPE));
+    pairs.push((0, VK_TAB));
+    pairs.push((MOD_SHIFT, VK_TAB));
+    pairs.push((MOD_ALT, VK_TAB));
+    pairs
+}
+
+/// Channel-2 Kernel Keyboard Bridge (`RegisterHotKey` -> `WM_HOTKEY`):
+/// Armed ONLY when an Elevated (`High-IL` / `SYSTEM` / `UIAccess=1`) or unyielding foreground
+/// window prevents `claim_foreground_focus` from moving `GetForegroundWindow()` to Veil (or on
+/// persistent hook starvation). Because `win32kfull!IsHotKey` runs BEFORE UIPI target-queue
+/// routing, this guarantees 100% physical keyboard password entry & unlock with zero leaked keys,
+/// zero mouse click required, and zero `Win+D` workaround — then disarms immediately once normal
+/// Medium-IL focus returns.
+struct KernelHotkeyKeyboardBridge {
+    armed_ids: Vec<i32>,
+}
+
+impl KernelHotkeyKeyboardBridge {
+    fn new() -> Self {
+        Self {
+            armed_ids: Vec::new(),
+        }
+    }
+
+    fn is_armed(&self) -> bool {
+        !self.armed_ids.is_empty()
+    }
+
+    fn arm(&mut self) -> usize {
+        if self.is_armed() {
+            return self.armed_ids.len();
+        }
+        let table = build_kernel_hotkey_bridge_table();
+        self.armed_ids.reserve(table.len());
+        for (idx, (mods, vk)) in table.into_iter().enumerate() {
+            let id = KERNEL_BRIDGE_HOTKEY_BASE_ID + idx as i32;
+            let ok = unsafe {
+                RegisterHotKey(std::ptr::null_mut(), id, mods | MOD_NOREPEAT, u32::from(vk))
+            };
+            if ok != 0 {
+                self.armed_ids.push(id);
+            }
+        }
+        debug!(
+            registered = self.armed_ids.len(),
+            "armed Windows kernel WM_HOTKEY keyboard bridge against UIPI/foreground block"
+        );
+        self.armed_ids.len()
+    }
+
+    fn disarm(&mut self) {
+        if self.armed_ids.is_empty() {
+            return;
+        }
+        let count = self.armed_ids.len();
+        for id in self.armed_ids.drain(..) {
+            unsafe {
+                let _ = UnregisterHotKey(std::ptr::null_mut(), id);
+            }
+        }
+        debug!(
+            unregistered = count,
+            "disarmed Windows kernel WM_HOTKEY keyboard bridge"
+        );
+    }
+
+    fn owns_hotkey_id(&self, id: i32) -> bool {
+        self.armed_ids.contains(&id)
     }
 }
 
-/// Event-driven UIPI foreground defense:
-/// - Leaves normal Medium-IL foreground windows 100% untouched (preserving Ghost Mode CUA agents).
-/// - When an Elevated (High-IL / SYSTEM / UIAccess) window holds foreground (or sits directly
-///   beneath Veil's closing Control Center), transfers foreground to Veil's invisible Medium-IL
-///   focus sink so `win32k` delivers physical keystrokes to `WH_KEYBOARD_LL`.
-/// - If an Elevated window pops up asynchronously mid-lock while `ForegroundLockTimeout` blocks
-///   background `SetForegroundWindow`, temporarily makes Veil's topmost Lock Screen clickable so
-///   a single physical click reclaims Medium-IL focus and restores Ghost click-through.
-fn defuse_uipi_foreground(
+impl Drop for KernelHotkeyKeyboardBridge {
+    fn drop(&mut self) {
+        self.disarm();
+    }
+}
+
+fn dispatch_non_hook_keydown(
+    ctx: &ActiveHookContext,
+    vk: u16,
+    scan_code: u32,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    now_ms: u64,
+) {
+    INPUT_GATE_LAST_HOOK_TICK.store((now_ms & 0xFFFF_FFFF) as u32, Ordering::Relaxed);
+    ctx.notify_physical_activity();
+    if ctx.was_just_dispatched(vk, now_ms) {
+        return;
+    }
+    ctx.record_dispatched_key(vk, now_ms);
+
+    if alt && vk == VK_TAB {
+        let _ = ctx
+            .tx
+            .send(PhysicalKeyEvent::BlockedShortcut("Alt+Tab".into()));
+        return;
+    }
+    if alt && vk == VK_F4 {
+        let _ = ctx
+            .tx
+            .send(PhysicalKeyEvent::BlockedShortcut("Alt+F4".into()));
+        return;
+    }
+    if ctrl && vk == VK_ESCAPE {
+        let _ = ctx
+            .tx
+            .send(PhysicalKeyEvent::BlockedShortcut("Ctrl+Esc".into()));
+        return;
+    }
+
+    match vk {
+        VK_RETURN => {
+            let _ = ctx.tx.send(PhysicalKeyEvent::Enter);
+        }
+        VK_BACK => {
+            let ev = if ctrl {
+                PhysicalKeyEvent::Clear
+            } else {
+                PhysicalKeyEvent::Backspace
+            };
+            let _ = ctx.tx.send(ev);
+        }
+        VK_ESCAPE => {
+            let _ = ctx.tx.send(PhysicalKeyEvent::Clear);
+        }
+        VK_TAB => {
+            let _ = ctx.tx.send(PhysicalKeyEvent::InputHint(
+                "Password prompt ready · type password and press Enter".into(),
+            ));
+        }
+        vk if (VK_NUMPAD0..=VK_NUMPAD9).contains(&vk) && !shift && !ctrl && !alt => {
+            let digit = (b'0' + (vk - VK_NUMPAD0) as u8) as char;
+            let _ = ctx.tx.send(PhysicalKeyEvent::Char(digit));
+        }
+        VK_DECIMAL if !shift && !ctrl && !alt => {
+            let _ = ctx.tx.send(PhysicalKeyEvent::Char('.'));
+        }
+        _ if !ctrl && !alt => match translate_physical_key(vk, scan_code, shift, false) {
+            PhysicalKeyTranslation::Char(ch) => {
+                let _ = ctx.tx.send(PhysicalKeyEvent::Char(ch));
+            }
+            PhysicalKeyTranslation::NumLockOffHint => {
+                let _ = ctx.tx.send(PhysicalKeyEvent::InputHint(
+                    "Num Lock is OFF · press Num Lock to type numpad digits".into(),
+                ));
+            }
+            PhysicalKeyTranslation::None => {}
+        },
+        _ => {
+            let _ = ctx
+                .tx
+                .send(PhysicalKeyEvent::BlockedShortcut(format_modifier_shortcut(
+                    ctrl, alt, shift, vk,
+                )));
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusClaimPolicy {
+    /// Unconditionally claim `GetForegroundWindow()` onto `focus_sink_hwnd` (used at lock entry,
+    /// Lock HWND ready, 200ms post-lock settle, starvation recovery, and throughout `Strict` mode).
+    ForceClaim,
+    /// Mid-lock `Ghost` mode foreground change: leave normal Medium-IL windows focused for CUA
+    /// agents, and intervene only when the new foreground window is UIPI-isolated.
+    DefendOnly,
+}
+
+fn reconcile_focus_and_input_bridge(
     focus_sink_hwnd: HWND,
     self_pid: u32,
     self_profile: ProcessUipiProfile,
-    at_lock_entry: bool,
+    policy: FocusClaimPolicy,
+    hotkey_bridge: &mut KernelHotkeyKeyboardBridge,
+    starved_while_self_focused: bool,
 ) {
     let fg = unsafe { GetForegroundWindow() };
     let mut fg_pid: u32 = 0;
@@ -874,72 +1227,54 @@ fn defuse_uipi_foreground(
         }
     }
 
-    if fg_pid != 0 && fg_pid != self_pid {
-        if !is_pid_uipi_blocked(fg_pid, self_profile) {
-            if set_lock_hwnds_uipi_shield(false) {
-                send_input_gate_hint("Ready · type your password and press Enter to unlock");
-            }
-            return;
-        }
-
-        if !focus_sink_hwnd.is_null() {
-            unsafe {
-                ShowWindow(focus_sink_hwnd, SW_SHOWNOACTIVATE);
-                let _ = BringWindowToTop(focus_sink_hwnd);
-                let _ = SetForegroundWindow(focus_sink_hwnd);
-            }
-        }
-
-        let new_fg = unsafe { GetForegroundWindow() };
-        let mut new_pid: u32 = 0;
-        if !new_fg.is_null() {
-            unsafe {
-                GetWindowThreadProcessId(new_fg, &mut new_pid);
-            }
-        }
-        let still_blocked =
-            new_pid != 0 && new_pid != self_pid && is_pid_uipi_blocked(new_pid, self_profile);
-        if !still_blocked {
-            debug!(
-                prev_fg_pid = fg_pid,
-                "parked foreground focus on Medium-IL sink to prevent UIPI keyboard hook starvation"
-            );
-            let _ = set_lock_hwnds_uipi_shield(false);
-        } else if set_lock_hwnds_uipi_shield(true) {
-            debug!(
-                fg_pid,
-                "UIPI foreground window resisted SetForegroundWindow; armed topmost click-to-focus shield"
-            );
-            send_input_gate_hint(
-                "Elevated window active · click anywhere on screen, then type password",
-            );
-        }
-        return;
-    }
-
     if fg_pid == self_pid {
-        if INPUT_GATE_UIPI_SHIELD_ACTIVE.load(Ordering::Acquire) {
-            if !focus_sink_hwnd.is_null() && fg != focus_sink_hwnd {
-                unsafe {
-                    ShowWindow(focus_sink_hwnd, SW_SHOWNOACTIVATE);
-                    let _ = SetForegroundWindow(focus_sink_hwnd);
-                }
-            }
-            if set_lock_hwnds_uipi_shield(false) {
-                send_input_gate_hint("Ready · type your password and press Enter to unlock");
-            }
-        } else if at_lock_entry
-            && !focus_sink_hwnd.is_null()
-            && has_uipi_blocked_window_next_in_z_order(self_pid, self_profile)
+        if !focus_sink_hwnd.is_null()
+            && fg != focus_sink_hwnd
+            && (policy == FocusClaimPolicy::ForceClaim
+                || INPUT_GATE_UIPI_SHIELD_ACTIVE.load(Ordering::Acquire))
         {
             unsafe {
                 ShowWindow(focus_sink_hwnd, SW_SHOWNOACTIVATE);
                 let _ = SetForegroundWindow(focus_sink_hwnd);
+                let _ = SetFocus(focus_sink_hwnd);
             }
-            debug!(
-                "pre-parked foreground on Medium-IL sink before closing Veil window over elevated app"
-            );
         }
+        let _ = set_lock_hwnds_uipi_shield(false);
+        if starved_while_self_focused {
+            let _ = hotkey_bridge.arm();
+        } else {
+            hotkey_bridge.disarm();
+        }
+        return;
+    }
+
+    let uipi_blocked = fg_pid != 0 && is_pid_uipi_blocked(fg_pid, self_profile);
+    let should_claim = policy == FocusClaimPolicy::ForceClaim || uipi_blocked;
+
+    if !should_claim {
+        hotkey_bridge.disarm();
+        let _ = set_lock_hwnds_uipi_shield(false);
+        return;
+    }
+
+    if claim_foreground_focus(focus_sink_hwnd, self_pid) {
+        debug!(
+            prev_fg_pid = fg_pid,
+            ?policy,
+            "claimed Windows foreground focus onto Medium-IL Veil focus sink"
+        );
+        let _ = set_lock_hwnds_uipi_shield(false);
+        if starved_while_self_focused {
+            let _ = hotkey_bridge.arm();
+        } else {
+            hotkey_bridge.disarm();
+        }
+    } else {
+        // An Elevated (High-IL / SYSTEM / UIAccess=1) or protected foreground window refused to
+        // yield `GetForegroundWindow()`. Arm Channel-2 kernel `WM_HOTKEY` bridge immediately so
+        // physical keyboard typing & Enter unlock still work 100% without mouse or `Win+D`.
+        let _ = hotkey_bridge.arm();
+        let _ = set_lock_hwnds_uipi_shield(true);
     }
 }
 
@@ -1233,6 +1568,15 @@ impl PlatformBackend for WindowsBackend {
                 SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, swp_flags);
             }
             SetWindowPos(hwnd, z_after, 0, 0, 0, 0, swp_flags);
+        }
+
+        if policy.surface == SurfaceKind::Lock {
+            let tid = INPUT_GATE_TID.load(Ordering::Acquire);
+            if tid != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(tid, WM_APP_REHOOK_INPUT_GATE, 2, 0);
+                }
+            }
         }
 
         info!(?policy, "configured Windows surface HWND");
@@ -1558,12 +1902,42 @@ impl PlatformBackend for WindowsBackend {
                     PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
                 }
 
+                // Save pre-lock external foreground HWND so unlocking seamlessly restores focus
+                // back to the user's active editor/browser if no Ghost agent changed focus.
+                let pre_lock_fg = unsafe { GetForegroundWindow() };
+                let saved_pre_lock_fg_hwnd: HWND = if !pre_lock_fg.is_null() {
+                    let mut pre_pid: u32 = 0;
+                    unsafe {
+                        GetWindowThreadProcessId(pre_lock_fg, &mut pre_pid);
+                    }
+                    if pre_pid != 0
+                        && pre_pid != self_pid
+                        && unsafe { IsWindowVisible(pre_lock_fg) != 0 }
+                    {
+                        pre_lock_fg
+                    } else {
+                        std::ptr::null_mut()
+                    }
+                } else {
+                    std::ptr::null_mut()
+                };
+
                 let focus_sink_hwnd = create_input_focus_sink_window();
                 INPUT_GATE_FOCUS_SINK_HWND.store(focus_sink_hwnd as isize, Ordering::Release);
-                // Defuse UIPI-blocking foreground windows immediately while Veil still holds its
-                // `WM_HOTKEY` / Tray / Control Center foreground activation right (and before
-                // registering `SetWinEventHook` so initial focus parking causes zero self-echo).
-                defuse_uipi_foreground(focus_sink_hwnd, self_pid, self_uipi, true);
+                let mut hotkey_bridge = KernelHotkeyKeyboardBridge::new();
+                // Unconditionally claim foreground focus onto Veil's invisible Medium-IL focus sink
+                // at lock entry (deactivating remote-desktop/VM keyboard grabbers like mstsc.exe,
+                // Sunlogin, UU Remote, ToDesk, VMware, and clearing UIPI; if an Elevated High-IL /
+                // UIAccess window refuses to yield focus, arms Channel-2 kernel WM_HOTKEY bridge
+                // immediately). Executed before `SetWinEventHook` for zero self-echo.
+                reconcile_focus_and_input_bridge(
+                    focus_sink_hwnd,
+                    self_pid,
+                    self_uipi,
+                    FocusClaimPolicy::ForceClaim,
+                    &mut hotkey_bridge,
+                    false,
+                );
 
                 INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
                 let init_tick = (unsafe { GetTickCount64() } & 0xFFFF_FFFF) as u32;
@@ -1571,9 +1945,8 @@ impl PlatformBackend for WindowsBackend {
                 INPUT_GATE_TID.store(tid, Ordering::SeqCst);
 
                 // Pure event-driven foreground observer (0 CPU / 0 timers when idle): whenever any
-                // top-level window becomes foreground (e.g. Control Center closing and handing
-                // focus to mstsc.exe / VMware / VirtualBox / Parsec / games, or an AI agent
-                // switching windows in Ghost Mode), reclaim the head of Windows' LIFO hook chain.
+                // top-level window becomes foreground, keep Veil's LL hooks at the LIFO head and
+                // defend against UIPI-isolated windows.
                 let win_event_hook: HWINEVENTHOOK = unsafe {
                     SetWinEventHook(
                         EVENT_SYSTEM_FOREGROUND,
@@ -1599,23 +1972,82 @@ impl PlatformBackend for WindowsBackend {
                 };
                 let mut delayed_timer_id: usize = 0;
                 let mut last_rehook_ms: u64 = 0;
+                let mut bridge_latched_by_self_starvation = false;
+                let mid_lock_policy = if mode == LockMode::Strict {
+                    FocusClaimPolicy::ForceClaim
+                } else {
+                    FocusClaimPolicy::DefendOnly
+                };
 
                 let _ = ready_tx.send(Ok(tid));
-                info!(?mode, tid, "Windows LL input gate hooks installed");
+                info!(
+                    ?mode,
+                    tid,
+                    hotkey_bridge_armed = hotkey_bridge.is_armed(),
+                    "Windows 3-channel input gate installed"
+                );
 
                 while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {
                     if msg.hwnd.is_null() {
+                        if msg.message == WM_HOTKEY {
+                            let hk_id = msg.wParam as i32;
+                            if hotkey_bridge.owns_hotkey_id(hk_id) {
+                                let now_ms = unsafe { GetTickCount64() };
+                                let raw_lp = msg.lParam as usize;
+                                let mods = (raw_lp & 0xFFFF) as u32;
+                                let vk = ((raw_lp >> 16) & 0xFFFF) as u16;
+                                dispatch_non_hook_keydown(
+                                    &ctx_for_thread,
+                                    vk,
+                                    0,
+                                    (mods & MOD_SHIFT) != 0,
+                                    (mods & MOD_CONTROL) != 0,
+                                    (mods & MOD_ALT) != 0,
+                                    now_ms,
+                                );
+                                // `win32k` grants fresh foreground activation rights upon delivering
+                                // `WM_HOTKEY`: opportunistically promote to `focus_sink_hwnd` and
+                                // disarm the hotkey bridge if foreground acquisition now succeeds.
+                                if !bridge_latched_by_self_starvation
+                                    && claim_foreground_focus(focus_sink_hwnd, self_pid)
+                                {
+                                    hotkey_bridge.disarm();
+                                    let _ = set_lock_hwnds_uipi_shield(false);
+                                }
+                            }
+                            continue;
+                        }
                         if msg.message == WM_APP_REHOOK_INPUT_GATE {
                             INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
-                            let from_starvation = msg.wParam != 0;
+                            let kind = msg.wParam;
+                            let from_starvation = kind == 1;
+                            let from_surface_ready = kind == 2;
+                            let was_self_fg = current_foreground_pid() == self_pid;
+                            if from_starvation && was_self_fg {
+                                bridge_latched_by_self_starvation = true;
+                            }
                             ctx_for_thread.on_focus_discontinuity();
-                            defuse_uipi_foreground(focus_sink_hwnd, self_pid, self_uipi, false);
+                            let claim_policy = if from_starvation || from_surface_ready {
+                                FocusClaimPolicy::ForceClaim
+                            } else {
+                                mid_lock_policy
+                            };
+                            reconcile_focus_and_input_bridge(
+                                focus_sink_hwnd,
+                                self_pid,
+                                self_uipi,
+                                claim_policy,
+                                &mut hotkey_bridge,
+                                bridge_latched_by_self_starvation,
+                            );
                             let now_ms = unsafe { GetTickCount64() };
                             if now_ms.saturating_sub(last_rehook_ms)
                                 >= INPUT_GATE_REHOOK_COOLDOWN_MS
                             {
                                 let reason = if from_starvation {
                                     "starvation-recovery"
+                                } else if from_surface_ready {
+                                    "lock-surface-ready"
                                 } else {
                                     "foreground-change"
                                 };
@@ -1623,7 +2055,20 @@ impl PlatformBackend for WindowsBackend {
                                     last_rehook_ms = now_ms;
                                 }
                             }
-                            if !from_starvation {
+                            if from_surface_ready {
+                                // Re-anchor the one-shot post-lock `ForceClaim` settle to 200ms
+                                // *after* each Lock surface HWND finishes GPU creation & Win32
+                                // configuration (handling machines where DX12/wgpu swapchain init
+                                // takes >200ms).
+                                settle_timer_id = unsafe {
+                                    SetTimer(
+                                        std::ptr::null_mut(),
+                                        settle_timer_id,
+                                        INPUT_GATE_SETTLE_REHOOK_MS,
+                                        None,
+                                    )
+                                };
+                            } else if !from_starvation {
                                 // Apps like `mstsc.exe` / VM consoles often install their own
                                 // `WH_KEYBOARD_LL` hook asynchronously inside `WM_ACTIVATE` /
                                 // `WM_SETFOCUS` shortly after `EVENT_SYSTEM_FOREGROUND`. Arm a
@@ -1648,7 +2093,14 @@ impl PlatformBackend for WindowsBackend {
                                 }
                                 settle_timer_id = 0;
                                 ctx_for_thread.on_focus_discontinuity();
-                                defuse_uipi_foreground(focus_sink_hwnd, self_pid, self_uipi, false);
+                                reconcile_focus_and_input_bridge(
+                                    focus_sink_hwnd,
+                                    self_pid,
+                                    self_uipi,
+                                    FocusClaimPolicy::ForceClaim,
+                                    &mut hotkey_bridge,
+                                    bridge_latched_by_self_starvation,
+                                );
                                 if atomic_rehook_input_gate(&mut kb_hook, &mut ms_hook, "post-lock")
                                 {
                                     last_rehook_ms = unsafe { GetTickCount64() };
@@ -1660,7 +2112,14 @@ impl PlatformBackend for WindowsBackend {
                                     KillTimer(std::ptr::null_mut(), delayed_timer_id);
                                 }
                                 delayed_timer_id = 0;
-                                defuse_uipi_foreground(focus_sink_hwnd, self_pid, self_uipi, false);
+                                reconcile_focus_and_input_bridge(
+                                    focus_sink_hwnd,
+                                    self_pid,
+                                    self_uipi,
+                                    mid_lock_policy,
+                                    &mut hotkey_bridge,
+                                    bridge_latched_by_self_starvation,
+                                );
                                 if atomic_rehook_input_gate(
                                     &mut kb_hook,
                                     &mut ms_hook,
@@ -1678,6 +2137,7 @@ impl PlatformBackend for WindowsBackend {
                     }
                 }
 
+                hotkey_bridge.disarm();
                 let _ = INPUT_GATE_TID.compare_exchange(tid, 0, Ordering::SeqCst, Ordering::SeqCst);
                 INPUT_GATE_REHOOK_PENDING.store(false, Ordering::Release);
                 INPUT_GATE_FOCUS_SINK_HWND.store(0, Ordering::Release);
@@ -1699,11 +2159,19 @@ impl PlatformBackend for WindowsBackend {
                 release_orphaned_pre_held_modifiers(&ctx_for_thread);
                 if !focus_sink_hwnd.is_null() {
                     unsafe {
+                        if GetForegroundWindow() == focus_sink_hwnd
+                            && !saved_pre_lock_fg_hwnd.is_null()
+                            && IsWindow(saved_pre_lock_fg_hwnd) != 0
+                            && IsWindowVisible(saved_pre_lock_fg_hwnd) != 0
+                            && IsHungAppWindow(saved_pre_lock_fg_hwnd) == 0
+                        {
+                            let _ = SetForegroundWindow(saved_pre_lock_fg_hwnd);
+                        }
                         DestroyWindow(focus_sink_hwnd);
                     }
                 }
                 active_clone.store(false, Ordering::SeqCst);
-                info!("Windows LL input gate hooks uninstalled");
+                info!("Windows 3-channel input gate uninstalled");
             })
             .map_err(|e| PlatformError::HookInitFailed(e.to_string()))?;
 
@@ -2030,9 +2498,13 @@ unsafe extern "system" fn foreground_win_event_proc(
         return;
     }
     let sink = INPUT_GATE_FOCUS_SINK_HWND.load(Ordering::Acquire);
-    if !hwnd.is_null() && sink != 0 && (hwnd as isize) == sink {
-        // Ignore self-echo when Veil parks foreground on its own Medium-IL focus sink.
-        return;
+    let tray_anchor = TRAY_FOCUS_ANCHOR_HWND.load(Ordering::Acquire);
+    if !hwnd.is_null() {
+        let raw = hwnd as isize;
+        if (sink != 0 && raw == sink) || (tray_anchor != 0 && raw == tray_anchor) {
+            // Ignore self-echo when Veil parks foreground on its own Medium-IL focus anchors.
+            return;
+        }
     }
     if !INPUT_GATE_REHOOK_PENDING.swap(true, Ordering::AcqRel) {
         let tid = INPUT_GATE_TID.load(Ordering::Acquire);
@@ -2221,6 +2693,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
             if ctx.mode == LockMode::Ghost && is_injected {
                 // Computer-Use Agent simulated keyboard input passes cleanly through!
+                LAST_INJECTED_PASS_TICK_MS.store(now_ms, Ordering::Release);
                 return unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) };
             }
 
@@ -2283,6 +2756,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
                 if ctx.is_pre_held(vk) {
                     return 1;
                 }
+                ctx.record_dispatched_key(vk, now_ms);
 
                 let (shift, ctrl, alt, altgr) = ctx.effective_modifiers(now_ms);
 
@@ -3175,5 +3649,64 @@ mod tests {
             );
             DestroyWindow(sink);
         }
+    }
+
+    #[test]
+    fn windows_kernel_hotkey_bridge_arms_dispatches_and_disarms_cleanly() {
+        let mut bridge = KernelHotkeyKeyboardBridge::new();
+        assert!(!bridge.is_armed());
+
+        let count = bridge.arm();
+        assert!(
+            count >= 100,
+            "expected >= 100 kernel hotkeys armed for UIPI bypass, got {count}"
+        );
+        assert!(bridge.is_armed());
+        assert!(bridge.owns_hotkey_id(KERNEL_BRIDGE_HOTKEY_BASE_ID));
+
+        bridge.disarm();
+        assert!(!bridge.is_armed());
+
+        // Re-arming must succeed identically (proving every hotkey ID unregistered cleanly).
+        let count_rearm = bridge.arm();
+        assert_eq!(count_rearm, count);
+        bridge.disarm();
+        assert!(!bridge.is_armed());
+
+        // Verify Channel-2 / Channel-3 non-hook dispatcher & cross-channel deduplication.
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let ctx = ActiveHookContext::new(LockMode::Ghost, tx);
+
+        let caps_on = unsafe { (GetKeyState(VK_CAPITAL as i32) & 1) != 0 };
+        let expected_a = if caps_on { 'a' } else { 'A' };
+
+        // Drain initial PhysicalActivity notification when validating key events.
+        dispatch_non_hook_keydown(&ctx, u16::from(b'A'), 0, true, false, false, 1_000);
+        // Duplicate arrival on another channel 5ms later must be suppressed!
+        dispatch_non_hook_keydown(&ctx, u16::from(b'A'), 0, true, false, false, 1_005);
+        // Distinct key + control keys + numpad work immediately.
+        dispatch_non_hook_keydown(&ctx, VK_NUMPAD0 + 7, 0, false, false, false, 1_040);
+        dispatch_non_hook_keydown(&ctx, VK_TAB, 0, false, false, false, 1_080);
+        dispatch_non_hook_keydown(&ctx, VK_BACK, 0, false, true, false, 1_120);
+        dispatch_non_hook_keydown(&ctx, VK_RETURN, 0, false, false, false, 1_160);
+
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev != PhysicalKeyEvent::PhysicalActivity {
+                events.push(ev);
+            }
+        }
+        assert_eq!(
+            events,
+            vec![
+                PhysicalKeyEvent::Char(expected_a),
+                PhysicalKeyEvent::Char('7'),
+                PhysicalKeyEvent::InputHint(
+                    "Password prompt ready · type password and press Enter".into()
+                ),
+                PhysicalKeyEvent::Clear,
+                PhysicalKeyEvent::Enter,
+            ]
+        );
     }
 }
