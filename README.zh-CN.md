@@ -14,10 +14,13 @@
 </p>
 
 <p align="center">
-  <img src="assets/showcase/lock-demo.gif" alt="Veil 实时锁屏演示 — AI 进度监控、离开留言板、实时舞台、像素程序员、巡逻小猫爪" width="900" />
+  <a href="assets/product-film/veil-product-film-zh-cn-75s.mp4">
+    <img src="assets/product-film/veil-product-film-preview-zh-cn.gif" alt="Veil 开放可编程屏幕空间产品片" width="900" />
+  </a>
   <br/>
   <sub>
-    <strong>锁屏实景演示：</strong>AI Agent 进度实时推进 · 主人发布离开留言 · <code>ATTENTION</code> 审批告警高亮 · 像素程序员小人跟随 AI 真实状态反应 · 零代码 <code>cat-paw:roamer</code> 巡逻小猫爪沿着卡片外框滑行轻拍通知，并在 <code>50/50 TESTS PASSED</code> 时庆祝。
+    <strong>VEIL —— 你的屏幕，由你定义。</strong>75 秒中文产品片：Veil 是什么、布局如何自由变化、真实事件如何驱动每块屏幕，以及为什么移动端只是可选入口之一。<br/>
+    <a href="assets/product-film/veil-product-film-zh-cn-75s.mp4"><strong>观看中文版产品片</strong></a> · <a href="assets/product-film/veil-product-film-en-75s.mp4">Watch the English product film</a>
   </sub>
 </p>
 

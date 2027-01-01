@@ -14,10 +14,13 @@
 </p>
 
 <p align="center">
-  <img src="assets/showcase/lock-demo.gif" alt="Veil Live Lock Screen Demo — AI Agents, Away Notice Board, Agent Live Stage, Busy Coder Pet, and Event-Driven Cat Paw Overlay" width="900" />
+  <a href="assets/product-film/veil-product-film-en-75s.mp4">
+    <img src="assets/product-film/veil-product-film-preview-en.gif" alt="Veil — Open, Programmable Surfaces Product Film" width="900" />
+  </a>
   <br/>
   <sub>
-    <strong>Live Lock Screen in action:</strong> AI agents streaming real-time progress · Human Away Notice Board · Instant <code>ATTENTION</code> alert · Pixel programmer pet reacting to live AI states · Roaming cat paw gliding across card borders to tap notices and celebrate <code>50/50 TESTS PASSED</code>.
+    <strong>VEIL — Make Your Screens Yours.</strong> A 75-second product film: what Veil is, how layouts transform, how real events drive every surface, and why mobile is only one optional input.<br/>
+    <a href="assets/product-film/veil-product-film-en-75s.mp4"><strong>Watch the English product film</strong></a> · <a href="assets/product-film/veil-product-film-zh-cn-75s.mp4">观看中文版产品片</a>
   </sub>
 </p>
 
